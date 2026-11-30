@@ -54,6 +54,9 @@ This creates a kind cluster named `llm-serving-test` and installs:
 Dependency versions are pinned at the top of `dev/Makefile`. They move as a
 set: Envoy AI Gateway v1.1 uses Envoy Gateway v1.8.1 and Gateway API
 v1.5.1 (see the [compatibility matrix](https://aigateway.envoyproxy.io/docs/compatibility/)).
+The Envoy proxy runs the patched image pinned as `ENVOY_PROXY_IMAGE` in
+`versions.env`, not Envoy Gateway's built-in one (see
+[Installation section 6.4](/installation/#64-run-a-patched-envoy-proxy-image)).
 
 The setup takes a few minutes. You can watch progress in the terminal output.
 

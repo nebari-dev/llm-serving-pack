@@ -296,6 +296,30 @@ describe('render-determinism script stays in sync with the example', () => {
   });
 });
 
+describe('installation guide shows the pinned Envoy proxy image', () => {
+  // Section 6.4 writes ENVOY_PROXY_IMAGE out in its table and YAML snippet.
+  // render-pins keeps the example in step with versions.env but not the guide,
+  // so bumping the pin without the guide would leave readers copying an old
+  // (possibly unpatched) image.
+  it('names only ENVOY_PROXY_IMAGE from versions.env for its Envoy minor line', () => {
+    const pin = pinFromVersionsEnv('ENVOY_PROXY_IMAGE');
+    const minor = pin.match(/:distroless-v(\d+\.\d+)\./)?.[1];
+    expect(minor).toBeDefined();
+    const page = readPage('installation.md');
+    const sameLine = new RegExp(
+      `docker\\.io/envoyproxy/envoy:distroless-v${minor.replace('.', '\\.')}\\.\\d+@sha256:[0-9a-f]{64}`,
+      'g',
+    );
+    for (const ref of page.match(sameLine) ?? []) {
+      expect(ref).toBe(pin);
+    }
+    // The table row and the YAML snippet, written out or as the docs pin token.
+    const uses =
+      page.split(pin).length - 1 + page.split('%%pin:ENVOY_PROXY_IMAGE%%').length - 1;
+    expect(uses).toBeGreaterThanOrEqual(2);
+  });
+});
+
 describe('AI Gateway webhook troubleshooting states the correct root cause', () => {
   const page = () => readPage('troubleshooting.md');
 

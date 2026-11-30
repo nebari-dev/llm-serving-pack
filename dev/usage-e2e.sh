@@ -152,6 +152,11 @@ $KUBECTL -n "$GW_NS" patch envoyproxy nebari-gateway-proxy --type merge --patch-
 # The example names the chart's default release; point it at this cluster's collector.
 $KUBECTL -n "$GW_NS" patch envoyproxy nebari-gateway-proxy --type json -p \
   '[{"op":"replace","path":"/spec/telemetry/accessLog/settings/0/sinks/0/openTelemetry/backendRefs/0","value":{"name":"llm-operator-usage-collector","namespace":"llm-operator-system","port":4317}}]' >/dev/null
+# The example sets mergeType: StrategicMerge, so the patched image `make setup`
+# pins (global.images.envoyProxy.image) carries through this attached
+# EnvoyProxy; the check after settle_gateways confirms it.
+ENVOY_PROXY_IMAGE="${ENVOY_PROXY_IMAGE:-$(grep -E '^ENVOY_PROXY_IMAGE=' ../versions.env | cut -d= -f2- || true)}"
+[[ -n "$ENVOY_PROXY_IMAGE" ]] || { echo "ERROR: ENVOY_PROXY_IMAGE missing from versions.env" >&2; exit 1; }
 $KUBECTL patch gatewayclass nebari-gateway-class --type merge -p \
   '{"spec":{"parametersRef":{"group":"gateway.envoyproxy.io","kind":"EnvoyProxy","name":"nebari-gateway-proxy","namespace":"envoy-gateway-system"}}}' >/dev/null
 # Envoy Gateway rolls the gateway pods itself after an EnvoyProxy change; wait
@@ -170,6 +175,22 @@ settle_gateways() {
   done
 }
 settle_gateways
+step "checking that every gateway proxy runs the pinned Envoy image"
+proxy_images() {
+  $KUBECTL -n "$GW_NS" get pods -l gateway.envoyproxy.io/owning-gateway-namespace="$GW_NS" \
+    -o jsonpath='{range .items[*]}{range .spec.containers[?(@.name=="envoy")]}{.image}{"\n"}{end}{end}' | sort -u
+}
+# Replaced proxy pods stay Running while they drain (Envoy Gateway's
+# minDrainDuration is 10s, drainTimeout 60s), so allow time for them to go.
+only_pinned_image() { [[ "$(proxy_images)" == "$ENVOY_PROXY_IMAGE" ]]; }
+if ! retry 45 only_pinned_image; then
+  images="$(proxy_images || true)"
+  echo "ERROR: gateway proxies run '${images//$'\n'/, }', want $ENVOY_PROXY_IMAGE" >&2
+  echo "  The expected image is ENVOY_PROXY_IMAGE from your environment, or else from versions.env;" >&2
+  echo "  'make setup' installs the versions.env value unless you pass ENVOY_PROXY_IMAGE=... to make." >&2
+  echo "  Re-run 'make setup' (a cluster created before the pin has none), or make the two agree." >&2
+  exit 1
+fi
 
 # --- 6. port-forwards ------------------------------------------------------------------------
 PIDS=()

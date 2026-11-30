@@ -23,7 +23,9 @@ cloud credential chain.
 
 Deploy with the released Envoy Helm charts and documented Gateway API resources.
 Use `EnvoyProxy` for data-plane settings and the provider's documented workload
-identity setup. Do not patch generated Envoy deployments or inject custom
+identity setup; an `EnvoyProxy` you attach also needs the patched proxy image
+([Installation section 6.4](/installation/#64-run-a-patched-envoy-proxy-image)).
+Do not patch generated Envoy deployments or inject custom
 signing proxies. With Argo CD, use the AI Gateway chart's cert-manager option
 for webhook certificates instead of Helm-generated self-signed certificates.
 

@@ -368,6 +368,24 @@ kubectl rollout restart deploy -n envoy-gateway-system envoy-gateway
 
 ---
 
+## Envoy proxy still runs the old image, or fails to start after pinning it
+
+**Symptom:** After you pin a patched Envoy proxy image ([Installation section 6.4](/installation/#64-run-a-patched-envoy-proxy-image)), the proxy pods either still run Envoy Gateway's built-in image (`envoy:distroless-v1.38.1` on Envoy Gateway 1.8.1), or start crash-looping, or stop being created at all.
+
+**Likely causes and fixes:**
+
+- **The pods still run the built-in image.** The GatewayClass or Gateway references an EnvoyProxy through `parametersRef`. An attached EnvoyProxy replaces Envoy Gateway's default proxy settings, including `global.images.envoyProxy.image`, unless it sets `spec.mergeType` to `StrategicMerge` or `JSONMerge`. Set `spec.provider.kubernetes.envoyDeployment.container.image` on that EnvoyProxy. To find it:
+
+  ```bash
+  kubectl get gatewayclass -o jsonpath='{range .items[*]}{.metadata.name}: {.spec.parametersRef.name}{"\n"}{end}'
+  kubectl get gateway -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.spec.infrastructure.parametersRef.name}{"\n"}{end}'
+  ```
+
+- **The pods crash-loop or the Gateway stops being Programmed.** The Envoy image doesn't match the Envoy Gateway version. Use the image from the same Envoy minor line as your Envoy Gateway release's default: `distroless-v1.38.x` for Envoy Gateway 1.8.x, `distroless-v1.39.x` for 1.9.x. The table in section 6.4 lists patched builds.
+- **The new pods are never created.** The AI Gateway admission webhook rejects them. See [AI Gateway webhook `caBundle` stale](#ai-gateway-webhook-cabundle-stale---envoy-proxy-pod-fails-to-create).
+
+---
+
 ## Endpoint stuck in `RoutePending` or `RouteNotAccepted`
 
 An endpoint condition is `True` only once the Gateway accepted the route. `RoutePending` (`Unknown`, rechecked every 5 seconds, phase unchanged) is normal for a few seconds while Envoy Gateway catches up. After 2 minutes without acceptance the condition becomes `RouteNotAccepted` (`False`, retried every minute), and its message says what is missing, with Envoy Gateway's reason when it gave one. The phase becomes `Error` on a PassthroughModel and `Degraded` on an LLMModel that was `Ready`. While an LLMModel's `SecurityPoliciesReady` is pending, the recheck runs every 15 seconds. Read the condition, then the route's status, and list the Gateways:
