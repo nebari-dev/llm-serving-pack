@@ -1140,7 +1140,7 @@ spec:
   source:
     repoURL: quay.io/nebari/charts
     chart: nebari-llm-serving
-    targetRevision: "0.1.2"
+    targetRevision: "0.1.4"
     helm:
       releaseName: nebari-llm-serving
       values: |
@@ -1177,12 +1177,20 @@ spec:
           oidc:
             issuerURL: "https://keycloak.<baseDomain>/realms/nebari"
             groupsClaim: groups
+        frontend:
+          keycloak:
+            url: "https://keycloak.<baseDomain>"
         keyManager:
           enabled: true
           nebariApp:
             enabled: true
             hostname: "llm-keys.<baseDomain>"
             gateway: public
+        # The Keycloak URL the key-manager UI signs users in at. Required:
+        # the chart does not render without it while the UI is enabled.
+        frontend:
+          keycloak:
+            url: "https://keycloak.<baseDomain>"
   destination:
     server: https://kubernetes.default.svc
     namespace: nebari-llm-serving-system
