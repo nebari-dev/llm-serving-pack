@@ -23,6 +23,11 @@ func TestParsePins(t *testing.T) {
 		{"duplicate", "A=b\nC=d\nA=e\n", nil, "line 3"},
 		{"no equals", "A\n", nil, "line 1"},
 		{"empty key", "=b\n", nil, "line 1"},
+		{"empty value", "A=b\nB=\n", nil, "line 2"},
+		{"space inside value", "A=v1 2\n", nil, "line 1"},
+		{"tab inside value", "A=v1\t2\n", nil, "line 1"},
+		{"inline comment", "A=v1#note\n", nil, "line 1"},
+		{"spaced inline comment", "A=v1 # note\n", nil, "line 1"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -133,9 +138,14 @@ func TestSetImage(t *testing.T) {
 		want    string
 		wantErr string
 	}{
-		{"collector block", collectorValues, []string{"usage", "collector", "image"}, "ghcr.io/x/y:v2@sha256:abc", collectorWant, ""},
+		{"collector block", collectorValues, []string{"usage", "collector", "image"},
+			"ghcr.io/x/y:v2@sha256:abc", collectorWant, ""},
 		{"registry port without digest", collectorValues, []string{"usage", "collector", "image"}, "localhost:5000/x/y:v3",
-			strings.NewReplacer("ghcr.io/x/y", "localhost:5000/x/y", "# v2, pinned by digest.", "# v3, pinned by digest.", `"v2@sha256:abc"`, `"v3"`).Replace(collectorWant), ""},
+			strings.NewReplacer(
+				"ghcr.io/x/y", "localhost:5000/x/y",
+				"# v2, pinned by digest.", "# v3, pinned by digest.",
+				`"v2@sha256:abc"`, `"v3"`,
+			).Replace(collectorWant), ""},
 		{"scalar image", omValues, []string{"openmeter", "image"}, "ghcr.io/nebari-dev/openmeter:v2-nebari.1@sha256:ffff",
 			strings.Replace(omValues, "v1.0.0-beta.234-nebari.1@sha256:be47", "v2-nebari.1@sha256:ffff", 1), ""},
 		{"missing path", collectorValues, []string{"usage", "nope", "image"}, "a/b:c", "", "usage.nope.image"},
@@ -176,6 +186,10 @@ func TestStale(t *testing.T) {
 	}
 	images := []ImageField{{File: "values.yaml", Path: []string{"usage", "collector", "image"}, Key: "IMG"}}
 	freshValues := collectorWant
+	freshB, err := Render(strings.NewReader("v: {{.V}}\n"), "tmpl/b.tmpl", pins)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	tests := []struct {
 		name string
@@ -194,7 +208,7 @@ func TestStale(t *testing.T) {
 		}, []string{"ex/b.yaml", "values.yaml"}},
 		{"all fresh", fstest.MapFS{
 			"tmpl/a.tmpl": {Data: []byte("v: {{.V}}\n")}, "ex/a.yaml": {Data: fresh},
-			"tmpl/b.tmpl": {Data: []byte("v: {{.V}}\n")}, "ex/b.yaml": {Data: func() []byte { b, _ := Render(strings.NewReader("v: {{.V}}\n"), "tmpl/b.tmpl", pins); return b }()},
+			"tmpl/b.tmpl": {Data: []byte("v: {{.V}}\n")}, "ex/b.yaml": {Data: freshB},
 			"values.yaml": {Data: []byte(freshValues)},
 		}, nil},
 	}

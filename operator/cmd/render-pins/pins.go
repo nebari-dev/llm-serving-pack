@@ -28,7 +28,8 @@ type ImageField struct {
 }
 
 // ParsePins reads versions.env: one KEY=value per line, # comments, no
-// quoting, no spaces around "=", no $ expansion, no duplicate keys.
+// quoting, no spaces in keys or values, no empty values, no inline "#"
+// comments, no $ expansion, no duplicate keys.
 func ParsePins(r io.Reader) (Pins, error) {
 	pins := Pins{}
 	sc := bufio.NewScanner(r)
@@ -47,6 +48,12 @@ func ParsePins(r io.Reader) (Pins, error) {
 			return nil, fmt.Errorf("line %d: no spaces allowed in key %q", n, key)
 		case value != strings.TrimSpace(value):
 			return nil, fmt.Errorf("line %d: no spaces allowed around '=' for %s", n, key)
+		case value == "":
+			return nil, fmt.Errorf("line %d: empty value for %s", n, key)
+		case strings.ContainsAny(value, " \t"):
+			return nil, fmt.Errorf("line %d: no spaces allowed in the value of %s", n, key)
+		case strings.Contains(value, "#"):
+			return nil, fmt.Errorf("line %d: inline comments are not allowed (%s)", n, key)
 		case strings.ContainsAny(value, `"'`):
 			return nil, fmt.Errorf("line %d: quoting is not allowed (%s)", n, key)
 		case strings.Contains(value, "$"):
@@ -165,7 +172,8 @@ func SetImage(values []byte, path []string, image string) ([]byte, error) {
 	if idx < 0 {
 		return nil, fmt.Errorf("empty path")
 	}
-	if rest := strings.TrimSpace(strings.TrimPrefix(lines[idx][indentOf(lines[idx]):], path[len(path)-1]+":")); rest != "" {
+	leaf := lines[idx][indentOf(lines[idx]):]
+	if rest := strings.TrimSpace(strings.TrimPrefix(leaf, path[len(path)-1]+":")); rest != "" {
 		lines[idx] = setValue(lines[idx], path[len(path)-1], image)
 		return []byte(strings.Join(lines, "\n")), nil
 	}
@@ -222,7 +230,7 @@ func renderOutput(fsys fs.FS, o Output, pins Pins) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening template: %w", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	return Render(f, o.Template, pins)
 }
 

@@ -37,8 +37,16 @@ var outputs = []Output{
 
 // imageFields are the chart image values written from a single pin each.
 var imageFields = []ImageField{
-	{File: "charts/nebari-llm-serving/values.yaml", Path: []string{"usage", "collector", "image"}, Key: "USAGE_COLLECTOR_IMAGE"},
-	{File: "charts/nebari-llm-serving/charts/nebari-openmeter/values.yaml", Path: []string{"openmeter", "image"}, Key: "OPENMETER_IMAGE"},
+	{
+		File: "charts/nebari-llm-serving/values.yaml",
+		Path: []string{"usage", "collector", "image"},
+		Key:  "USAGE_COLLECTOR_IMAGE",
+	},
+	{
+		File: "charts/nebari-llm-serving/charts/nebari-openmeter/values.yaml",
+		Path: []string{"openmeter", "image"},
+		Key:  "OPENMETER_IMAGE",
+	},
 }
 
 type usageError struct{ error }
@@ -54,10 +62,10 @@ func runMain(args []string, stdout, stderr io.Writer, outputs []Output, imageFie
 	case err == nil:
 		return 0
 	case errors.As(err, &ue):
-		fmt.Fprintln(stderr, "ERROR:", err)
+		_, _ = fmt.Fprintln(stderr, "ERROR:", err)
 		return 2
 	default:
-		fmt.Fprintln(stderr, "ERROR:", err)
+		_, _ = fmt.Fprintln(stderr, "ERROR:", err)
 		return 1
 	}
 }
@@ -80,7 +88,7 @@ func run(args []string, stdout, stderr io.Writer, outputs []Output, imageFields 
 		return fmt.Errorf("opening %s: %w", pinFile, err)
 	}
 	pins, err := ParsePins(f)
-	f.Close()
+	_ = f.Close()
 	if err != nil {
 		return fmt.Errorf("%s: %w", pinFile, err)
 	}
@@ -91,7 +99,7 @@ func run(args []string, stdout, stderr io.Writer, outputs []Output, imageFields 
 	}
 	if *check {
 		for _, p := range stale {
-			fmt.Fprintf(stdout, "STALE %s\n", p)
+			_, _ = fmt.Fprintf(stdout, "STALE %s\n", p)
 		}
 		if len(stale) > 0 {
 			return fmt.Errorf("%d generated file(s) stale; run: go run ./cmd/render-pins --root %s", len(stale), *root)
@@ -114,7 +122,7 @@ func run(args []string, stdout, stderr io.Writer, outputs []Output, imageFields 
 		if err := writeFile(*root, o.Dest, data); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "WROTE %s\n", o.Dest)
+		_, _ = fmt.Fprintf(stdout, "WROTE %s\n", o.Dest)
 	}
 	for _, img := range imageFields {
 		if !staleSet[img.File] {
@@ -127,7 +135,7 @@ func run(args []string, stdout, stderr io.Writer, outputs []Output, imageFields 
 		if err := writeFile(*root, img.File, data); err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "WROTE %s\n", img.File)
+		_, _ = fmt.Fprintf(stdout, "WROTE %s\n", img.File)
 	}
 	return nil
 }
