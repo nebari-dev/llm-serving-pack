@@ -2,6 +2,13 @@
 # out of dev mode, accepting tokens whose issuer is the port-forwarded dev
 # Keycloak at http://localhost:8180, which is what frontend/public/config.json
 # points keycloak-js at. Applied as an overlay so `make deploy` removes it.
+#
+# The key-manager is the integration profile's, so the key-owner lookup on
+# :8081, OpenMeter customer sync and the openmeter-client label stay; only the
+# issuer differs. This takes the integration key-manager patch rather than
+# the whole ../integration overlay, whose Keycloak patch pins the issuer to the
+# in-cluster URL and would break the localhost login this profile exists for.
+#
 # The base is outside this directory, so render with
 #   kubectl kustomize --load-restrictor=LoadRestrictionsNone dev/manifests/spa-real-auth | kubectl apply -f -
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -9,4 +16,5 @@ kind: Kustomization
 resources:
   - ../key-manager.yaml
 patches:
+  - path: ../integration/key-manager-patch.yaml
   - path: key-manager-patch.yaml
