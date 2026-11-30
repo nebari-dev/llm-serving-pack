@@ -11,7 +11,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 script="$(cd "$here/.." && pwd)/install-helpers.sh"
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap 'rc=$?; rm -rf "$work"; exit $rc' EXIT
 
 stubs="$work/bin"
 mkdir -p "$stubs"
@@ -59,7 +59,7 @@ run bad-tag 'v0.18.0 --index-url x' "" 0
 
 # A tag that resolves to nothing, or to something that is not a 40-hex SHA,
 # or whose lookup fails: exit 1 naming the tag, nothing installed or written.
-for case in "|0" "not-a-sha\trefs/tags/v0.18.0|0" "${sha:0:39}\trefs/tags/v0.18.0|0" "${sha^^}\trefs/tags/v0.18.0|0" "|128"; do
+for case in "|0" "not-a-sha\trefs/tags/v0.18.0|0" "${sha:0:39}\trefs/tags/v0.18.0|0" "$(printf '%s' "$sha" | tr a-f A-F)\trefs/tags/v0.18.0|0" "|128"; do
   run unresolved v0.18.0 "${case%|*}" "${case##*|}"
   [ "$code" = 1 ] || fail "ls-remote '${case}': exit $code, want 1"
   grep -q "v0.18.0" "$dir/log/out" || fail "ls-remote '${case}': message does not name the tag: $(cat "$dir/log/out")"
