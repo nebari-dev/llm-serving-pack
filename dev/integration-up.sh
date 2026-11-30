@@ -128,7 +128,7 @@ PY
 # It exists even when a later step fails (non-zero exit) or does not converge.
 SKIPPED=()
 [[ "$WITH_OPENMETER" == 1 ]] || SKIPPED+=("openmeter")
-python3 -I - "$WORK/images.json" "${SKIPPED[@]}" > "$WORK/record.json" <<'PY'
+python3 -I - "$WORK/images.json" ${SKIPPED[@]+"${SKIPPED[@]}"} > "$WORK/record.json" <<'PY'
 import json, sys
 with open(sys.argv[1]) as f:
     images = json.load(f)
