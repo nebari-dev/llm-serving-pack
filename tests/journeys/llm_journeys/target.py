@@ -288,6 +288,12 @@ def endpoint_from_secret(
     with no ca.crt is its own anchor, so tls.crt is the fallback, as in
     nebari_journeys.trust.trust_anchor_pem. A missing secret raises: there is
     no silent fallback to the system store.
+
+    kind-dev also pins this PEM in Chromium (browser_pins). A pin matches only
+    a key in the chain the server sends, so it works because the kind-dev
+    secret's ca.crt is the self-signed leaf it serves. A ca.crt holding a root
+    CA the server does not send, as on a NIC v0.19.0 self-signed cluster, would
+    need the served certificate instead (nebari_journeys.trust.gateway_certificate_pem).
     """
     namespace, name = tls_secret
     pem = None
@@ -319,9 +325,9 @@ def _domain(target: Target) -> str:
 def chromium_args(target: Target) -> list[str]:
     """Chromium flags for the target: the name mapping and one SPKI flag with every pin (Q44).
 
-    nebari_journeys.trust.chromium_args pins one anchor; it is called without
-    one for the resolver rules, and the pins go in a single comma-separated
-    --ignore-certificate-errors-spki-list, each hash once.
+    nebari_journeys.trust.chromium_args pins one certificate (gateway_cert_pem);
+    it is called without one for the resolver rules, and the pins go in a
+    single comma-separated --ignore-certificate-errors-spki-list, each hash once.
     """
     args = trust.chromium_args(_domain(target), GATEWAY_HOST_ADDRESS, True)
     hashes = list(dict.fromkeys(trust.spki_sha256_b64(pem) for pem in target.browser_pins))

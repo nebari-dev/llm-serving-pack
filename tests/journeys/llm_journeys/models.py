@@ -15,16 +15,18 @@ _remove_issue_194_leftovers and its callers) once #194 is fixed.
 import logging
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
 
 import urllib3
+from kubernetes import client
 from kubernetes.client.rest import ApiException
 from nebari_journeys.keycloak import sweep_scratch_users
 from nebari_journeys.sweep import SweepResult
 
 from llm_journeys.release import read_state
 from llm_journeys.target import JOURNEY_LABEL, NOT_FOUND, Target
+from llm_journeys.usage import PROBE_CA_ENV
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +60,14 @@ SERVER_ERROR = 500
 APPLY_TIMEOUT = 60.0
 DELETE_TIMEOUT = 120.0
 POLL_INTERVAL = 2.0
+PROBE_READY_TIMEOUT = 120.0
+
+# A probe pod idles until deleted, and exits at once on SIGTERM.
+PROBE_COMMAND = [
+    "python",
+    "-c",
+    "import signal, sys; signal.signal(signal.SIGTERM, lambda *a: sys.exit(0)); signal.pause()",
+]
 
 
 def _plural(kind: str) -> str:
@@ -359,6 +369,131 @@ def sweep_stale_models(target: Target, *, held: Collection[str] = (), timeout: f
     return result
 
 
+# --- probe pods (F12, F14; Q77, Q83) ----------------------------------------
+
+
+def _check_journey_name(name: str, what: str) -> None:
+    if not name.startswith(JOURNEY_PREFIX) or name == JOURNEY_PREFIX:
+        raise ValueError(f"{what} name {name!r}: per-test objects are named {JOURNEY_PREFIX}<id>")
+
+
+def _get_pod(target: Target, name: str):
+    try:
+        return target.cluster.core.read_namespaced_pod(name=name, namespace=target.namespace)
+    except ApiException as error:
+        if error.status == NOT_FOUND:
+            return None
+        raise
+
+
+def _pod_ready(pod) -> bool:
+    status = pod.status
+    if status is None or status.phase != "Running":
+        return False
+    return any(c.type == "Ready" and c.status == "True" for c in status.conditions or [])
+
+
+def _pod_state(pod) -> str:
+    status = pod.status
+    if status is None:
+        return "no status yet"
+    waiting = [
+        f"{c.name}: {c.state.waiting.reason}"
+        for c in status.container_statuses or []
+        if c.state is not None and c.state.waiting is not None
+    ]
+    return f"phase {status.phase or 'unknown'}" + (f", waiting ({'; '.join(waiting)})" if waiting else "")
+
+
+def run_probe_pod(target: Target, name: str, labels: Mapping[str, str], *, ca_pem: str | None = None,
+                  timeout: float = PROBE_READY_TIMEOUT, interval: float = POLL_INTERVAL) -> tuple[str, str]:
+    """Create a bare pod from the mock vLLM image in the pack namespace and wait until it is Ready (Q77).
+
+    It carries the test-journey label and `labels`, nothing else, so it is
+    selected only by what a test labels it for. `ca_pem`, when given, is the
+    CA the probe verifies TLS against (in the pod's JOURNEY_PROBE_CA).
+    Returns (namespace, name).
+    """
+    _check_journey_name(name, "probe pod")
+    if not target.mock_vllm_image:
+        raise ValueError("the target has no mock vLLM image (the provisioning record names none)")
+    pod = client.V1Pod(
+        metadata=client.V1ObjectMeta(name=name, labels={JOURNEY_LABEL: "true", **labels}),
+        spec=client.V1PodSpec(
+            restart_policy="Never",
+            termination_grace_period_seconds=1,
+            automount_service_account_token=False,
+            containers=[
+                client.V1Container(
+                    name="probe",
+                    image=target.mock_vllm_image,
+                    image_pull_policy="IfNotPresent",
+                    command=PROBE_COMMAND,
+                    env=[client.V1EnvVar(name=PROBE_CA_ENV, value=ca_pem)] if ca_pem else None,
+                )
+            ],
+        ),
+    )
+    target.cluster.core.create_namespaced_pod(namespace=target.namespace, body=pod)
+
+    def fetch():
+        found = _get_pod(target, name)
+        if found is None:
+            raise RuntimeError(f"probe pod {target.namespace}/{name} disappeared while starting")
+        if found.status is not None and found.status.phase in ("Failed", "Succeeded"):  # restartPolicy Never: final
+            raise RuntimeError(f"probe pod {target.namespace}/{name} ended before it was Ready: {_pod_state(found)}")
+        return found
+
+    _poll(fetch, _pod_ready, timeout=timeout, interval=interval,
+          what=f"probe pod {target.namespace}/{name} to be Ready", last=_pod_state)
+    return target.namespace, name
+
+
+def delete_probe_pod(target: Target, name: str, *, timeout: float = DELETE_TIMEOUT,
+                     interval: float = POLL_INTERVAL) -> None:
+    """Delete the probe pod and wait until it is gone; a pod already gone is fine."""
+    try:
+        target.cluster.core.delete_namespaced_pod(name=name, namespace=target.namespace, grace_period_seconds=1)
+    except ApiException as error:
+        if error.status != NOT_FOUND:
+            raise
+    _wait_gone(lambda: _get_pod(target, name), timeout=timeout, interval=interval,
+               what=f"probe pod {target.namespace}/{name}")
+
+
+def sweep_stale_probe_pods(target: Target, *, held: Collection[str] = (), timeout: float = DELETE_TIMEOUT,
+                           interval: float = POLL_INTERVAL) -> SweepResult:
+    """Delete probe pods a crashed run left behind, except those named in `held`.
+
+    Three guards: the test-journey label, the journey- prefix, and no owner
+    (a probe pod is bare; a labelled pod some controller owns is not one).
+    A labelled pod failing either of the last two is reported as skipped.
+    Never raises on a failed delete; it is recorded in `failed`.
+    """
+    result = SweepResult()
+    try:
+        pods = target.cluster.core.list_namespaced_pod(
+            namespace=target.namespace, label_selector=f"{JOURNEY_LABEL}=true"
+        ).items
+    except ApiException as error:
+        result.failed.append(f"<listing pods failed: {_describe(error)}>")
+        return result
+    for pod in pods:
+        name = pod.metadata.name
+        if name in held:
+            continue
+        if not name.startswith(JOURNEY_PREFIX) or pod.metadata.owner_references:
+            result.skipped.append(f"Pod/{name}")
+            continue
+        try:
+            delete_probe_pod(target, name, timeout=timeout, interval=interval)
+        except (ApiException, TimeoutError) as error:
+            result.failed.append(f"Pod/{name}: {_describe(error)}")
+        else:
+            result.deleted.append(f"Pod/{name}")
+    return result
+
+
 def held_by_release_state(path: Path) -> tuple[frozenset[str], frozenset[str]]:
     """(model names, usernames) an F13 state file holds; empty when there is no file (R6-F9).
 
@@ -387,7 +522,7 @@ class _HoldingKeycloak:
 
 def sweep_leftovers(target: Target, state_path: Path | None = None, *, timeout: float = DELETE_TIMEOUT,
                     interval: float = POLL_INTERVAL) -> dict[str, SweepResult]:
-    """The session sweep: stale journey models and scratch users, sparing what the F13 state file holds.
+    """The session sweep: stale journey models, probe pods and scratch users, sparing what the F13 state file holds.
 
     `state_path` is the --state path, else DEFAULT_STATE_PATH.
     """
@@ -396,5 +531,8 @@ def sweep_leftovers(target: Target, state_path: Path | None = None, *, timeout: 
         log.info("sweep: keeping %s and user %s for the F13 after stage", sorted(held_models), sorted(held_users))
     return {
         "models": sweep_stale_models(target, held=held_models, timeout=timeout, interval=interval),
+        # Probe pods take their names from new_model_name, like models, so the F13 held names spare them too:
+        # nothing an F13 state file names is removed before the after stage, whatever kind it is.
+        "probe pods": sweep_stale_probe_pods(target, held=held_models, timeout=timeout, interval=interval),
         "users": sweep_scratch_users(_HoldingKeycloak(target.keycloak, held_users)),
     }

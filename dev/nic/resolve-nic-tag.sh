@@ -7,6 +7,11 @@
 # caller can record the pinned run as a deviation. Otherwise prints the latest
 # release tag of nebari-dev/nebari-infrastructure-core from `gh release view`.
 # Either way the tag must look like vX.Y.Z or vX.Y.Z-rc.N, or the script fails.
+#
+# The journey suite supports only the latest NIC release. A $NIC_VERSION whose
+# nebari_journeys helpers differ from the signatures pinned in
+# tests/journeys/tests_lib/test_nebari_journeys_api.py stops the run at that
+# guard, before any journey, and needs a suite change to run.
 set -euo pipefail
 
 if [ -n "${NIC_VERSION:-}" ]; then

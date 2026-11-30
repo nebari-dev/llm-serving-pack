@@ -1,6 +1,11 @@
 """Tests for llm_journeys.features. These need no cluster."""
 
+import re
+import subprocess
+import sys
+from datetime import date
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
@@ -12,6 +17,7 @@ from llm_journeys.features import (
     load_known_failures,
     tiers_for,
 )
+from llm_journeys.target import TargetName
 
 FEATURES_TOML = Path(__file__).resolve().parent.parent / "features.toml"
 
@@ -63,8 +69,55 @@ since = "2026-11-26"
     assert "known_failures" not in load_features(FEATURES_TOML)
 
 
-def test_shipped_known_failures_is_empty():
-    assert load_known_failures(FEATURES_TOML) == []
+SUITE_ROOT = FEATURES_TOML.parent
+ISSUE_FORM = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*")
+
+
+def _collected_node_ids() -> set[str]:
+    """Every test node ID of the real journey suite, collected in a subprocess.
+
+    --feature with every ID narrows nothing but makes it a filtered run, so the
+    hook does not stop on the coverage gaps of features not built yet.
+    """
+    every = ",".join(load_features(FEATURES_TOML))
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "journeys", "--collect-only", "-q", "-p", "no:cacheprovider",
+         f"--feature={every}"],
+        cwd=SUITE_ROOT, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return {line.strip() for line in done.stdout.splitlines() if line.startswith("journeys/") and "::" in line}
+
+
+def test_shipped_known_failures_are_valid():
+    entries = load_known_failures(FEATURES_TOML)
+    collected = _collected_node_ids()
+    assert "journeys/test_usage.py::test_large_body_http2" in collected  # the collection itself worked
+    targets = set(get_args(TargetName))
+    problems = []
+    for entry in entries:
+        if entry.test not in collected:
+            problems.append(f"{entry.test}: not a collected test")
+        if not ISSUE_FORM.fullmatch(entry.issue):
+            problems.append(f"{entry.test}: issue {entry.issue!r} is not owner/repo#N")
+        try:
+            date.fromisoformat(entry.since)
+        except ValueError:
+            problems.append(f"{entry.test}: since {entry.since!r} is not an ISO date")
+        if not set(entry.targets) <= targets:
+            problems.append(f"{entry.test}: targets {entry.targets} outside {sorted(targets)}")
+    assert not problems
+
+
+def test_shipped_known_failures_are_exactly_the_accepted_ones():
+    assert load_known_failures(FEATURES_TOML) == [
+        KnownFailure(  # HTTP/2 not negotiated on the shared-certificate listeners (user decision 2026-11-27)
+            test="journeys/test_usage.py::test_large_body_http2",
+            issue="nebari-dev/llm-serving-pack#286",
+            since="2026-11-27",
+            targets=(),
+        ),
+    ]
 
 
 def test_load_known_failures_reads_entries(tmp_path):

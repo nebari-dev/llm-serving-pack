@@ -34,11 +34,13 @@ def not_found():
 
 
 class FakeCore:
-    def __init__(self, *, secrets=None, configmaps=None, namespaces=(), pods=()):
+    def __init__(self, *, secrets=None, configmaps=None, namespaces=(), pods=(), logs=None):
         self.secrets = secrets or {}  # (namespace, name) -> {key: str}
         self.configmaps = configmaps or {}  # (namespace, name) -> {key: str}
         self.namespaces = set(namespaces)
         self.pods = list(pods)
+        self.logs = logs or {}  # (namespace, pod, container) -> log text
+        self.log_calls: list[dict] = []  # the keyword arguments of each read_namespaced_pod_log
         self.api_client = None
 
     def read_namespaced_secret(self, name, namespace):
@@ -67,6 +69,50 @@ class FakeCore:
         wanted = dict(kv.split("=", 1) for kv in label_selector.split(","))
         items = [p for p in self.pods if wanted.items() <= (p.metadata.labels or {}).items()]
         return SimpleNamespace(items=items)
+
+    # Namespaced pods (probe pods, gateway logs). A created pod gets
+    # `new_pod_status`, Running and Ready unless a test sets another.
+    new_pod_status = client.V1PodStatus(
+        phase="Running", conditions=[client.V1PodCondition(type="Ready", status="True")]
+    )
+
+    def _pod(self, namespace, name):
+        return next((p for p in self.pods if (p.metadata.namespace, p.metadata.name) == (namespace, name)), None)
+
+    def list_namespaced_pod(self, namespace, label_selector=""):
+        wanted = dict(kv.split("=", 1) for kv in label_selector.split(",") if kv)
+        items = [
+            p for p in self.pods
+            if p.metadata.namespace == namespace and wanted.items() <= (p.metadata.labels or {}).items()
+        ]
+        return client.V1PodList(items=items)
+
+    def create_namespaced_pod(self, namespace, body):
+        if self._pod(namespace, body.metadata.name) is not None:
+            raise ApiException(status=409, reason="Conflict")
+        body.metadata.namespace = namespace
+        body.status = self.new_pod_status
+        self.pods.append(body)
+        return body
+
+    def read_namespaced_pod(self, name, namespace):
+        pod = self._pod(namespace, name)
+        if pod is None:
+            raise not_found()
+        return pod
+
+    def delete_namespaced_pod(self, name, namespace, grace_period_seconds=None):
+        pod = self._pod(namespace, name)
+        if pod is None:
+            raise not_found()
+        self.pods.remove(pod)
+        return client.V1Status()
+
+    def read_namespaced_pod_log(self, name, namespace, container, **kwargs):
+        self.log_calls.append(kwargs)
+        if (namespace, name, container) not in self.logs:
+            raise not_found()
+        return self.logs[(namespace, name, container)]
 
 
 class FakeCustom:

@@ -230,7 +230,7 @@ Envoy Gateway applies one ClientTrafficPolicy per listener: a policy on a
 listener replaces the Gateway-wide one there, with nothing merged. So if your
 Gateway has a Gateway-wide ClientTrafficPolicy, the operator's
 listener policy starts from a copy of its settings and adds the header
-settings; it follows changes to your policy within seconds. NIC v0.18.0 ships
+settings; it follows changes to your policy within seconds. NIC v0.19.0, like v0.18.0, ships
 no Gateway-wide ClientTrafficPolicy, so on NIC request bodies over Envoy's
 32KiB default buffer limit get a 413 unless you add a Gateway-wide policy that
 raises `connection.bufferLimit`
