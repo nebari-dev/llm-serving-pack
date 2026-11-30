@@ -11,7 +11,7 @@ RUN npm ci --ignore-scripts
 COPY usage-console/console/ ./
 RUN VITE_DATA=api npm run build
 
-FROM golang:1.26.10-bookworm@sha256:ee3901c61e423732605a51f1b8157c849ec01194ea0a274213b5202b2c11e7bf AS api
+FROM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS api
 WORKDIR /src
 COPY shared/ shared/
 COPY usage-console/server/go.mod usage-console/server/go.sum usage-console/server/
@@ -21,7 +21,7 @@ COPY usage-console/server/ ./
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/nebari-dev/nebari-llm-serving-pack/usage-console/server/internal/buildinfo.Version=${VERSION}" -o /openmeter-api ./cmd/openmeter-api
 
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:516757106de35205efb70b91ba03f6f1298424a0678c603255cf2852a7000087
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=api /openmeter-api /openmeter-api
 COPY --from=console /src/dist /console
 USER 65532:65532

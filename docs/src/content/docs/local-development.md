@@ -22,7 +22,7 @@ Install the following tools before proceeding:
 - [kubectl](https://kubernetes.io/docs/tasks/tools/)
 - [helm](https://helm.sh/docs/intro/install/) v3.12+
 - [Docker](https://docs.docker.com/get-docker/) (or compatible container runtime)
-- [Go](https://go.dev/doc/install) 1.25+ (the key manager requires 1.25; the operator requires 1.24 - each builds with the version pinned in its own `go.mod`)
+- [Go](https://go.dev/doc/install) 1.26.10+ (the key manager, the `shared` module, the usage console and openmeter-setup require 1.26.10; the operator requires 1.24.5 - each builds with the version pinned in its own `go.mod`)
 
 ## 1. Clone the repo
 

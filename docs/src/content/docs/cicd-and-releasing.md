@@ -24,7 +24,7 @@ Runs eight parallel jobs:
 | `test-usage-collector` | `dev/` | `make test-usage-collector` (the collector pipeline's tests, run in the pinned collector image) |
 | `test-frontend` | `frontend/` | `npm test` (vitest) |
 
-The Go jobs set up Go from each module's own `go.mod`, so each module pins its Go version independently. The `key-manager`, `shared`, `usage-console` and `openmeter-setup` jobs also fail on an untidy module (`go mod tidy -diff`), and all but `key-manager` run `go vet`. The `test-frontend` job runs on Node with the `frontend/` npm lockfile.
+The Go jobs set up Go from each module's own `go.mod`, so each module pins its own Go version. The versions are coupled, though: a module that `replace`s `shared` or `operator` (`key-manager`, `usage-console/server` and `openmeter-setup` use `shared`; `key-manager` also uses `operator`) needs a `go` line at least as high as that module's, or the build fails with `go: updates to go.mod needed`. Raise them together. The image builds are coupled too: the `golang` builder images in `key-manager/Dockerfile`, `usage-console/Dockerfile` and `openmeter-setup/Dockerfile` run with `GOTOOLCHAIN=local`, so a `go` line above the builder's Go version fails the image build with `go.mod requires go >= …`, even though the unit-test jobs (which take Go from `go.mod`) still pass. Raise the builder pins with the `go` lines. The `key-manager`, `shared`, `usage-console` and `openmeter-setup` jobs also fail on an untidy module (`go mod tidy -diff`), and all but `key-manager` run `go vet`. The `test-frontend` job runs on Node with the `frontend/` npm lockfile.
 
 ### Lint (`lint.yaml`)
 
@@ -35,8 +35,8 @@ Runs five parallel jobs:
 | Job | Component | Tool |
 |-----|-----------|------|
 | `lint-operator` | `operator/` | `golangci-lint` v2.4.0 |
-| `lint-key-manager` | `key-manager/` | `golangci-lint` v2.4.0 |
-| `lint-shared` | `shared/` | `golangci-lint` v2.4.0 |
+| `lint-key-manager` | `key-manager/` | `golangci-lint` v2.15.0 |
+| `lint-shared` | `shared/` | `golangci-lint` v2.15.0 |
 | `lint-frontend` | `frontend/` | `biome` (`npm run check`) |
 | `lint-helm` | `charts/nebari-llm-serving/` | `helm lint` |
 
