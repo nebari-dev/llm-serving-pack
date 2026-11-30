@@ -20,6 +20,11 @@ describe('parsePins', () => {
     { name: 'duplicate', in: 'A=b\nC=d\nA=e\n', wantErr: 'line 3' },
     { name: 'no equals', in: 'A\n', wantErr: 'line 1' },
     { name: 'empty key', in: '=b\n', wantErr: 'line 1' },
+    { name: 'empty value', in: 'A=b\nB=\n', wantErr: 'line 2' },
+    { name: 'space inside value', in: 'A=v1 2\n', wantErr: 'line 1' },
+    { name: 'tab inside value', in: 'A=v1\t2\n', wantErr: 'line 1' },
+    { name: 'inline comment', in: 'A=v1#note\n', wantErr: 'line 1' },
+    { name: 'spaced inline comment', in: 'A=v1 # note\n', wantErr: 'line 1' },
     { name: 'CRLF line endings', in: 'A=b\r\nC=d\r\n', want: { A: 'b', C: 'd' } },
   ];
   for (const c of cases) {

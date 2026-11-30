@@ -12,9 +12,19 @@ const pins = parsePins(readFileSync(join(docsDir, '..', 'versions.env'), 'utf8')
 // the line, not a line number, so edits elsewhere in the file do not break this.
 //  - upgrading.mdx: the historical AI Gateway 0.5 procedure and the upstream
 //    permalink are frozen at the release they describe.
+//  - Measurements and observed behaviour name the version they were seen on.
+//    A pin bump must not move the claim onto a version nobody measured; re-run
+//    the measurement and update the literal instead.
+//  - installation.md: the upstream values permalink names the release the
+//    values were copied from.
 const ALLOW: Array<{ file: string; contains: string }> = [
   { file: 'upgrading.mdx', contains: 'ai-gateway/blob/v1.1.0/RELEASES.md' },
   { file: 'upgrading.mdx', contains: 'ai-gateway/blob/v1.1.0/internal/controller/gateway.go' },
+  { file: 'troubleshooting.md', contains: 'Measured at **43 and 56 seconds** on AI Gateway v1.1.0' },
+  { file: 'troubleshooting.md', contains: 'With Envoy Gateway v1.8.1, malformed PEM can pass' },
+  { file: 'installation.md', contains: 'Measured on AI Gateway v1.1.0:' },
+  { file: 'installation.md', contains: '(3 seconds measured on AI Gateway v1.1.0)' },
+  { file: 'installation.md', contains: 'ai-gateway/blob/v1.1.0/manifests/envoy-gateway-values.yaml' },
 ];
 
 function walk(dir: string): string[] {
@@ -25,11 +35,25 @@ function walk(dir: string): string[] {
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// Each pin value, plus its v-less form for v-prefixed values (chart versions
-// and prose such as "Envoy Gateway 1.8.1"). Digit boundaries stop 1.5.1
-// matching inside 11.5.10 or 1.5.1.2.
+// The tag of a digest-pinned image value: "repo:tag@sha256:..." gives "tag",
+// and a bare "tag@sha256:..." (CNPG_IMAGE_TAG) gives "tag". Docs often quote
+// the tag alone, so it must count as the pin too.
+const imageTag = (value: string): string | undefined => {
+  const at = value.indexOf('@');
+  if (at < 0) return undefined;
+  const ref = value.slice(0, at);
+  const colon = ref.lastIndexOf(':');
+  if (colon > ref.lastIndexOf('/')) return ref.slice(colon + 1);
+  return ref.includes('/') ? undefined : ref; // repo@digest has no tag
+};
+
+// Each pin value and the tag of each image pin, plus the v-less form of any
+// v-prefixed one (chart versions and prose such as "Envoy Gateway 1.8.1").
+// Digit boundaries stop 1.5.1 matching inside 11.5.10 or 1.5.1.2.
 const needles = Object.entries(pins).flatMap(([key, value]) => {
-  const forms = value.startsWith('v') ? [value, value.slice(1)] : [value];
+  const tag = imageTag(value);
+  const bases = tag ? [value, tag] : [value];
+  const forms = bases.flatMap((b) => (b.startsWith('v') ? [b, b.slice(1)] : [b]));
   return forms.map((f) => ({ key, text: f, re: new RegExp(`(?<![\\d.])${escapeRe(f)}(?!\\d|\\.\\d)`) }));
 });
 

@@ -803,7 +803,7 @@ kubectl get certificate -n envoy-ai-gateway-system self-signed-cert-for-mutating
 
 Expected: `READY=True`. On a fresh install the controller pod sits in
 `ContainerCreating` for a few seconds first, because the chart no longer
-pre-creates the Secret and cert-manager has to issue it. Measured on AI Gateway %%pin:AI_GATEWAY_VERSION%%:
+pre-creates the Secret and cert-manager has to issue it. Measured on AI Gateway v1.1.0:
 healthy within about 10 seconds.
 
 Confirm `cainjector` populated the CA bundle:
@@ -863,7 +863,7 @@ install does not include:
 
 These values come straight from the upstream
 `envoyproxy/ai-gateway` reference at
-[`manifests/envoy-gateway-values.yaml`](https://github.com/envoyproxy/ai-gateway/blob/%%pin:AI_GATEWAY_VERSION%%/manifests/envoy-gateway-values.yaml).
+[`manifests/envoy-gateway-values.yaml`](https://github.com/envoyproxy/ai-gateway/blob/v1.1.0/manifests/envoy-gateway-values.yaml).
 
 ### 6.1 Commit a values overlay
 
@@ -1962,7 +1962,7 @@ healthy for days.
      cert-manager needs `kubernetes.io/tls` where the chart rendered
      `Opaque`. The controller does not restart.
    - The `Certificate` reports `Ready` within a few seconds
-     (3 seconds measured on AI Gateway %%pin:AI_GATEWAY_VERSION%%).
+     (3 seconds measured on AI Gateway v1.1.0).
    - If you started from a broken state, the probe keeps failing for
      about **80 seconds** after that. This is the pod picking up the new
      certificate plus the API server renegotiating. Do not intervene.

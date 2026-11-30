@@ -8,8 +8,9 @@ import type { Root } from 'mdast';
 const TOKEN = /%%pin:([A-Za-z0-9_]+)%%/g;
 
 // Mirrors ParsePins in operator/cmd/render-pins/pins.go: KEY=value per line,
-// # comments and blank lines ignored, no quoting, no spaces around "=", no $
-// expansion, no duplicate keys. Errors name the line.
+// # comments and blank lines ignored, no quoting, no spaces in keys or values,
+// no empty values, no inline "#" comments, no $ expansion, no duplicate keys.
+// Errors name the line.
 export function parsePins(text: string): Record<string, string> {
   const pins: Record<string, string> = {};
   const lines = text.split('\n');
@@ -30,6 +31,9 @@ export function parsePins(text: string): Record<string, string> {
     if (value !== value.trim()) {
       throw new Error(`line ${n}: no spaces allowed around '=' for ${key}`);
     }
+    if (value === '') throw new Error(`line ${n}: empty value for ${key}`);
+    if (/[ \t]/.test(value)) throw new Error(`line ${n}: no spaces allowed in the value of ${key}`);
+    if (value.includes('#')) throw new Error(`line ${n}: inline comments are not allowed (${key})`);
     if (/["']/.test(value)) throw new Error(`line ${n}: quoting is not allowed (${key})`);
     if (value.includes('$')) throw new Error(`line ${n}: '$' expansion is not allowed (${key})`);
     if (Object.prototype.hasOwnProperty.call(pins, key)) {
