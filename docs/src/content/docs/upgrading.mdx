@@ -108,7 +108,9 @@ describes:
   EnvoyProxy too. It replaces the Helm value otherwise, unless it sets
   `mergeType: StrategicMerge` as the current `examples/usage-access-log.yaml`
   does. An EnvoyProxy created from an earlier copy of that example has no
-  `mergeType`: add it, or set the image.
+  `mergeType`: add it, or set the image. With `mergeType`, the EnvoyProxy
+  also keeps any other proxy defaults in your Envoy Gateway Helm values
+  (`config.envoyGateway.envoyProxy`), which it used to replace.
 - **A NIC-managed cluster:** set the image for your Envoy Gateway version on
   `nebari-proxy-config`, until a NIC release you run includes
   [nebari-infrastructure-core#789](https://github.com/nebari-dev/nebari-infrastructure-core/pull/789).
