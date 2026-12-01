@@ -124,23 +124,109 @@ class FakeCustom:
 
 
 class FakeApps:
-    def __init__(self, env=None):
+    """Deployments with one container, "main". A patch is a strategic merge of
+    container env values; it bumps the generation, and the rollout is complete
+    at once unless `rollout_reads` is set: then that many reads after a patch
+    show the old generation still observed."""
+
+    CONTAINER = "main"
+
+    def __init__(self, env=None, *, rollout_reads=0):
         self.env = env or {}  # (namespace, name) -> {container env name: value}
         self.reads = []
+        self.patches: list[tuple[str, str, dict, str | None]] = []  # (namespace, name, body, content type)
+        self.patch_errors: list[Exception] = []  # raised by patch, one per call, before anything changes
+        self.generation = {}  # (namespace, name) -> metadata.generation
+        self.rollout_reads = rollout_reads
+        self._pending = {}  # (namespace, name) -> reads left before the rollout is observed
+
+    def _deployment(self, namespace, name, *, pending=False):
+        key = (namespace, name)
+        generation = self.generation.setdefault(key, 1)
+        env = [client.V1EnvVar(name=k, value=v) for k, v in self.env[key].items()]
+        return client.V1Deployment(
+            metadata=client.V1ObjectMeta(name=name, namespace=namespace, generation=generation),
+            spec=client.V1DeploymentSpec(
+                replicas=1,
+                selector=client.V1LabelSelector(),
+                template=client.V1PodTemplateSpec(
+                    spec=client.V1PodSpec(containers=[client.V1Container(name=self.CONTAINER, env=env)])
+                ),
+            ),
+            status=client.V1DeploymentStatus(
+                observed_generation=generation - 1 if pending else generation,
+                replicas=1, updated_replicas=1, available_replicas=1, ready_replicas=1,
+            ),
+        )
 
     def read_namespaced_deployment(self, name, namespace):
         self.reads.append((namespace, name))
-        if (namespace, name) not in self.env:
+        key = (namespace, name)
+        if key not in self.env:
             raise not_found()
-        env = [client.V1EnvVar(name=k, value=v) for k, v in self.env[(namespace, name)].items()]
-        return client.V1Deployment(
-            spec=client.V1DeploymentSpec(
-                selector=client.V1LabelSelector(),
-                template=client.V1PodTemplateSpec(
-                    spec=client.V1PodSpec(containers=[client.V1Container(name="main", env=env)])
-                ),
-            )
+        pending = self._pending.get(key, 0)
+        if pending:
+            self._pending[key] = pending - 1
+        return self._deployment(namespace, name, pending=bool(pending))
+
+    def patch_namespaced_deployment(self, name, namespace, body, _content_type=None):
+        self.patches.append((namespace, name, body, _content_type))
+        if self.patch_errors:
+            raise self.patch_errors.pop(0)
+        key = (namespace, name)
+        if key not in self.env:
+            raise not_found()
+        for container in body["spec"]["template"]["spec"]["containers"]:
+            if container["name"] != self.CONTAINER:
+                raise ApiException(status=422, reason=f"no container {container['name']}")
+            for env in container.get("env", []):
+                self.env[key][env["name"]] = env["value"]
+        self.generation[key] = self.generation.setdefault(key, 1) + 1
+        self._pending[key] = self.rollout_reads
+        return self._deployment(namespace, name, pending=True)
+
+
+class FakeProbeVerbs:
+    """The three probe-pod verbs preflight's JWKS check calls (Q107), recorded in call order.
+
+    `statuses` maps a URL to the status status_from_pod returns, or to an
+    exception it raises; an unlisted URL answers 200. `run_error` and
+    `delete_error` are raised by run_probe_pod and delete_probe_pod.
+    """
+
+    def __init__(self, statuses=None, *, run_error=None, delete_error=None):
+        self.statuses = statuses or {}
+        self.run_error = run_error
+        self.delete_error = delete_error
+        self.calls: list[tuple] = []  # ("run", name, labels), ("get", pod, url), ("delete", name)
+
+    def run_probe_pod(self, target, name, labels, **kwargs):
+        self.calls.append(("run", name, dict(labels)))
+        if self.run_error is not None:
+            raise self.run_error
+        return target.namespace, name
+
+    def status_from_pod(self, target, pod, url, **kwargs):
+        self.calls.append(("get", pod, url))
+        answer = self.statuses.get(url, 200)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def delete_probe_pod(self, target, name, **kwargs):
+        self.calls.append(("delete", name))
+        if self.delete_error is not None:
+            raise self.delete_error
+
+    def seams(self) -> dict:
+        return dict(
+            run_probe_pod=self.run_probe_pod,
+            status_from_pod=self.status_from_pod,
+            delete_probe_pod=self.delete_probe_pod,
         )
+
+    def kinds(self) -> list[str]:
+        return [call[0] for call in self.calls]
 
 
 class FakeObjects:

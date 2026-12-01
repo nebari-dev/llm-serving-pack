@@ -44,7 +44,7 @@ REQUEST_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 # Ports of their own, so a port-forward started by hand doesn't get in the way.
 FORWARDS = {
     "gateway-external": (GW_NS, "gateway:nebari-gateway", 28443, 443),
-    "gateway-internal": (GW_NS, "gateway:nebari-internal-gateway", 28444, 443),
+    "gateway-internal": (GW_NS, "gateway:nebari-gateway", 28444, 443),
     "key-manager": (NS, "svc/llm-key-manager", 28440, 8080),
     # The key-owner lookup the collector makes (internal port, cluster-only).
     "key-owners": (NS, "svc/llm-key-manager-owners", 28446, 8081),
@@ -140,8 +140,8 @@ def api_key(person, token):
 
 # name -> (namespace, label selector, what it is). The pods are read live.
 COMPONENTS = {
-    "gateway": (GW_NS, "gateway.envoyproxy.io/owning-gateway-name in (nebari-gateway,nebari-internal-gateway)",
-                "Envoy (C++), in pods Envoy Gateway creates for each Gateway: one for API keys (nebari-gateway), one for logins (nebari-internal-gateway). Envoy AI Gateway's ext_proc (Go) runs as a sidecar container in the same pod."),
+    "gateway": (GW_NS, "gateway.envoyproxy.io/owning-gateway-name=nebari-gateway",
+                "Envoy (C++), in the pods Envoy Gateway creates for the one Gateway, nebari-gateway, which serves API keys (llm.local) and logins (llm-internal.local). Envoy AI Gateway's ext_proc (Go) runs as a sidecar container in the same pod."),
     "model": (NS, "app=mock-provider", "A small Python server (dev/mock-vllm) that answers like an OpenAI-compatible model."),
     "collector": (NS, "app=llm-operator-usage-collector",
                   "OpenMeter's Benthos collector (Go). Its pipeline is the pack's files/usage-collector.yaml, mounted at /etc/usage-collector/."),
@@ -256,7 +256,7 @@ def send(person, path, model, cancel):
         tid = str(len(_traces) + 1)
         _traces[tid] = {
             "person": person, "path": path, "model": model, "cancel": cancel, "sentAt": sent,
-            "gateway": f"nebari-{'internal-' if path == 'login' else ''}gateway", "match": match,
+            "gateway": "nebari-gateway", "match": match,
             "collectorBefore": before, "status": code, "attempts": attempts, "usage": usage, "tookMs": int(took * 1000), "stages": {}, "polling": threading.Lock(),
         }
     return tid

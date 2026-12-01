@@ -483,6 +483,27 @@ def test_lease_held_fails_fast():
     assert api.lease.spec.holder_identity == "ci-runner/4242"
 
 
+def test_lease_held_message_gives_expiry_and_recovery_steps():
+    api = FakeCoordination(lease("ci-runner/4242", NOW - timedelta(minutes=5)))
+    with pytest.raises(tgt.LeaseHeld) as held:
+        with tgt.session_lease(make_target(), api=api, now=lambda: NOW, holder="me/1"):
+            pytest.fail("the body ran while another run held the lease")
+    message = str(held.value)
+    assert (NOW + timedelta(minutes=10)).isoformat() in message
+    assert "killed" in message
+    assert "make -C dev integration-up" in message
+    assert "LLM_INTERNAL_GATEWAY_NAME" in message
+
+
+def test_lease_held_message_without_times_has_no_expiry():
+    spec = client.V1LeaseSpec(holder_identity="ci-runner/4242", lease_duration_seconds=900)
+    undated = client.V1Lease(metadata=client.V1ObjectMeta(name="suite-run"), spec=spec)
+    message = tgt._held_message(undated)
+    assert "ci-runner/4242" in message
+    assert "frees itself at" not in message and "UTC" not in message
+    assert "make -C dev integration-up" in message
+
+
 def test_expired_lease_taken_over():
     api = FakeCoordination(lease("crashed/99", NOW - timedelta(minutes=16)))
     with tgt.session_lease(make_target(), api=api, now=lambda: NOW, holder="me/1"):

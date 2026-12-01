@@ -16,6 +16,15 @@ FEATURES ?=
 # otherwise shadow the locked packages.
 JOURNEYS_PIXI := cd ../tests/journeys && PYTHONNOUSERSITE=1 pixi run --locked
 
+# Every suite run (integration-test and the four feature targets) is one
+# `journeys-run` under this checkout's run lock, tests/journeys/results/.run.lock
+# (llm_journeys.runlock), held from the profile check to the report. A second
+# run started while one is in progress fails at once (the lock step exits 1,
+# so make exits 2), before it checks the profile, reinstalls nebari_journeys
+# or touches results/ under the first. The kernel drops the lock however a
+# run ends.
+JOURNEYS_RUN = $(JOURNEYS_PIXI) python -m llm_journeys.runlock results/.run.lock -- $(MAKE) -C $(CURDIR) --no-print-directory journeys-run
+
 # Pin every kubectl to the local kind cluster's context. Without this, the dev
 # targets act on whatever your current kube-context happens to be - which could
 # be a remote/production cluster - and would deploy the auth-bypassing dev-mode
@@ -41,7 +50,7 @@ HELM_MAJOR := $(shell helm version --template '{{.Version}}' 2>/dev/null | sed -
 EG_CHART := oci://docker.io/envoyproxy/gateway-helm
 EG_SKIP_BUNDLED_CRDS := $(if $(filter-out 1 2 3,$(HELM_MAJOR)),--skip-crds --set crds.gatewayAPI.safeUpgradePolicy.enabled=false,)
 
-.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check test-usage-collector integration-test profile-check logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
+.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check test-usage-collector integration-test journeys-run profile-check logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -111,6 +120,14 @@ profile-check: ## Exit 0 when the kind-dev profile the journey suite needs is co
 	$(JOURNEYS_PIXI) python -m llm_journeys.preflight --target kind-dev --kube-context kind-$(CLUSTER_NAME) --gateway-https-port $(GATEWAY_HOST_HTTPS_PORT)
 
 integration-test: ## Run the journey suite's integration tier on kind-dev and report it by feature (FEATURES=F4,F8 narrows it); run make integration-up first, an incomplete profile fails the run
+	$(JOURNEYS_RUN) FEATURES=$(FEATURES)
+
+# The steps every suite run shares, run only through $(JOURNEYS_RUN), which
+# holds the run lock. ENSURE_PROFILE=1 (the four feature targets) first runs
+# integration-up when profile-check fails.
+journeys-run:
+	@test -n "$$LLM_JOURNEYS_RUN_LOCK" || { echo "journeys-run is not a target to run on its own: use make integration-test" >&2; exit 2; }
+	$(if $(ENSURE_PROFILE),$(MAKE) --no-print-directory profile-check || $(MAKE) --no-print-directory integration-up)
 	tag="$$(nic/resolve-nic-tag.sh)" && $(JOURNEYS_PIXI) ./install-helpers.sh "$$tag"
 	$(JOURNEYS_PIXI) python ../../dev/mock-vllm/test_server.py
 	$(JOURNEYS_PIXI) pytest tests_lib -W error
@@ -159,19 +176,22 @@ ui: ## Run the React UI dev server against the local cluster (alias for run-dev)
 	@echo "Starting the one-command dev environment (cluster + models + API port-forward + Vite)..."
 	./run-dev.sh
 
-test-auth: ## Verify the key-manager's real bearer-token JWKS validation (deploys Keycloak, flips off dev mode, mints a token, asserts 200/401). KEEP_AUTH=1 leaves real-auth mode on.
-	./test-auth.sh
+# The four feature targets run integration-up when profile-check fails, then
+# their features through the suite. They leave the cluster on the integration
+# profile (no dev mode on exit, Q75): make deploy switches back for run-dev.
+test-auth: ## Journey suite F4 (key REST API; the key-manager rejects missing and invalid bearers) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode). For the SPA login: make spa-real-auth
+	$(JOURNEYS_RUN) FEATURES=F4 ENSURE_PROFILE=1
 
-test-model-scope: ## Verify per-model API-key scoping and x-llm-client-id anti-spoofing through the gateway (deploys two mock models, asserts the 200/403/401 matrix). KEEP=1 leaves the models.
-	./test-model-scope.sh
+test-model-scope: ## Journey suite F8 (per-model API-key scope, client-id anti-spoofing) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode)
+	$(JOURNEYS_RUN) FEATURES=F8 ENSURE_PROFILE=1
 
-usage-e2e: ## Usage metering end to end with the bundled OpenMeter and usage console: alice and bob call the mock provider, per-person and per-team totals read back from OpenMeter's meters and the console's API (run `make setup` first)
-	./usage-e2e.sh
+usage-e2e: ## Journey suite F10 and F12 (usage metering and the usage console; network isolation) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode)
+	$(JOURNEYS_RUN) FEATURES=F10,F12 ENSURE_PROFILE=1
 
-usage-forgery-check: ## Check callers cannot choose the identity or request id the usage access log records (after usage-e2e)
-	./usage-forgery-check.sh
+usage-forgery-check: ## Journey suite F14 (callers cannot choose the identity or request id the usage log records) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode)
+	$(JOURNEYS_RUN) FEATURES=F14 ENSURE_PROFILE=1
 
-usage-tracer: ## Web page that sends one request and follows it through the gateway log, collector, Kafka, ClickHouse, OpenMeter and the console, at http://127.0.0.1:18894 (run `make usage-e2e` first)
+usage-tracer: ## Web page that sends one request and follows it through the gateway log, collector, Kafka, ClickHouse, OpenMeter and the console, at http://127.0.0.1:18894 (run `make integration-up` first)
 	python3 usage-tracer/server.py
 
 test-usage-collector: ## Run the usage collector pipeline tests in the pinned collector image

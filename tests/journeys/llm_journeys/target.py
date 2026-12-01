@@ -703,11 +703,26 @@ def _held_by_other(lease: client.V1Lease, holder: str, now: datetime) -> bool:
 
 def _held_message(lease: client.V1Lease) -> str:
     spec = lease.spec
-    return (
+    duration = spec.lease_duration_seconds or LEASE_DURATION_SECONDS
+    last = spec.renew_time or spec.acquire_time
+    message = (
         f"another suite run holds Lease {JOURNEYS_NAMESPACE}/{LEASE_NAME} on this cluster: "
-        f"holder {spec.holder_identity}, last renewed {spec.renew_time or spec.acquire_time}, "
-        f"expires after {spec.lease_duration_seconds or LEASE_DURATION_SECONDS}s without renewal"
+        f"holder {spec.holder_identity}, last renewed {last}, "
+        f"expires after {duration}s without renewal."
     )
+    if last is not None:
+        expiry = (last + timedelta(seconds=duration)).astimezone(UTC).isoformat()
+        message += (
+            f" If the holder was killed it cannot renew the Lease, and the Lease frees itself at {expiry}"
+            " (UTC); run again after that."
+        )
+    else:
+        message += " If the holder was killed it cannot renew the Lease, and the Lease frees itself once it expires."
+    message += (
+        " On kind-dev, a run killed inside F11 also leaves the operator's LLM_INTERNAL_GATEWAY_NAME changed;"
+        " `make -C dev integration-up` puts it back."
+    )
+    return message
 
 
 LEASE = f"Lease {JOURNEYS_NAMESPACE}/{LEASE_NAME}"

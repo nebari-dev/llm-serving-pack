@@ -12,10 +12,13 @@ from kubernetes.client.rest import ApiException
 
 from llm_journeys import preflight as pf
 from llm_journeys.target import REALM_TOKEN_PATH, Endpoint
+from llm_journeys import models
+from llm_journeys.usage import ProbeError
 from tests_lib.fakes import (
     FakeApps,
     FakeCore,
     FakeCustom,
+    FakeProbeVerbs,
     fake_cluster,
     http_fake,
     make_target,
@@ -272,3 +275,188 @@ def test_preflight_unreachable_key_manager_is_a_problem():
     problems, _ = run(profile(key_manager=Endpoint(base_url, True)), key_manager_status=None)
     [problem] = problems
     assert problem.startswith(f"cannot reach the key-manager at {base_url} to check that it requires a token: ")
+
+
+# --- Task 25: the JWKS URLs, checked from one probe pod (Q105, Q106, Q107) ---
+
+NS = "llm-operator-system"
+OPERATOR = (NS, "llm-operator")
+KEY_MANAGER = (NS, "llm-key-manager")
+CONSOLE = ("usage-openmeter", "usage-openmeter-console")
+OPERATOR_JWKS = "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs"
+KEYCLOAK_BASE = "http://keycloak.keycloak.svc.cluster.local:8080"
+KEY_MANAGER_JWKS = f"{KEYCLOAK_BASE}/realms/nebari/protocol/openid-connect/certs"
+CONSOLE_JWKS = "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/auth/realms/nebari/protocol/openid-connect/certs"
+
+
+def jwks_apps(*, operator=None, key_manager=None, console=None, realm=None):
+    """FakeApps for the three Deployments; a None setting is left unset, a None Deployment dict is absent."""
+    env = {OPERATOR: {"LLM_INTERNAL_GATEWAY_NAME": "nebari-gateway"}, KEY_MANAGER: {}, CONSOLE: {}}
+    if operator is not None:
+        env[OPERATOR]["LLM_OIDC_JWKS_URL"] = operator
+    if key_manager is not None:
+        env[KEY_MANAGER]["LLM_KEYCLOAK_URL"] = key_manager
+    if realm is not None:
+        env[KEY_MANAGER]["LLM_KEYCLOAK_REALM"] = realm
+    if console is not None:
+        env[CONSOLE]["OIDC_KEYS_URL"] = console
+    return FakeApps(env)
+
+
+def all_three():
+    return jwks_apps(operator=OPERATOR_JWKS, key_manager=KEYCLOAK_BASE, console=CONSOLE_JWKS)
+
+
+def jwks_problems(problems):
+    return [p for p in problems if "JWKS" in p]
+
+
+def test_jwks_no_setting_makes_no_pod():
+    verbs = FakeProbeVerbs()
+    # Unset on the operator, empty on the key-manager, and no console Deployment at all (Q106 reading).
+    apps = jwks_apps(key_manager="")
+    del apps.env[CONSOLE]
+    assert run(profile(), apps=apps, **verbs.seams()) == ([], [])
+    assert verbs.calls == []
+
+
+def test_jwks_pack_missing_makes_no_pod():
+    verbs = FakeProbeVerbs()
+    problems, notes = run(profile(pack_installed=False), apps=all_three(), **verbs.seams())
+    assert (problems, notes) == ([], ["pack not installed: see F1"])
+    assert verbs.calls == []
+
+
+def test_jwks_three_settings_one_pod_three_gets():
+    verbs = FakeProbeVerbs()
+    assert run(profile(), apps=all_three(), **verbs.seams()) == ([], [])
+    assert verbs.kinds() == ["run", "get", "get", "get", "delete"]
+    name = verbs.calls[0][1]
+    pod = (NS, name)
+    assert sorted(call[2] for call in verbs.calls if call[0] == "get") == sorted(
+        [OPERATOR_JWKS, KEY_MANAGER_JWKS, CONSOLE_JWKS]
+    )
+    assert all(call[1] == pod for call in verbs.calls if call[0] == "get")
+    assert verbs.calls[-1] == ("delete", name)
+
+
+def test_jwks_one_setting_one_get():
+    verbs = FakeProbeVerbs()
+    apps = jwks_apps(key_manager="http://kc.example.svc:8080/auth/", realm="demo")
+    assert run(profile(), apps=apps, **verbs.seams()) == ([], [])
+    assert verbs.kinds() == ["run", "get", "delete"]
+    # As key-manager/cmd/main.go:155 builds it: one trailing slash trimmed, then the realm certs path.
+    assert verbs.calls[1][2] == "http://kc.example.svc:8080/auth/realms/demo/protocol/openid-connect/certs"
+
+
+def test_jwks_pod_name_and_labels():
+    """The real run_probe_pod and delete_probe_pod against the fake core: what the pod looked like while it ran."""
+    core = FakeCore(configmaps={("llm-journeys", "provision"): record_data()})
+    target = make_target(cluster=fake_cluster(core, FakeCustom({CTP_KEY: [GATEWAY_WIDE_POLICY]})))
+    seen = []
+
+    def status(target, pod, url, **kwargs):
+        seen.append(core.read_namespaced_pod(name=pod[1], namespace=pod[0]))
+        return 200
+
+    problems, _ = run(target, apps=jwks_apps(key_manager=KEYCLOAK_BASE), status_from_pod=status)
+    assert problems == []
+    [pod] = seen
+    assert pod.metadata.name.startswith(models.JOURNEY_PREFIX) and pod.metadata.name != models.JOURNEY_PREFIX
+    assert pod.metadata.namespace == target.namespace
+    assert pod.metadata.labels == {"nebari.dev/test-journey": "true"}
+    assert [c.image for c in pod.spec.containers] == [target.mock_vllm_image]
+
+
+def test_jwks_delete_called_before_check_returns():
+    core = FakeCore(configmaps={("llm-journeys", "provision"): record_data()})
+    target = make_target(cluster=fake_cluster(core, FakeCustom({CTP_KEY: [GATEWAY_WIDE_POLICY]})))
+    during = []
+
+    def status(target, pod, url, **kwargs):
+        during.append(len(core.pods))
+        return 200
+
+    assert run(target, apps=all_three(), status_from_pod=status) == ([], [])
+    assert during == [1, 1, 1]
+    assert core.pods == []
+
+
+def test_jwks_non_200_names_setting_url_status():
+    verbs = FakeProbeVerbs({CONSOLE_JWKS: 404})
+    problems, _ = run(profile(), apps=all_three(), **verbs.seams())
+    [problem] = problems
+    assert "OIDC_KEYS_URL" in problem
+    assert "usage-openmeter/usage-openmeter-console" in problem
+    assert CONSOLE_JWKS in problem
+    assert "HTTP 404" in problem
+    assert "base path" in problem
+    assert "\n" not in problem
+    assert verbs.kinds() == ["run", "get", "get", "get", "delete"]
+
+
+def test_jwks_probe_error_names_setting_url_error():
+    verbs = FakeProbeVerbs({KEY_MANAGER_JWKS: ProbeError("llm-operator-system/journey-x: DNS lookup failed: no such host")})
+    problems, _ = run(profile(), apps=all_three(), **verbs.seams())
+    [problem] = problems
+    assert "LLM_KEYCLOAK_URL" in problem
+    assert KEY_MANAGER_JWKS in problem
+    assert "no HTTP answer" in problem
+    assert "DNS lookup failed: no such host" in problem
+    assert "HTTP 4" not in problem and "base path" not in problem
+
+
+def test_jwks_pod_not_ready_names_pod_no_url_no_get():
+    error = TimeoutError("timed out after 120s waiting for probe pod llm-operator-system/journey-x to be Ready: "
+                         "phase Pending, waiting (probe: ErrImagePull)")
+    verbs = FakeProbeVerbs(run_error=error)
+    problems, _ = run(profile(), apps=all_three(), **verbs.seams())
+    [problem] = problems
+    name = verbs.calls[0][1]
+    assert f"{NS}/{name}" in problem
+    assert "ErrImagePull" in problem
+    for url in (OPERATOR_JWKS, KEY_MANAGER_JWKS, CONSOLE_JWKS):
+        assert url not in problem
+    assert verbs.kinds() == ["run", "delete"]  # a pod that never got Ready may still exist
+
+
+def test_jwks_pod_deleted_when_get_raises():
+    verbs = FakeProbeVerbs({OPERATOR_JWKS: ValueError("unexpected")})
+    with pytest.raises(ValueError, match="unexpected"):
+        run(profile(), apps=all_three(), **verbs.seams())
+    assert verbs.kinds()[0] == "run" and verbs.kinds()[-1] == "delete"
+
+
+def test_jwks_no_mock_image_leaves_check_out():
+    verbs = FakeProbeVerbs()
+    problems, _ = run(profile(mock_vllm_image=""), apps=all_three(), **verbs.seams())
+    assert problems == ["the provisioning record has no image for app=mock-provider"]
+    assert verbs.calls == []
+
+
+def test_jwks_delete_failure_logged_not_a_problem(caplog):
+    caplog.set_level("WARNING")
+    verbs = FakeProbeVerbs(delete_error=TimeoutError("timed out after 60s waiting for probe pod to be gone"))
+    assert run(profile(), apps=all_three(), **verbs.seams()) == ([], [])
+    name = verbs.calls[0][1]
+    assert f"{NS}/{name}" in caplog.text
+    assert "sweep" in caplog.text
+
+
+def test_jwks_check_can_be_left_out():
+    verbs = FakeProbeVerbs()
+    assert run(profile(), apps=all_three(), jwks=False, **verbs.seams()) == ([], [])
+    assert verbs.calls == []
+
+
+def test_main_profile_check_leaves_jwks_out(monkeypatch, capsys):
+    """make profile-check stays read-only (Q107, option a): it never asks check() for the JWKS probe pod."""
+    from contextlib import nullcontext
+
+    seen = {}
+    monkeypatch.setattr(pf.tgt, "require_local_kind_context", lambda context: None)
+    monkeypatch.setattr(pf.tgt, "connect_cluster", lambda context: nullcontext("cluster"))
+    monkeypatch.setattr(pf.tgt, "open_target", lambda *args, **kwargs: nullcontext("target"))
+    monkeypatch.setattr(pf, "check", lambda target, **kwargs: seen.update(kwargs) or ([], []))
+    assert pf.main(["--target", "kind-dev", "--kube-context", "kind-llm-serving-test"]) == 0
+    assert seen == {"jwks": False}
