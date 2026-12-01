@@ -97,9 +97,9 @@ When a PR closes, this workflow deletes the Cloudflare Pages **preview** deploym
 
 ### Add to Project (`add-to-project.yaml`)
 
-**Triggers:** new issues opened, new pull requests opened.
+**Triggers:** new issues opened, new pull requests opened (`pull_request_target`, so fork PRs are added too).
 
-A single job uses `actions/add-to-project` to automatically add newly opened issues and PRs to the project board. The board URL is read from the `PROJECT_BOARD_URL` repository variable; a personal access token stored in `ADD_TO_PROJECT_PAT` authorises the action.
+A single job uses `actions/add-to-project` to automatically add newly opened issues and PRs to the project board. The board URL is read from the `PROJECT_BOARD_URL` repository variable; a personal access token stored in `ADD_TO_PROJECT_PAT` authorises the action. The PR trigger is `pull_request_target` because GitHub withholds variables and secrets from `pull_request` runs on fork PRs. That is safe only while the job never checks out or runs the PR's code.
 
 ## Container Images
 
