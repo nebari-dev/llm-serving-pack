@@ -207,7 +207,11 @@ usage:
 
 Then tell the gateway to send its access log to the collector. Add the
 `settings` entry from this example to the `EnvoyProxy` your gateway already
-uses, and adjust the collector's Service name and namespace to your release:
+uses, and adjust the collector's Service name and namespace to your release.
+Also set `mergeType: StrategicMerge` on that `EnvoyProxy` if it has none:
+without it, the `EnvoyProxy` replaces Envoy Gateway's defaults, including a
+proxy image pinned through the `gateway-helm` value
+`global.images.envoyProxy.image`.
 
 <Code code={accessLogExample} lang="yaml" title="examples/usage-access-log.yaml" />
 

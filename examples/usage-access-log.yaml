@@ -45,6 +45,11 @@ metadata:
   name: nebari-gateway-proxy
   namespace: envoy-gateway-system
 spec:
+  # Merge over Envoy Gateway's defaults instead of replacing them, so the proxy
+  # keeps an image pinned by the gateway-helm value global.images.envoyProxy.image
+  # (such as a patched one, #272). Keep this on the EnvoyProxy you add the
+  # entry to: without it, that EnvoyProxy silently drops the pinned image.
+  mergeType: StrategicMerge
   telemetry:
     accessLog:
       settings:
