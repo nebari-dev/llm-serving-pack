@@ -1,5 +1,6 @@
 # Both images are pinned by digest. The builder's pixi version matches the one
-# that wrote pixi.lock, so `pixi install --locked` accepts the lock. The
+# that wrote pixi.lock, so `pixi install --locked` accepts the lock; keep it in
+# step with `requires-pixi` in pixi.toml. The
 # runtime is Debian 13 (trixie) for its patched trust store (eMudhra CA
 # compromise, see #272).
 FROM ghcr.io/prefix-dev/pixi:0.84.2@sha256:8201f134655a8261f382ee565ddf1498e5f215887bb14e812e1f47c09f4f7196 AS builder
