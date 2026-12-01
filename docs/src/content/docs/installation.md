@@ -629,7 +629,7 @@ spec:
   source:
     chart: ai-gateway-crds-helm
     repoURL: docker.io/envoyproxy
-    targetRevision: v1.1.0
+    targetRevision: %%pin:AI_GATEWAY_VERSION%%
     helm:
       releaseName: envoy-ai-gateway-crds
   destination:
@@ -682,7 +682,7 @@ spec:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.5.0/manifests.yaml
+  - https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/%%pin:GIE_VERSION%%/manifests.yaml
 ```
 
 `git push` all three files, then apply the two Applications with
@@ -758,7 +758,7 @@ spec:
   source:
     chart: ai-gateway-helm
     repoURL: docker.io/envoyproxy
-    targetRevision: v1.1.0
+    targetRevision: %%pin:AI_GATEWAY_VERSION%%
     helm:
       releaseName: envoy-ai-gateway
       # cert-manager-backed webhook TLS. Required: the chart's default mode
@@ -1031,7 +1031,7 @@ Envoy Gateway release's default:
 
 | Envoy Gateway | Patched proxy image |
 |---|---|
-| v1.8.x (the [supported version](/upgrading/#supported-gateway-versions)) | `docker.io/envoyproxy/envoy:distroless-v1.38.9@sha256:92a08e5ffc45e64c435d921218081a23da47958ced81148227957f2f4ee56e09` (`ENVOY_PROXY_IMAGE` in `versions.env`) |
+| v1.8.x (the [supported version](/upgrading/#supported-gateway-versions)) | `%%pin:ENVOY_PROXY_IMAGE%%` (`ENVOY_PROXY_IMAGE` in `versions.env`) |
 | v1.9.x | `docker.io/envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994` (the default of Envoy Gateway v1.9.4) |
 
 An older Envoy Gateway, such as v1.6.2 on NIC releases before v0.15,
@@ -1062,7 +1062,7 @@ spec:
     kubernetes:
       envoyDeployment:
         container:
-          image: docker.io/envoyproxy/envoy:distroless-v1.38.9@sha256:92a08e5ffc45e64c435d921218081a23da47958ced81148227957f2f4ee56e09
+          image: %%pin:ENVOY_PROXY_IMAGE%%
 ```
 
 **On a NIC-managed cluster,** NIC owns both `nebari-proxy-config`
