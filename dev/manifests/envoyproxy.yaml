@@ -9,5 +9,8 @@ metadata:
   name: nebari-gateway-proxy
   namespace: envoy-gateway-system
 spec:
+  # Merge over Envoy Gateway's defaults so the proxy keeps the patched image
+  # pinned by global.images.envoyProxy.image (#272).
+  mergeType: StrategicMerge
   provider:
     type: Kubernetes
