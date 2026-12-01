@@ -21,7 +21,7 @@ spec:
           env:
             # Set to "false", not deleted: `kubectl apply` removes only fields
             # it applied before, so a delete would leave a value someone set
-            # with `kubectl set env` (dev/test-auth.sh does) in place.
+            # with `kubectl set env` in place.
             - name: LLM_DEV_MODE
               value: "false"
             - name: LLM_KEYCLOAK_URL

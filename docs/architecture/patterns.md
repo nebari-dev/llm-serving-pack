@@ -9,7 +9,7 @@ Unstructured reads go to the API server uncached, so reading a kind the operator
 **Confirmed:** 2026-11-20 (issue #233)
 
 ### Every dev tool pins `kubectl` to `--context kind-<CLUSTER_NAME>`
-Dev scripts and make targets pass `--context kind-<CLUSTER_NAME>` to `kubectl` and never use the current context, so a developer's other clusters are not touched. See `dev/Makefile:12-16`, `dev/test-auth.sh:31-33` and `dev/usage-e2e.sh:42-44`.
+Dev scripts and make targets pass `--context kind-<CLUSTER_NAME>` to `kubectl` and never use the current context, so a developer's other clusters are not touched. See `dev/Makefile:28-32` and `dev/integration-up.sh:51-52`.
 **Confirmed:** 2026-11-25 (spec: docs/superpowers/specs/2026-11-24-ci-journey-tests-design.md)
 
 ### Dev make targets are the entry points for local cluster work

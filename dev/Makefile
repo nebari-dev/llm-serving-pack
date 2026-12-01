@@ -180,6 +180,7 @@ ui: ## Run the React UI dev server against the local cluster (alias for run-dev)
 # their features through the suite. They leave the cluster on the integration
 # profile (no dev mode on exit, Q75): make deploy switches back for run-dev.
 test-auth: ## Journey suite F4 (key REST API; the key-manager rejects missing and invalid bearers) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode). For the SPA login: make spa-real-auth
+	@test -z "$(KEEP_AUTH)" || { echo "KEEP_AUTH is gone: use make spa-real-auth" >&2; exit 1; }
 	$(JOURNEYS_RUN) FEATURES=F4 ENSURE_PROFILE=1
 
 test-model-scope: ## Journey suite F8 (per-model API-key scope, client-id anti-spoofing) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode)

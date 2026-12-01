@@ -1,10 +1,12 @@
-# Dev key-manager settings for `make usage-e2e`: strategic-merge patch for
+# Dev key-manager settings for usage metering (the same settings
+# manifests/integration/key-manager-patch.yaml applies, which `make
+# integration-up` uses; nothing applies this file): strategic-merge patch for
 # deployment/llm-key-manager.
 #
 # - Real bearer-token validation against the in-cluster dev Keycloak instead of
 #   dev mode, so minted keys record their creator's OIDC subject and groups.
 # - The key-owner lookup on :8081 for the usage collector.
-# - OpenMeter customer sync; usage-e2e.sh sets LLM_OPENMETER_URL to the
+# - OpenMeter customer sync; LLM_OPENMETER_URL names the
 #   openmeter subchart, whose network policy admits the label below.
 spec:
   template:
