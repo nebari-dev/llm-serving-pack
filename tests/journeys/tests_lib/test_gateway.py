@@ -126,6 +126,78 @@ def test_chat_default_body_is_a_chat_request():
     assert body["messages"][0]["content"]
 
 
+def test_chat_stream_asks_for_a_stream():
+    with http_fake(ok) as (base_url, received):
+        status = gateway.chat(Endpoint(base_url, True), "mock/small", "key", stream=True)
+        gateway.chat(Endpoint(base_url, True), "mock/small", "key")
+    assert status == 200
+    assert json.loads(received[0].body)["stream"] is True
+    assert "stream" not in json.loads(received[1].body)
+
+
+STREAM_EVENTS = 20
+STREAM_EVENT_GAP = 0.1  # the whole stream takes 2 s
+
+
+@contextmanager
+def slow_stream():
+    """An HTTP/1.1 server answering one request 200 with a slow event stream; yields (base_url, outcome).
+
+    outcome["sent"] is how many events it wrote before the client went away;
+    outcome["dropped"] is True when the client closed the connection mid-stream.
+    """
+    outcome = {"sent": 0, "dropped": False}
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(65535)
+            try:
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+                for _ in range(STREAM_EVENTS):
+                    event = b"data: {}\n\n"
+                    conn.sendall(b"%x\r\n%s\r\n" % (len(event), event))
+                    outcome["sent"] += 1
+                    time.sleep(STREAM_EVENT_GAP)
+                conn.sendall(b"0\r\n\r\n")
+            except OSError:  # BrokenPipeError or ConnectionResetError: the client closed the connection
+                outcome["dropped"] = True
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}", outcome
+    finally:
+        thread.join(timeout=10)
+        listener.close()
+
+
+def test_chat_cancel_after_closes_the_stream_mid_answer():
+    with slow_stream() as (base_url, outcome):
+        started = time.monotonic()
+        status = gateway.chat(Endpoint(base_url, True), "mock/small", "key", stream=True, cancel_after=0.3)
+        took = time.monotonic() - started
+    assert status == 200
+    assert took < STREAM_EVENTS * STREAM_EVENT_GAP / 2
+    assert outcome["dropped"] is True
+    assert outcome["sent"] < STREAM_EVENTS
+
+
+def test_chat_stream_without_cancel_reads_the_whole_answer():
+    with slow_stream() as (base_url, outcome):
+        status = gateway.chat(Endpoint(base_url, True), "mock/small", "key", stream=True)
+    assert status == 200
+    assert outcome == {"sent": STREAM_EVENTS, "dropped": False}
+
+
+def test_chat_cancel_after_without_stream_raises():
+    with pytest.raises(ValueError, match="cancel_after"):
+        gateway.chat(Endpoint("http://127.0.0.1:9", True), "mock/small", "key", cancel_after=1)
+
+
 def test_chat_body_bytes_too_small_raises():
     with pytest.raises(ValueError, match="body_bytes"):
         gateway.chat(Endpoint("http://127.0.0.1:9", True), "mock/small", "key", body_bytes=10)

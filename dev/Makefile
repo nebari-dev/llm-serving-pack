@@ -112,7 +112,8 @@ profile-check: ## Exit 0 when the kind-dev profile the journey suite needs is co
 
 integration-test: ## Run the journey suite's integration tier on kind-dev and report it by feature (FEATURES=F4,F8 narrows it); run make integration-up first, an incomplete profile fails the run
 	tag="$$(nic/resolve-nic-tag.sh)" && $(JOURNEYS_PIXI) ./install-helpers.sh "$$tag"
-	$(JOURNEYS_PIXI) pytest tests_lib
+	$(JOURNEYS_PIXI) python ../../dev/mock-vllm/test_server.py
+	$(JOURNEYS_PIXI) pytest tests_lib -W error
 	$(JOURNEYS_PIXI) ./run-suite.sh --tier integration --strict-known-failures $(if $(FEATURES),--feature $(FEATURES)) \
 		-- journeys --target=kind-dev --kube-context=kind-$(CLUSTER_NAME) --gateway-https-port=$(GATEWAY_HOST_HTTPS_PORT)
 

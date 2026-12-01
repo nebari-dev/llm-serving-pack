@@ -1,4 +1,4 @@
-"""F5 to F8: who may call a model, on which endpoint, with what credential.
+"""F5 to F8 and F12: who may call a model, on which endpoint, with what credential, and from which pod.
 
 F8 ports dev/test-model-scope.sh:201-214. Its denials (403, 401) come from
 the gateway's authorization filter before any backend is reached, so a
@@ -6,21 +6,35 @@ denial means something only once the positive controls pass: each test
 first waits (bounded) for every control to return 200, which also covers
 issue #283 (a fresh model can answer 500 for a while after Ready), and only
 then asserts. A status that never arrives fails the test.
+
+F12 ports dev/usage-e2e.sh:138-142 (Q66, Q67, Q77, Q83). Each isolation
+test runs two probe pods that differ only in the one label a NetworkPolicy
+admits: the labelled pod must get HTTP 200 from the URL first, so OpenMeter
+being down, a wrong URL or a broken probe fails the test instead of reading
+as "isolated"; then the unlabelled pod must fail to connect to the same URL.
 """
 
+import logging
 import re
+import time
 from collections.abc import Callable
 
 import pytest
+from nebari_journeys.keycloak import generated_password, scratch_username
 
-from llm_journeys import gateway
+from llm_journeys import gateway, models, usage
 from llm_journeys.keys import KeyManagerClient, KeyManagerError
+from llm_journeys.tokens import token_source
 
 CONVERGE_TIMEOUT = 240  # see test_models.CONVERGE_TIMEOUT
+EPP_LABEL = {"app.kubernetes.io/name": "epp"}  # operator/internal/controller/reconcilers/networkpolicy.go:62-73
+MODEL_PORT = 8000  # the model Service's port (modelservice.go buildService)
 CLIENT_ID_HEADER = "x-llm-client-id"
 INVALID_API_KEY = "not-a-real-key"  # dev/test-model-scope.sh:204
 # KeyManagerClient's message for handler.go:167-168 (http.Error adds the newline it strips).
 OUTSIDER_MINT_REFUSED = r"POST /api/keys returned HTTP 403, want 201: forbidden: no access to model"
+
+log = logging.getLogger(__name__)
 
 
 def _served(model: dict) -> str:
@@ -97,10 +111,84 @@ def test_group_restricted_model_denies_outsider(target, scratch_model, scratch_u
 # F8, integration only: per-model key scoping and x-llm-client-id spoofing.
 
 
+def _converge_pair(target, request, pair: tuple[dict, dict]) -> None:
+    """Wait until each model of the pair answers 200 to a key minted for it, then revoke the keys.
+
+    The keys belong to a scratch user in target.llm_group made for this alone;
+    the keys are revoked and the user deleted whether or not the wait succeeds.
+    Every removal is tried; their failures are raised together after a
+    successful wait, and only logged when the wait already failed, so they
+    never replace that failure.
+    """
+    username, password = scratch_username(), generated_password()
+    user_id = target.keycloak.create_user(username, password)
+    minted = []
+    succeeded = False
+    try:
+        target.keycloak.add_user_to_group(user_id, target.llm_group)
+        tokens = token_source(target, lambda: request.getfixturevalue("new_context")())
+        keys = KeyManagerClient(target.key_manager, lambda: tokens.token(username, password))
+        for model in pair:
+            minted.append(keys.create_key(model["metadata"]["name"], "journey convergence key"))
+        for label, model, key in zip("AB", pair, minted):
+            _converged(_sender(target.external, model, lambda key=key: key.secret),
+                       f"a convergence key to model {label} (shared pair)")
+        succeeded = True
+    finally:
+        failures = []
+        for key in minted:
+            try:
+                keys.revoke_key(key)
+            except Exception as error:  # noqa: BLE001 - try every removal, then report them all
+                failures.append(f"API key {key.model}/{key.client_id}: {type(error).__name__}: {error}")
+        try:
+            target.keycloak.delete_user(user_id)
+        except Exception as error:  # noqa: BLE001 - try every removal, then report them all
+            failures.append(f"user {username}: {type(error).__name__}: {error}")
+        if failures:
+            message = "could not remove the shared pair's convergence keys or user:\n  " + "\n  ".join(failures)
+            if succeeded:
+                raise RuntimeError(message)
+            log.error(message)
+
+
+@pytest.fixture(scope="module")
+def model_pair(request, target, sweep_leftovers):
+    """(model A, model B): two public mock models shared by the F8 tests, converged once.
+
+    Module scope saves a model pair per F8 test; each test still mints its own
+    keys (two_models, api_key), so no key state passes between tests. Depends
+    on sweep_leftovers so the session sweep runs before these models exist.
+    Removed at module teardown unless --keep, as scratch_model does.
+    """
+    made: list[str] = []
+    try:
+        for _ in range(2):
+            name = models.new_model_name()
+            models.apply_model(target, models.mock_llm_model(target, name, f"test/{name}", public=True))
+            made.append(name)
+        pair = [models.wait_ready(target, "LLMModel", name, timeout=180) for name in made]
+        _converge_pair(target, request, (pair[0], pair[1]))
+        yield pair[0], pair[1]
+    finally:
+        if made and request.config.getoption("--keep"):
+            log.warning("--keep: leaving models %s", ", ".join(f"LLMModel/{name}" for name in made))
+        elif made:
+            failures = []
+            for name in reversed(made):
+                try:
+                    # delete_model also removes what issue #194 leaves of a journey model.
+                    models.delete_model(target, "LLMModel", name)
+                except Exception as error:  # noqa: BLE001 - try every delete, then report them all
+                    failures.append(f"LLMModel/{name}: {type(error).__name__}: {error}")
+            if failures:
+                raise RuntimeError("could not remove models:\n  " + "\n  ".join(failures))
+
+
 @pytest.fixture
-def two_models(target, scratch_model, api_key):
-    """(model A, key A, model B, key B): two public models, each with a key minted for it, both converged."""
-    model_a, model_b = scratch_model(), scratch_model()
+def two_models(target, model_pair, api_key):
+    """(model A, key A, model B, key B): the shared pair, each with a key minted for this test, both converged."""
+    model_a, model_b = model_pair
     key_a = api_key(model_a["metadata"]["name"])
     key_b = api_key(model_b["metadata"]["name"])
     _converged(_sender(target.external, model_a, lambda: key_a.secret), "A's key to model A (control)")
@@ -128,8 +216,8 @@ def test_key_scope_cross_model_denied(target, two_models):
 
 @pytest.mark.feature("F8")
 @pytest.mark.integration
-def test_invalid_api_key_rejected(target, scratch_model, api_key):
-    model_b = scratch_model()
+def test_invalid_api_key_rejected(target, model_pair, api_key):
+    _, model_b = model_pair
     key_b = api_key(model_b["metadata"]["name"])
     _converged(_sender(target.external, model_b, lambda: key_b.secret), "B's key to model B (control)")
     status = gateway.chat(target.external, _served(model_b), INVALID_API_KEY)
@@ -154,3 +242,60 @@ def test_client_id_spoof_rejected(target, two_models, spoof):
     headers = SPOOFS[spoof](key_a.client_id, key_b.client_id)
     status = gateway.chat(target.external, _served(model_b), key_a.secret, extra_headers=headers)
     assert status == 403, f"A's key to model B with a {spoof} {CLIENT_ID_HEADER} spoof"
+
+
+# F12: network isolation, each negative check after its positive control (Q67).
+
+
+def _control_answers(target, pod: tuple[str, str], url: str, description: str) -> None:
+    """Poll `url` from `pod` until HTTP 200 (bounded).
+
+    A ProbeError is "not yet" here, a connect timeout or refusal included:
+    the policy or the backend may not be up when the pod is. wait_for_status
+    retries only statuses, so it cannot poll this.
+    """
+    deadline = time.monotonic() + CONVERGE_TIMEOUT
+    last = "no probe ran"
+    answered = False
+    while not answered:
+        try:
+            status = usage.status_from_pod(target, pod, url)
+            last = f"HTTP {status}"
+            answered = status == 200
+        except usage.ProbeError as error:
+            last = str(error)
+        if answered or time.monotonic() >= deadline:
+            break
+        time.sleep(gateway.POLL_INTERVAL)
+    assert answered, f"{description}: wanted HTTP 200, last {last} after {CONVERGE_TIMEOUT} s"
+
+
+@pytest.mark.feature("F12")
+@pytest.mark.integration
+@pytest.mark.journey
+def test_openmeter_isolated_from_unlabelled_pod(target, probe_pod):
+    base = target.openmeter_cluster_url
+    assert base, f"target {target.name} has no OpenMeter URL in the cluster"
+    url = f"{base}/api/v1/meters"
+    key, value = target.openmeter_client_label
+
+    labelled = probe_pod(labels={key: value})
+    _control_answers(target, labelled, url, f"a pod labelled {key}={value} asking OpenMeter's API (control)")
+
+    unlabelled = probe_pod()
+    reachable = usage.reachable_from_pod(target, unlabelled, url)
+    assert reachable is False, f"an unlabelled pod in {target.namespace} reached {url}"
+
+
+@pytest.mark.feature("F12")
+@pytest.mark.journey
+def test_model_pod_isolated_from_unlabelled_pod(target, scratch_model, probe_pod):
+    name = scratch_model()["metadata"]["name"]
+    url = f"http://{name}.{target.namespace}.svc:{MODEL_PORT}/health"
+
+    labelled = probe_pod(labels=EPP_LABEL)
+    _control_answers(target, labelled, url, f"an EPP-labelled pod asking {url} (control)")
+
+    unlabelled = probe_pod()
+    reachable = usage.reachable_from_pod(target, unlabelled, url)
+    assert reachable is False, f"an unlabelled pod in {target.namespace} reached the model at {url}"

@@ -3,9 +3,16 @@
 #
 # known_failures: one entry per test node ID (relative to tests/journeys/),
 # with a required issue, a since date, and optional targets (default: every
-# target the test runs on). A listed test still runs. When adding the first
-# entry, replace this empty list with [[known_failures]] tables.
-known_failures = []
+# target the test runs on). A listed test still runs. Each entry is a
+# [[known_failures]] table.
+
+# HTTP/2 is not negotiated on the pack's listeners: llm-https and
+# llm-internal-https share one certificate on one Gateway, so Envoy Gateway
+# forces ALPN http/1.1 on both (user decision 2026-11-27).
+[[known_failures]]
+test = "journeys/test_usage.py::test_large_body_http2"
+issue = "nebari-dev/llm-serving-pack#286"
+since = "2026-11-27"
 
 [F1]
 title = "Install converges (all pack Argo Applications Healthy and Synced)"

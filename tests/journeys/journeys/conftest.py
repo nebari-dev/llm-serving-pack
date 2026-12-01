@@ -24,7 +24,7 @@ from kubernetes import client
 from kubernetes.client.rest import ApiException
 from nebari_journeys.keycloak import generated_password, scratch_username
 
-from llm_journeys import models
+from llm_journeys import models, usage
 from llm_journeys.features import (
     coverage_gaps,
     known_failure_problems,
@@ -263,7 +263,7 @@ def release_state_path(request) -> Path:
 
 @pytest.fixture(scope="session")
 def sweep_leftovers(request, target, release_state_path) -> None:
-    """Remove what crashed runs left behind: journey models and scratch users; off with --release-stage.
+    """Remove what crashed runs left behind: journey models, probe pods and scratch users; off with --release-stage.
 
     Runs under the session lease, so it never sweeps another run's objects.
     """
@@ -276,7 +276,8 @@ def sweep_leftovers(request, target, release_state_path) -> None:
             log.info("session sweep removed %s: %s", what, ", ".join(result.deleted))
         for item in result.skipped:
             log.warning("session sweep left %s %s alone: it matched the sweep's search but not both guards "
-                        "(users: journey- prefix and the scratch email domain; models: test label and journey- prefix)",
+                        "(users: journey- prefix and the scratch email domain; models: test label and journey- prefix; "
+                        "probe pods: test label, journey- prefix and no owner)",
                         what, item)
         left += [f"{what}: {item}" for item in result.failed]
     if left:
@@ -381,6 +382,40 @@ def api_key(target, scratch_user, user_token, request):
 
     yield make
     _teardown(request, "API keys", made, lambda item: f"{item[1].model}/{item[1].client_id}", revoke)
+
+
+@pytest.fixture
+def probe_pod(target, request):
+    """factory(labels={}, ca_pem=None) -> (namespace, name) of a Ready probe pod in target.namespace (Q77, Q83).
+
+    Built from target.mock_vllm_image, labelled only with the test-journey
+    label and `labels`; deleted at teardown.
+    """
+    made: list[str] = []
+
+    def make(labels=None, ca_pem: str | None = None) -> tuple[str, str]:
+        name = models.new_model_name()
+        made.append(name)  # before it is Ready, so a pod that never starts is still removed
+        return models.run_probe_pod(target, name, dict(labels or {}), ca_pem=ca_pem)
+
+    yield make
+    _teardown(request, "probe pods", made, lambda name: f"Pod/{name}",
+              lambda name: models.delete_probe_pod(target, name))
+
+
+@pytest.fixture
+def usage_source(target, request, scratch_user) -> usage.UsageSource:
+    """How F10 reads recorded usage: the console where the target publishes one, else OpenMeter's API (Q53, Q65).
+
+    A target with neither (the Q32 benchmark run without OpenMeter) fails here.
+    """
+    if target.usage_console is not None:
+        # ConsoleUsage needs a browser context signed in as a scratch
+        # usage-admin user (BrowserLogin.context), which Task 32 builds.
+        raise NotImplementedError(f"target {target.name}: usage through the console needs BrowserLogin, not built yet")
+    if target.openmeter is None:
+        raise RuntimeError(f"target {target.name} has no usage source: neither a usage console nor OpenMeter's API")
+    return usage.OpenMeterUsage(target.openmeter)
 
 
 # run-info.json (spec "JUnit XML and run-info.json").

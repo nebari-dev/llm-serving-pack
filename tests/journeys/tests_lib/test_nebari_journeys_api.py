@@ -69,7 +69,7 @@ SIGNATURES = [
     # them is not a break.
     ("nebari_journeys.keycloak", "Keycloak", ["base_url", "password", "verify", "username"]),
     ("nebari_journeys.keycloak", "Keycloak.for_cluster", ["cluster", "domain", "verify"]),
-    ("nebari_journeys.cluster", "Cluster", ["core", "custom", "storage"]),
+    ("nebari_journeys.cluster", "Cluster", ["core", "custom", "storage", "admission", "discovery"]),
     ("nebari_journeys.cluster", "Cluster.gateway_address", ["self"]),
     ("nebari_journeys.cluster", "Cluster.domain", ["self"]),
     ("nebari_journeys.cluster", "Cluster.api_host", ["self"]),
@@ -78,7 +78,7 @@ SIGNATURES = [
     (
         "nebari_journeys.trust",
         "chromium_args",
-        ["domain", "address", "mapping_needed", "trust_anchor_pem", "anchor_trust"],
+        ["domain", "address", "mapping_needed", "gateway_cert_pem", "anchor_trust"],
     ),
     ("nebari_journeys.trust", "install_dns_mapping", ["domain", "address", "exempt_hosts"]),
     ("nebari_journeys.sweep", "SweepResult", ["deleted", "skipped", "failed"]),

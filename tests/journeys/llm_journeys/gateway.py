@@ -35,9 +35,12 @@ class ProtocolNotNegotiated(RuntimeError):
     """HTTP/2 was asked for but the server answered over another protocol."""
 
 
-def _chat_body(model: str, body_bytes: int | None) -> bytes:
+def _chat_body(model: str, body_bytes: int | None, stream: bool = False) -> bytes:
     def encode(content: str) -> bytes:
-        return json.dumps({"model": model, "messages": [{"role": "user", "content": content}]}).encode()
+        body: dict = {"model": model, "messages": [{"role": "user", "content": content}]}
+        if stream:
+            body["stream"] = True
+        return json.dumps(body).encode()
 
     if body_bytes is None:
         return encode(DEFAULT_PROMPT)
@@ -62,12 +65,31 @@ def chat(
     extra_headers: Sequence[tuple[str, str]] = (),  # a sequence, so a header can repeat
     body_bytes: int | None = None,
     http2: bool = False,
+    stream: bool = False,
+    cancel_after: float | None = None,
 ) -> int:
-    """POST one chat completion and return the HTTP status."""
-    body = _chat_body(model, body_bytes)
+    """POST one chat completion and return the HTTP status; with stream, ask for a streamed answer and read all of it.
+
+    With cancel_after (seconds, stream only) it reads the streamed answer for
+    that long after the response headers arrive, then closes the connection
+    mid-stream, as a client that gives up does. httpcore closes the
+    connection, not just the response, when a response is closed before its
+    body is done (httpcore 1.0.9 _sync/http11.py:238-250).
+    """
+    if cancel_after is not None and not stream:
+        raise ValueError("cancel_after needs stream=True: only a streamed answer can be cancelled part way")
+    body = _chat_body(model, body_bytes, stream)
     headers = [("Authorization", f"Bearer {bearer}"), ("Content-Type", "application/json"), *extra_headers]
+    url = f"{endpoint.base_url}{CHAT_PATH}"
     with httpx.Client(http1=True, http2=http2, verify=_verify(endpoint), timeout=REQUEST_TIMEOUT) as client:
-        response = client.post(f"{endpoint.base_url}{CHAT_PATH}", headers=headers, content=body)
+        if cancel_after is None:
+            response = client.post(url, headers=headers, content=body)
+        else:
+            with client.stream("POST", url, headers=headers, content=body) as response:
+                deadline = time.monotonic() + cancel_after
+                for _ in response.iter_raw():
+                    if time.monotonic() >= deadline:
+                        break
     if http2 and response.http_version != "HTTP/2":
         raise ProtocolNotNegotiated(f"asked {endpoint.base_url} for HTTP/2, it answered over {response.http_version}")
     return response.status_code
