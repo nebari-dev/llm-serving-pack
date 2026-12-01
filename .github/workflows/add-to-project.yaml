@@ -3,15 +3,22 @@ name: Add to project
 on:
   issues:
     types: [opened]
-  pull_request:
+  # pull_request_target, not pull_request: GitHub withholds secrets and
+  # variables from pull_request runs on fork PRs, so PROJECT_BOARD_URL and
+  # ADD_TO_PROJECT_PAT came through empty and the job failed. This runs in the
+  # base repo's context. It is safe only because the job never checks out or
+  # runs the PR's code. Keep it that way.
+  pull_request_target:
     types: [opened]
+
+# The action authenticates with ADD_TO_PROJECT_PAT, so GITHUB_TOKEN needs nothing.
+permissions: {}
 
 jobs:
   add-to-project:
     runs-on: ubuntu-latest
-    # Dependabot PRs run against a separate secrets store, so
-    # ADD_TO_PROJECT_PAT is empty and the action fails unauthenticated.
-    # Dependency bumps don't belong on the project board anyway.
+    # Dependency bumps don't belong on the project board, and Dependabot
+    # runs may not see ADD_TO_PROJECT_PAT.
     if: github.actor != 'dependabot[bot]'
     steps:
       - uses: actions/add-to-project@5afcf98fcd03f1c2f92c3c83f58ae24323cc57fd # v2.0.0
