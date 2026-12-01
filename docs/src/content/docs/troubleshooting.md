@@ -443,7 +443,7 @@ openssl s_client -connect <hostname>:<port> -servername <hostname> </dev/null 2>
 
 The certificate must list `spec.provider.hostname` in its subject alternative names and chain to a CA in the ConfigMap.
 
-**A CA bundle update does not take effect, even though the policy is accepted.** `Accepted=True` and `ResolvedRefs=True` on the `BackendTLSPolicy` do not prove Envoy loaded the CA certificates. With Envoy Gateway 1.8.1, malformed PEM can pass those checks while Envoy rejects the TLS configuration with `Failed to load trusted CA certificates from <inline>`:
+**A CA bundle update does not take effect, even though the policy is accepted.** `Accepted=True` and `ResolvedRefs=True` on the `BackendTLSPolicy` do not prove Envoy loaded the CA certificates. With Envoy Gateway v1.8.1, malformed PEM can pass those checks while Envoy rejects the TLS configuration with `Failed to load trusted CA certificates from <inline>`:
 
 ```bash
 kubectl -n envoy-gateway-system logs \

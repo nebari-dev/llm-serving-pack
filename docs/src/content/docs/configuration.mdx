@@ -118,7 +118,7 @@ See [Usage metering](/usage/) for the whole pipeline.
 | `usage.customerSync.enabled` | `true` | Keep one OpenMeter customer per API-key creator, holding their subject and their keys' client IDs. |
 | `usage.customerSync.interval` | `30s` | How often the customer sync runs. |
 | `usage.collector.image.repository` | `ghcr.io/openmeterio/benthos-collector` | Collector image. |
-| `usage.collector.image.tag` | `v1.0.0-beta.234@sha256:...` | Collector image tag, pinned by digest. |
+| `usage.collector.image.tag` | `<tag>@sha256:<digest>` | Collector image tag, pinned by digest. The default image is `%%pin:USAGE_COLLECTOR_IMAGE%%`. |
 | `usage.collector.port` | `4317` | OTLP (gRPC) port the gateway's access-log sink sends to. |
 | `usage.collector.resources` | requests `20m`/`64Mi`, limit `256Mi` | Collector resources. |
 | `usage.collector.networkPolicy.enabled` | `true` | Admit only the gateway namespaces to the collector's unauthenticated OTLP port. |

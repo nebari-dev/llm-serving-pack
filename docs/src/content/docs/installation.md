@@ -629,7 +629,7 @@ spec:
   source:
     chart: ai-gateway-crds-helm
     repoURL: docker.io/envoyproxy
-    targetRevision: v1.1.0
+    targetRevision: %%pin:AI_GATEWAY_VERSION%%
     helm:
       releaseName: envoy-ai-gateway-crds
   destination:
@@ -682,7 +682,7 @@ spec:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.5.0/manifests.yaml
+  - https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/%%pin:GIE_VERSION%%/manifests.yaml
 ```
 
 `git push` all three files, then apply the two Applications with
@@ -758,7 +758,7 @@ spec:
   source:
     chart: ai-gateway-helm
     repoURL: docker.io/envoyproxy
-    targetRevision: v1.1.0
+    targetRevision: %%pin:AI_GATEWAY_VERSION%%
     helm:
       releaseName: envoy-ai-gateway
       # cert-manager-backed webhook TLS. Required: the chart's default mode
