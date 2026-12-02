@@ -301,10 +301,46 @@ curl --resolve llm.local:48443:127.0.0.1 --cacert /tmp/llm-ca.crt https://llm.lo
 and the usage console (and removes them if they are installed). It exists for
 benchmarking: usage metering is not served then.
 
+**Running the suite.** `make integration-test` (`FEATURES=F4,F8` narrows it)
+runs the integration tier on this profile and prints a report by feature. JUnit
+and `run-info.json` land in `tests/journeys/results/`. Every run also writes
+`tests/journeys/results/diagnostics/` after pytest and before the report,
+whatever the tests did: the logs, current and previous container, of the
+operator, key manager, usage console, usage collector, `envoy-gateway`,
+`ai-gateway-controller` and gateway proxy pods (`logs/<component>/`), the
+cluster events, the LLMModel, PassthroughModel, SecurityPolicy, HTTPRoute and
+Argo CD Application objects (`objects/`), and the provisioning record. No
+Secret is read. It collects only from a context the suite itself accepts (a
+`kind-*` context with a loopback API server); for any other it writes
+`not-collected.txt` saying why. `index.txt` lists each item as `ok`, `absent`, `failed` or
+`timeout`. A run removes the directory first, so what you find there is from
+the last run. Collecting never changes the run's exit code, and each `kubectl`
+call is stopped after 10 seconds (`COLLECT_DIAGNOSTICS_TIMEOUT`), so a broken
+cluster still gets its report. To collect by hand:
+
+```bash
+../tests/journeys/collect-diagnostics.sh kind-llm-serving-test /tmp/diagnostics
+```
+
+**The feature targets.** `make test-auth` (F4), `make test-model-scope` (F8),
+`make usage-e2e` (F10 and F12) and `make usage-forgery-check` (F14) run their
+features through the same suite run and report. Each first runs
+`make profile-check`, and `make integration-up` when the profile is not up, so
+they also work from a cluster in dev mode. They switch the
+cluster to the integration profile and leave it there: they no longer put dev
+mode back when they finish. `make deploy` switches back (below).
+
+One suite run at a time per checkout: a second `make integration-test` or
+feature target started while one is running stops at once with
+`another journey run in this checkout holds ...`, before it touches the helper
+package, the cluster or `results/`. The lock goes away when the first run ends,
+however it ends.
+
 **Switching back to dev mode.** The profile replaces the dev-mode key manager
-that `run-dev` relies on. `make deploy` applies the base manifests again, which
-puts the operator and key manager back in dev mode (`LLM_DEV_MODE=true`).
-`make deploy-keycloak` removes the Keycloak issuer pin.
+that `run-dev` relies on, and the four feature targets leave the cluster on
+it. `make deploy` applies the base manifests again, which puts the operator and
+key manager back in dev mode (`LLM_DEV_MODE=true`). `make deploy-keycloak`
+removes the Keycloak issuer pin.
 
 ## 12. Real-auth mode for the SPA login (`make spa-real-auth`)
 
@@ -326,7 +362,9 @@ mode, trusting the issuer `http://localhost:8180` that
 `make integration-up`, the rest of that profile stays (the operator on the
 shared Gateway with usage metering, the access log, the ClientTrafficPolicy,
 the usage collector and the mock provider), and `make integration-up` switches
-the two back. `make deploy` returns the key manager to dev mode. `make test-auth KEEP_AUTH=1` still works for now.
+the two back. `make deploy` returns the key manager to dev mode. `make test-auth`
+no longer leaves this mode behind: it runs the suite on the integration profile
+and ignores `KEEP_AUTH`.
 
 ## 13. Tail logs
 
