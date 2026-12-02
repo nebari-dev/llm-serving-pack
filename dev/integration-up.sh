@@ -132,7 +132,7 @@ python3 -I - "$WORK/images.json" ${SKIPPED[@]+"${SKIPPED[@]}"} > "$WORK/record.j
 import json, sys
 with open(sys.argv[1]) as f:
     images = json.load(f)
-print(json.dumps({"mode": "working-tree", "nic_tag": "", "deviations": [],
+print(json.dumps({"mode": "working-tree", "nic_tag": "", "chart_revision": "", "gie_revision": "", "deviations": [],
                   "skipped": sys.argv[2:], "images": images}))
 PY
 ./write-provision-record.sh "$CONTEXT" "$WORK/record.json"

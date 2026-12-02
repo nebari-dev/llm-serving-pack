@@ -8,6 +8,11 @@
 # <json-file> holds one object with the keys
 #   mode        string, "working-tree" or "release:<version>"
 #   nic_tag     string, empty on kind-dev
+#   chart_revision  string: the targetRevision the journey pack Application
+#               is rendered with (the full commit SHA in working-tree mode);
+#               empty on kind-dev, which installs no chart
+#   gie_revision    string: the commit written into the GIE CRDs Application
+#               (a full commit SHA); empty on kind-dev
 #   deviations  list of strings
 #   skipped     list of strings
 #   images      object: pod label selector -> {"reference", "id", "repo_digests"}
@@ -30,7 +35,8 @@ import json, sys
 path, ns = sys.argv[1], sys.argv[2]
 with open(path) as f:
     rec = json.load(f)
-want = {"mode": str, "nic_tag": str, "deviations": list, "skipped": list, "images": dict}
+want = {"mode": str, "nic_tag": str, "chart_revision": str, "gie_revision": str,
+        "deviations": list, "skipped": list, "images": dict}
 missing = sorted(set(want) - set(rec))
 extra = sorted(set(rec) - set(want))
 if missing or extra:

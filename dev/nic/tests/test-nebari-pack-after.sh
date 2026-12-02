@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Tests for `make nebari-pack-after` (dev/nic/nebari-pack.sh after; spec call
+# stack "after the pack Application", Q40, Q70, Q80):
+#   - once the pack's namespace, PassthroughModel CRD and operator are there,
+#     the mock provider is rendered from tests/journeys/install/mock-provider.yaml.tmpl
+#     with the pack namespace and the recorded mock-vllm image, applied, and
+#     its CA ConfigMap written;
+#   - when they never come, the mock provider is not applied and the step
+#     still exits 0;
+#   - the Applications are waited on with a bound, their state and the
+#     recorded deviations printed, and the step exits 0 converged or not;
+#   - a record without the mock image is refused.
+#
+#   bash dev/nic/tests/test-nebari-pack-after.sh
+#
+# Runs the real nebari-pack.sh in a copied tree with a stub kubectl; no cluster.
+set -uo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "$here/../../.." && pwd)"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+fails=0
+pass() { echo "ok   $1"; }
+fail() { echo "FAIL $1" >&2; fails=$((fails + 1)); }
+check() { local name="$1"; shift; if "$@"; then pass "$name"; else fail "$name"; fi; }
+
+SHA=0123456789abcdef0123456789abcdef01234567
+tree="$work/tree"
+mkdir -p "$tree/dev/nic" "$tree/tests/journeys/install" "$tree/examples" "$work/bin" "$work/home"
+cp "$repo/dev/nic/nebari-pack.sh" "$repo/dev/nic/load-run-env.sh" "$repo/dev/nic/write-run-env.sh" \
+  "$repo/dev/nic/render-pack-app.sh" "$tree/dev/nic/"
+cp "$repo/tests/journeys/install/pack-application.yaml" "$repo/tests/journeys/install/gie-crds-application.yaml" \
+  "$repo/tests/journeys/install/mock-provider.yaml.tmpl" "$tree/tests/journeys/install/"
+cp "$repo/examples/envoy-ai-gateway.yaml" "$tree/examples/"
+printf 'project_name: llm-pack-test\ndomain: pack.test\n' >"$work/nic-config.yaml"
+run_dir="$tree/dev/.nebari"
+"$tree/dev/nic/write-run-env.sh" v0.19.0 "$work/nic-config.yaml" "$run_dir" >/dev/null
+"$tree/dev/nic/render-pack-app.sh" "$SHA" pack.test "$SHA" "$run_dir" >/dev/null
+
+log="$work/calls"
+cat >"$work/bin/kubectl" <<STUB
+#!/usr/bin/env bash
+echo "kubectl \$*" >>'$log'
+args="\$*"
+case "\$args" in
+  *'get namespace '*) exit "\${NS_MISSING:-0}" ;;
+  *'get crd passthroughmodels.llm.nebari.dev'*) echo True ;;
+  *'get deployment nebari-llm-serving-operator'*) echo 1 ;;
+  *'get secret mock-provider-api-key'*) exit 1 ;;
+  *'create secret generic mock-provider-api-key'*) cat >'$work/apikey' ;;
+  *'apply -f $run_dir/mock-provider.yaml'*) cp '$run_dir/mock-provider.yaml' '$work/applied.yaml' ;;
+  *'wait certificate/mock-provider-tls'*) : ;;
+  *'get secret mock-provider-tls'*) printf %s "\$(printf 'CERT' | base64)" ;;
+  *'create configmap mock-provider-ca'*) echo "ca:\$(cat)" ;;
+  *'apply -f -'*) cat >'$work/ca-applied' ;;
+  *'get configmap provision'*'.data.images'*)
+    images='{"app=mock-provider": {"reference": "mock-vllm:$SHA"}}'
+    printf %s "\${RECORD_IMAGES:-\$images}" ;;
+  *'get configmap provision'*'.data.deviations'*) printf %s '["dev one", "dev two"]' ;;
+  *'-n argocd get application '*)
+    name="\$(printf %s "\$args" | sed -E 's/.* get application ([^ ]+) .*/\1/')"
+    printf '{"metadata":{"name":"%s"},"status":{"sync":{"status":"Synced","revision":"r"},"health":{"status":"%s"},"operationState":{"phase":"Succeeded"}}}' "\$name" "\${HEALTH:-Healthy}" ;;
+esac
+exit 0
+STUB
+chmod +x "$work/bin/kubectl"
+
+after() {
+  : >"$log"
+  rm -f "$work/applied.yaml" "$work/apikey" "$work/ca-applied" "$run_dir/mock-provider.yaml"
+  env -u PACK_RELEASE HOME="$work/home" PATH="$work/bin:$PATH" NEBARI_PACK_WAIT_TIMEOUT=0 NEBARI_PACK_MOCK_TIMEOUT=0 "$@" \
+    "$tree/dev/nic/nebari-pack.sh" after >"$work/out" 2>&1
+  rc=$?
+}
+
+# --- the pack is up and the Applications converge
+after
+check "converged: exit 0" [ "$rc" -eq 0 ] || sed 's/^/     out: /' "$work/out" >&2
+check "mock provider applied" [ -s "$work/applied.yaml" ]
+check "rendered into the pack namespace" \
+  bash -c "[ \"\$(yq -N '.metadata.namespace' '$work/applied.yaml' | sort -u)\" = nebari-llm-serving-system ]"
+check "PassthroughModel host in the pack namespace" \
+  bash -c "[ \"\$(yq 'select(.kind == \"PassthroughModel\") | .spec.provider.hostname' '$work/applied.yaml')\" = mock-provider.nebari-llm-serving-system.svc.cluster.local ]"
+check "the recorded mock image" \
+  bash -c "[ \"\$(yq 'select(.kind == \"Deployment\") | .spec.template.spec.containers[0].image' '$work/applied.yaml')\" = mock-vllm:$SHA ]"
+check "caConfigMapName mock-provider-ca, served names unchanged" \
+  bash -c "[ \"\$(yq ea -o=json -I=0 '[select(.kind == \"PassthroughModel\")] | .[0] | [.spec.provider.tls.caConfigMapName, .spec.models.declared]' '$work/applied.yaml')\" = '[\"mock-provider-ca\",[\"mock/small\",\"mock/large\"]]' ] || { yq ea -o=json -I=0 '[select(.kind == \"PassthroughModel\")] | .[0] | [.spec.provider.tls.caConfigMapName, .spec.models.declared]' '$work/applied.yaml' >&2; exit 1; }"
+check "no placeholder left" bash -c "! grep -q '%%' '$work/applied.yaml'"
+check "rendered header" bash -c "head -n1 '$work/applied.yaml' | grep -q '^# Rendered by dev/nic/nebari-pack.sh'"
+check "API key Secret created when absent" [ -s "$work/apikey" ]
+check "CA ConfigMap applied" grep -q "ca:" "$work/ca-applied"
+check "every kubectl call names the context" bash -c "[ -s '$log' ] && ! grep -v -- '--context kind-llm-pack-test' '$log'"
+check "waits on the four Applications" bash -c "for a in envoy-ai-gateway-crds envoy-ai-gateway gateway-api-inference-extension nebari-llm-serving; do grep -q \"get application \$a \" '$log' || exit 1; done"
+check "says converged" grep -q "Synced and Healthy" "$work/out"
+check "prints the recorded deviations" bash -c "grep -q '  - dev one' '$work/out' && grep -q '  - dev two' '$work/out'"
+
+# --- not converged within the bound: still exit 0, state printed
+after HEALTH=Progressing
+check "not converged: exit 0" [ "$rc" -eq 0 ]
+check "not converged: says so" grep -q "NOT converged" "$work/out"
+check "not converged: prints the state" grep -q "Progressing" "$work/out"
+
+# --- the pack never came up: no mock provider, still exit 0
+after NS_MISSING=1 HEALTH=Degraded
+check "no pack namespace: exit 0" [ "$rc" -eq 0 ]
+check "no pack namespace: mock provider not applied" [ ! -e "$work/applied.yaml" ]
+check "no pack namespace: says so" grep -q "mock provider NOT applied" "$work/out"
+
+# --- a record without the mock image: refused
+after RECORD_IMAGES='{}'
+check "no mock image in the record: refused" [ "$rc" -ne 0 ]
+check "no mock image in the record: names the record" grep -q "llm-journeys/provision" "$work/out"
+check "no mock image in the record: nothing applied" [ ! -e "$work/applied.yaml" ]
+
+# --- the rendered Applications missing: refused, naming the before target
+mv "$run_dir/pack-application.yaml" "$work/pack.bak"
+after
+check "not rendered: refused" [ "$rc" -ne 0 ]
+check "not rendered: names nebari-pack-before" grep -q "nebari-pack-before" "$work/out"
+mv "$work/pack.bak" "$run_dir/pack-application.yaml"
+
+if [ "$fails" -gt 0 ]; then
+  echo "$fails check(s) failed" >&2
+  exit 1
+fi
