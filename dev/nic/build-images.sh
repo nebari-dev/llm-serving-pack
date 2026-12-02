@@ -47,7 +47,10 @@ images=(
   "app=$release-key-manager|$ghcr/key-manager:$tag|key-manager/Dockerfile|"
   "app=$release-frontend|$ghcr/frontend:$tag|frontend/Dockerfile|frontend"
   "app.kubernetes.io/instance=$release,app.kubernetes.io/component=console|$ghcr/usage-console:$tag|usage-console/Dockerfile|"
-  "app.kubernetes.io/instance=$release,app.kubernetes.io/component=bootstrap|$ghcr/openmeter-setup:$tag|openmeter-setup/Dockerfile|"
+  # openmeter-setup runs only in Job pods: the bootstrap post-install hook (TTL
+  # 24 h) and ensure-secret (no TTL). One set-based selector matches both, so F1
+  # finds a pod for it a day after the install and covers every pod that runs it.
+  "app.kubernetes.io/instance=$release,app.kubernetes.io/component in (bootstrap,ensure-secret)|$ghcr/openmeter-setup:$tag|openmeter-setup/Dockerfile|"
   "app=mock-provider|mock-vllm:$tag|dev/mock-vllm/Dockerfile|dev/mock-vllm"
 )
 

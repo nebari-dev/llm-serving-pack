@@ -404,6 +404,8 @@ def test_run_info_written_when_target_fails(pytester, monkeypatch):
     assert info["nic_tag"] is None
     assert info["helper"] is None  # no results/helpers.json in this tree
     assert info["deviations"] == []
+    assert info["chart_revision"] is None
+    assert info["gie_revision"] is None
 
 
 # The target fixture with its collaborators replaced: open_target yields a
@@ -419,6 +421,7 @@ LEASE_ORDER_TEST = """
     import pytest
 
     from journeys import conftest as suite
+    from llm_journeys.keycloak_admin import KeycloakRetrySession
     from llm_journeys.target import LeaseHeld
 
     EVENTS = Path("events.txt")
@@ -431,7 +434,14 @@ LEASE_ORDER_TEST = """
 
     @contextlib.contextmanager
     def open_target(*args, **kwargs):
+        session = KeycloakRetrySession()
+        if os.environ.get("KEYCLOAK_RETRY_PATH"):
+            session.retries.append({"method": "POST", "path": os.environ["KEYCLOAK_RETRY_PATH"],
+                                    "time": "2026-12-02T15:37:18+00:00"})
         yield SimpleNamespace(name="kind-dev", kube_context="kind-journey-test", nic_tag=None, deviations=(),
+                              chart_revision=os.environ.get("CHART_REVISION") or None,
+                              gie_revision=os.environ.get("GIE_REVISION") or None,
+                              keycloak=SimpleNamespace(session=session),
                               cluster=SimpleNamespace(core=SimpleNamespace(api_client=None)))
 
 
@@ -491,6 +501,54 @@ def test_target_takes_the_lease_before_preflight(pytester, monkeypatch, held, ev
     assert (pytester.path / "events.txt").read_text().splitlines() == events
     info = json.loads((pytester.path / "results" / "run-info.json").read_text())
     assert info["error"].startswith(error), info["error"]
+
+
+def test_run_info_records_the_revisions_the_target_opened_with(pytester, monkeypatch):
+    """run-info.json carries chart_revision and gie_revision from the opened target (Task 37)."""
+    monkeypatch.setenv("LEASE_HELD", "")
+    monkeypatch.setenv("CHART_REVISION", "a" * 40)
+    monkeypatch.setenv("GIE_REVISION", "b" * 40)
+    tree = dict(FULL_TREE)
+    tree["journeys/test_models.py"] = LEASE_ORDER_TEST
+    _suite(pytester, tree)
+    _run(pytester, "--target=kind-dev", "--kube-context=kind-journey-test", "--feature=F2")
+    info = json.loads((pytester.path / "results" / "run-info.json").read_text())
+    assert info["chart_revision"] == "a" * 40
+    assert info["gie_revision"] == "b" * 40
+
+
+def test_run_info_records_keycloak_admin_retries(pytester, monkeypatch):
+    """User decision A: every retried empty Keycloak 500 reaches run-info.json (method, path, time)."""
+    monkeypatch.setenv("LEASE_HELD", "")
+    monkeypatch.setenv("KEYCLOAK_RETRY_PATH", "/admin/realms/nebari/users")
+    tree = dict(FULL_TREE)
+    tree["journeys/test_models.py"] = LEASE_ORDER_TEST
+    _suite(pytester, tree)
+    _run(pytester, "--target=kind-dev", "--kube-context=kind-journey-test", "--feature=F2")
+    info = json.loads((pytester.path / "results" / "run-info.json").read_text())
+    assert info["keycloak_admin_retries"] == [
+        {"method": "POST", "path": "/admin/realms/nebari/users", "time": "2026-12-02T15:37:18+00:00"}
+    ]
+
+
+def test_run_info_without_retries_has_an_empty_list(pytester, monkeypatch):
+    monkeypatch.setenv("LEASE_HELD", "")
+    tree = dict(FULL_TREE)
+    tree["journeys/test_models.py"] = LEASE_ORDER_TEST
+    _suite(pytester, tree)
+    _run(pytester, "--target=kind-dev", "--kube-context=kind-journey-test", "--feature=F2")
+    assert json.loads((pytester.path / "results" / "run-info.json").read_text())["keycloak_admin_retries"] == []
+
+
+def test_run_info_on_nebari_takes_the_nic_version_deviation_from_the_record_only(pytester, monkeypatch):
+    """On nebari the override reaches run-info.json only through run.env and the record (Q98, Q99):
+    the suite's own NIC_VERSION is not read there."""
+    monkeypatch.setenv("NIC_VERSION", "v0.17.2")
+    _suite(pytester, FULL_TREE)
+    result = _run(pytester, "--target=nebari", "--kube-context=kind-journey-test", "--collect-only", "-q")
+    assert result.ret == 0, result.stdout.str()
+    info = json.loads((pytester.path / "results" / "run-info.json").read_text())
+    assert info["deviations"] == []
 
 
 def test_run_info_records_a_nic_version_override(pytester, monkeypatch):

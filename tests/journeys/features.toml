@@ -14,6 +14,24 @@ test = "journeys/test_usage.py::test_large_body_http2"
 issue = "nebari-dev/llm-serving-pack#286"
 since = "2026-11-27"
 
+# Request bodies over 32 KiB get 413 on NIC: nothing raises the gateway
+# buffer limit there (Q88).
+[[known_failures]]
+test = "journeys/test_usage.py::test_large_body_http1"
+issue = "nebari-dev/llm-serving-pack#278"
+since = "2026-11-26"
+targets = ["nebari"]
+
+# The usage console counts tokens only for model resources with a priced
+# feature (openmeter.modelResources), so F10's scratch models show requests
+# but 0 tokens on nebari (user decision 2026-12-02). Request counts are
+# test_usage_requests_per_user_and_team, which is not listed.
+[[known_failures]]
+test = "journeys/test_usage.py::test_usage_tokens_per_user_and_team"
+issue = "nebari-dev/llm-serving-pack#308"
+since = "2026-12-02"
+targets = ["nebari"]
+
 [F1]
 title = "Install converges (all pack Argo Applications Healthy and Synced)"
 tiers = ["journey"]

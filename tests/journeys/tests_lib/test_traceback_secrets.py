@@ -17,6 +17,8 @@ SUITE = Path(__file__).resolve().parent.parent
 
 API_KEY = "sk-leakcheck-apikey-7d1e9c"
 PASSWORD = "pw-leakcheck-password-3b8f"
+# A JWT without an iss claim; its signature part is the marker searched for.
+TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiAiYWxpY2UifQ.sig-leakcheck-token-5a1c"
 
 INNER = textwrap.dedent(
     f'''
@@ -27,16 +29,17 @@ INNER = textwrap.dedent(
     import pytest
     import urllib3
 
-    from journeys import test_access
+    from journeys import test_access, test_keys
     from llm_journeys import gateway, models
     from llm_journeys.keys import ApiKey
     from llm_journeys.target import Endpoint
-    from llm_journeys.tokens import PasswordGrant
-    from tests_lib.fakes import fake_cluster, http_fake, make_target
+    from llm_journeys.tokens import BrowserLogin, PasswordGrant
+    from tests_lib.fakes import FakeBrowserContext, FakeIdentityProvider, fake_cluster, http_fake, make_target
 
     # Module level, so no test's source listing shows them.
     API_KEY = {API_KEY!r}
     PASSWORD = {PASSWORD!r}
+    TOKEN = {TOKEN!r}
 
 
     def test_converged_fails_after_a_successful_wait(monkeypatch):
@@ -78,6 +81,16 @@ INNER = textwrap.dedent(
     def test_inject_api_key_transport_error():
         target = make_target(cluster=fake_cluster(core=DroppingCore()))
         models.inject_api_key(target, "journey-x", "client-a", lambda: API_KEY)
+
+
+    def test_browser_login_refused():
+        idp = FakeIdentityProvider("https://llm-keys.nebari.test", {{"alice": "another-password"}})
+        login = BrowserLogin(Endpoint("https://llm-keys.nebari.test", True), lambda: FakeBrowserContext(idp))
+        login.token("alice", PASSWORD)
+
+
+    def test_ui_token_without_the_issuer():
+        test_keys._assert_issuer(lambda: TOKEN, "https://keycloak.nebari.test/realms/nebari")
     '''
 )
 
@@ -93,11 +106,13 @@ def test_failures_never_print_a_secret(pytester, monkeypatch, tmp_path, tb):
 
     output = result.stdout.str() + result.stderr.str()
     report = junit.read_text()
-    for secret in (API_KEY, PASSWORD):
+    for secret in (API_KEY, PASSWORD, TOKEN.rsplit(".", 1)[1]):
         assert secret not in output, f"a secret is on the output of: pytest test_inner.py {' '.join(args)}"
         assert secret not in report, "a secret is in the JUnit file"
     # The failures are the expected ones, not import errors.
-    result.assert_outcomes(failed=4)
+    result.assert_outcomes(failed=6)
     for expected in ("an API key on the external endpoint", "returned HTTP 401 (invalid_grant)",
-                     "password grant for alice at", "Secret llm-operator-system/journey-x-api-keys"):
+                     "password grant for alice at", "Secret llm-operator-system/journey-x-api-keys",
+                     "browser login for alice at https://llm-keys.nebari.test/ did not reach",
+                     "the token's iss None is not https://keycloak.nebari.test/realms/nebari"):
         assert expected in output, output

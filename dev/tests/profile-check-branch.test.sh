@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the dev targets that run the journey suite: `test-auth`,
-# `test-model-scope`, `usage-e2e`, `usage-forgery-check` and `integration-test`.
+# `test-model-scope`, `usage-e2e`, `usage-forgery-check`, `integration-test` and
+# `nebari-test`.
 #
 #   bash dev/tests/profile-check-branch.test.sh
 #
@@ -142,6 +143,38 @@ log="$work/journeys-run"
 code="$(run_make "$log" journeys-run)"
 [ "$code" != 0 ] || fail "journeys-run without the lock: exit 0, want non-zero"
 [ ! -s "$log/calls" ] || fail "journeys-run without the lock ran: $(tr '\n' ';' <"$log/calls")"
+
+# --- nebari-test ---------------------------------------------------------------------
+# It reads .nebari/run.env (the real loader), then, under the run lock, installs
+# the helpers at NIC_TAG before the unit tests (they import nebari_journeys and
+# pin its API at that tag), then runs the journey tier with the run.env project.
+cp "$repo/dev/nic/load-run-env.sh" "$tree/dev/nic/load-run-env.sh"
+mkdir -p "$tree/dev/.nebari"
+printf '%s\n' "# test" NIC_TAG=v0.19.0 NIC_DOMAIN=nebari.local NIC_PROJECT=llm-nebari NIC_VERSION_OVERRIDE= \
+  >"$tree/dev/.nebari/run.env"
+nebari_steps() { # nebari_steps FEATURE-ARGS
+  printf '%s\n' "install-helpers v0.19.0" "pytest tests_lib -W error" \
+    "run-suite --tier journey $1-- journeys --target=nebari --kube-context=kind-llm-nebari --tracing=retain-on-failure --output=results/playwright"
+}
+log="$work/nebari-test"
+code="$(run_make "$log" nebari-test FEATURES=F3)"
+expect "nebari-test FEATURES=F3" "$code" 0 "$log" "$(nebari_steps "--feature F3 ")"
+log="$work/nebari-test-all"
+code="$(run_make "$log" nebari-test)"
+expect "nebari-test" "$code" 0 "$log" "$(nebari_steps "")"
+# Without run.env it stops before any step, naming the file and its writer.
+mv "$tree/dev/.nebari/run.env" "$tree/dev/.nebari/run.env.away"
+log="$work/nebari-test-no-run-env"
+code="$(run_make "$log" nebari-test)"
+[ "$code" != 0 ] || fail "nebari-test without run.env: exit 0, want non-zero"
+[ ! -s "$log/calls" ] || fail "nebari-test without run.env ran: $(tr '\n' ';' <"$log/calls")"
+grep -q "run.env not found.*write-run-env.sh" "$log/out" || fail "nebari-test without run.env: no message naming run.env and write-run-env.sh"
+mv "$tree/dev/.nebari/run.env.away" "$tree/dev/.nebari/run.env"
+# Not a target on its own (no lock held).
+log="$work/nebari-journeys-run"
+code="$(run_make "$log" nebari-journeys-run)"
+[ "$code" != 0 ] || fail "nebari-journeys-run without the lock: exit 0, want non-zero"
+[ ! -s "$log/calls" ] || fail "nebari-journeys-run without the lock ran: $(tr '\n' ';' <"$log/calls")"
 
 # --- the run lock ------------------------------------------------------------------
 # wait_started LOG: wait (at most 30s) for the blocking suite stub to start.

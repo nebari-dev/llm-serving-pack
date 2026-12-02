@@ -147,3 +147,60 @@ def test_api_key_repr_hides_secret():
     assert SECRET not in repr(key)
     assert SECRET not in str(key)
     assert "client-1" in repr(key)
+
+
+# --- F3's check of the key minted in the UI (journeys/test_keys.py) ------------
+
+
+class StubKeys:
+    """list_keys() answers from `listings` in turn (an exception is raised); revoke_key records the key."""
+
+    def __init__(self, *listings):
+        self.listings = list(listings)
+        self.revoked: list[ApiKey] = []
+
+    def list_keys(self):
+        listing = self.listings.pop(0) if len(self.listings) > 1 else self.listings[0]
+        if isinstance(listing, Exception):
+            raise listing
+        return listing
+
+    def revoke_key(self, key):
+        self.revoked.append(key)
+
+
+UI_KEY = {"clientId": "client-a", "namespace": KEY_NAMESPACE, "modelName": "journey-m", "description": "journey F3"}
+
+
+def check_and_revoke(listing, owner):
+    from journeys.test_keys import _check_and_revoke
+
+    _check_and_revoke(listing, owner, "client-a", "journey-m", "journey F3")
+
+
+def test_ui_key_listed_is_revoked():
+    owner = StubKeys([UI_KEY])
+    check_and_revoke(StubKeys([UI_KEY]), owner)
+    assert owner.revoked == [ApiKey(KEY_NAMESPACE, "journey-m", "client-a", secret="")]
+
+
+def test_ui_key_is_revoked_when_the_listing_fails():
+    """Checkpoint C5: a failure between Create and the listing still revokes the key the UI showed."""
+    owner = StubKeys([UI_KEY])
+    with pytest.raises(KeyManagerError):
+        check_and_revoke(StubKeys(KeyManagerError("GET /api/keys returned HTTP 502, want 200")), owner)
+    assert [key.client_id for key in owner.revoked] == ["client-a"]
+
+
+def test_ui_key_is_revoked_when_its_listing_is_wrong():
+    owner = StubKeys([UI_KEY])
+    with pytest.raises(AssertionError):
+        check_and_revoke(StubKeys([{**UI_KEY, "description": "something else"}]), owner)
+    assert [key.client_id for key in owner.revoked] == ["client-a"]
+
+
+def test_ui_key_never_listed_is_not_revoked():
+    owner = StubKeys([])
+    with pytest.raises(AssertionError, match="client-a"):
+        check_and_revoke(StubKeys([]), owner)
+    assert owner.revoked == []

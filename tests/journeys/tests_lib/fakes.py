@@ -16,21 +16,47 @@ from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+import requests
 from kubernetes import client
 from kubernetes.client.rest import ApiException
 from nebari_journeys.cluster import Cluster
 from nebari_journeys.keycloak import Keycloak
+from playwright._impl._errors import TargetClosedError
 
 from llm_journeys.target import Endpoint, ImageRecord, Target
 
 
 def not_found():
     return ApiException(status=404, reason="Not Found")
+
+
+def selector_matches(selector: str, labels: dict) -> bool:
+    """The API server's label selector match, for the forms the suite uses: k=v and `k in (a,b)`, comma-joined."""
+    requirements, depth, current = [], 0, ""
+    for char in selector:
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if char == "," and depth == 0:
+            requirements.append(current)
+            current = ""
+        else:
+            current += char
+    requirements.append(current)
+    for requirement in (r.strip() for r in requirements if r.strip()):
+        if " in (" in requirement:
+            key, _, values = requirement.partition(" in (")
+            if labels.get(key.strip()) not in {v.strip() for v in values.rstrip(")").split(",")}:
+                return False
+        else:
+            key, _, value = requirement.partition("=")
+            if labels.get(key) != value:
+                return False
+    return True
 
 
 class FakeCore:
@@ -66,8 +92,7 @@ class FakeCore:
         return client.V1Secret()
 
     def list_pod_for_all_namespaces(self, label_selector):
-        wanted = dict(kv.split("=", 1) for kv in label_selector.split(","))
-        items = [p for p in self.pods if wanted.items() <= (p.metadata.labels or {}).items()]
+        items = [p for p in self.pods if selector_matches(label_selector, p.metadata.labels or {})]
         return SimpleNamespace(items=items)
 
     # Namespaced pods (probe pods, gateway logs). A created pod gets
@@ -118,9 +143,17 @@ class FakeCore:
 class FakeCustom:
     def __init__(self, objects=None):
         self.objects = objects or {}  # (group, namespace, plural) -> [dict]
+        self.gets: list[tuple[str, str, str, str]] = []  # (group, namespace, plural, name) of each get
 
     def list_namespaced_custom_object(self, group, version, namespace, plural):
         return {"items": list(self.objects.get((group, namespace, plural), []))}
+
+    def get_namespaced_custom_object(self, group, version, namespace, plural, name):
+        self.gets.append((group, namespace, plural, name))
+        for obj in self.objects.get((group, namespace, plural), []):
+            if obj.get("metadata", {}).get("name") == name:
+                return obj
+        raise not_found()
 
 
 class FakeApps:
@@ -283,11 +316,61 @@ class FakeObjects:
         return {}
 
 
-class FakeKeycloak:
-    """The Keycloak admin calls the sweep and the scratch_user fixture make."""
+class FakeGroupsSession:
+    """requests.Session.request for the realm's /groups admin API, over an in-memory list of groups."""
 
-    def __init__(self, users=()):
+    def __init__(self, groups=(), *, fail_on=None):
+        self.groups = [dict(g) for g in groups]
+        self.fail_on = fail_on  # (method, id or None): answer that call with 500
+        self.calls: list[tuple[str, str, dict]] = []  # (method, url, keyword arguments)
+
+    def request(self, method, url, **kwargs):
+        self.calls.append((method, url, kwargs))
+        path = urlsplit(url).path
+        base = "/admin/realms/nebari/groups"
+        assert path.startswith(base), path
+        group_id = path[len(base):].strip("/") or None
+        response = requests.Response()
+        response.status_code = 200
+        if self.fail_on == (method, group_id):
+            response.status_code = 500
+        elif method == "GET" and group_id is None:
+            search = (kwargs.get("params") or {}).get("search", "")
+            response._content = json.dumps([g for g in self.groups if search in g["name"]]).encode()
+        elif method == "POST" and group_id is None:
+            body = kwargs["json"]
+            if any(g["name"] == body["name"] for g in self.groups):
+                response.status_code = 409
+            else:
+                new = {"id": f"id-{body['name']}", **body}
+                self.groups.append(new)
+                response.status_code = 201
+                response.headers["Location"] = f"{url}/{new['id']}"
+        elif method == "DELETE" and group_id is not None:
+            before = len(self.groups)
+            self.groups = [g for g in self.groups if g["id"] != group_id]
+            response.status_code = 204 if len(self.groups) < before else 404
+        else:
+            response.status_code = 405
+        response.url = url
+        return response
+
+    def names(self):
+        return sorted(g["name"] for g in self.groups)
+
+
+class FakeKeycloak:
+    """The Keycloak admin calls the sweep and the scratch_user fixture make, and the /groups API through `session`."""
+
+    base_url = "https://keycloak.nebari.test"
+    verify = True
+
+    def __init__(self, users=(), groups=()):
         self.by_id = {u["id"]: dict(u) for u in users}
+        self.session = FakeGroupsSession(groups)
+
+    def token(self):
+        return "admin-token"
 
     def users(self, search):
         return [u for u in self.by_id.values() if search in u["username"]]
@@ -299,7 +382,9 @@ class FakeKeycloak:
         return sorted(u["username"] for u in self.by_id.values())
 
 
-def record_data(*, mode="working-tree", nic_tag="", deviations=(), skipped=(), images=None):
+def record_data(
+    *, mode="working-tree", nic_tag="", chart_revision="", gie_revision="", deviations=(), skipped=(), images=None
+):
     """ConfigMap data as dev/write-provision-record.sh writes it."""
     if images is None:
         images = {
@@ -312,6 +397,8 @@ def record_data(*, mode="working-tree", nic_tag="", deviations=(), skipped=(), i
     return {
         "mode": mode,
         "nic_tag": nic_tag,
+        "chart_revision": chart_revision,
+        "gie_revision": gie_revision,
         "deviations": json.dumps(list(deviations)),
         "skipped": json.dumps(list(skipped)),
         "images": json.dumps(images),
@@ -346,6 +433,7 @@ def make_target(**overrides) -> Target:
         internal_gateway_name="nebari-gateway",
         operator_reconfig_allowed=True,
         expects_gateway_wide_policy=True,
+        access_log_proxy=None,
         gateway_https_port=48443,
         usage_console=None,
         openmeter=Endpoint("http://127.0.0.1:40003", True),
@@ -355,6 +443,8 @@ def make_target(**overrides) -> Target:
         nic_tag=None,
         deviations=(),
         provision_mode="working-tree",
+        chart_revision=None,
+        gie_revision=None,
         expected_images={"app=mock-provider": ImageRecord("mock-vllm:dev", "sha256:" + "a" * 64, ())},
         pack_installed=True,
     )
@@ -465,3 +555,168 @@ def self_signed_cert(directory: Path, hostname: str = "localhost") -> tuple[Path
         key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     )
     return cert_path, key_path
+
+
+# --- a browser for BrowserLogin (llm_journeys.tokens) --------------------------
+
+
+class FakeIdentityProvider:
+    """Keycloak and the apps behind it, as a browser sees them.
+
+    `users` maps username to password. Each SPA load on `ui` with a session
+    takes the next of `tokens` as the bearer of its first /api/ request.
+    With bearer=None the SPA sends that request without an Authorization
+    header; with bearer="..." it sends that literal header value.
+    """
+
+    def __init__(self, ui: str, users: dict[str, str], tokens=(), *, keycloak="https://keycloak.nebari.test",
+                 bearer: str | None | object = ...):
+        self.ui = ui
+        self.users = dict(users)
+        self.tokens = list(tokens)
+        self.keycloak = keycloak
+        self.bearer = bearer
+        self.logins: list[str] = []  # usernames of accepted form posts, in order
+        self.rejected: list[str] = []
+
+    def auth_url(self) -> str:
+        return f"{self.keycloak}/realms/nebari/protocol/openid-connect/auth?client_id=spa&state=st4te&code_challenge=c"
+
+    def next_bearer(self) -> str | None:
+        if self.bearer is not ...:
+            return self.bearer
+        return f"Bearer {self.tokens.pop(0)}"
+
+
+class FakeBrowserRequest:
+    """A Request: as in Playwright, header_value is a call to the browser, so it fails once its page is closed."""
+
+    def __init__(self, page, url: str, headers: dict[str, str]):
+        self._page = page
+        self.url = url
+        self._headers = {k.lower(): v for k, v in headers.items()}
+
+    def header_value(self, name: str) -> str | None:
+        if self._page.closed:
+            raise TargetClosedError()  # Request.header_value: Target page, context or browser has been closed
+        return self._headers.get(name.lower())
+
+
+class FakeLocator:
+    def __init__(self, page, selector: str):
+        self._page, self._selector = page, selector
+
+    def is_visible(self) -> bool:
+        return self._page.form_shown and self._selector in ("#username", "#password", "#kc-login")
+
+
+class FakeBrowserPage:
+    """The Page calls BrowserLogin makes: on("request"), goto, locator().is_visible, fill, click,
+    wait_for_timeout, url, close."""
+
+    def __init__(self, context):
+        self.context = context
+        self.url = "about:blank"
+        self.form_shown = False
+        self.closed = False
+        self.filled: dict[str, str] = {}
+        self._handlers = []
+        self._return_to = None
+
+    def on(self, event, handler):
+        assert event == "request", event
+        self._handlers.append(handler)
+
+    def _send(self, url, headers=None):
+        for handler in list(self._handlers):
+            handler(FakeBrowserRequest(self, url, headers or {}))
+
+    def goto(self, url):
+        idp = self.context.idp
+        self.context.visited.append(url)
+        self._send(url)
+        if not self.context.session:
+            self._send(idp.auth_url())
+            self.url, self.form_shown, self._return_to = idp.auth_url(), True, url
+            return SimpleNamespace(url=self.url, status=200)
+        self.url, self.form_shown = url, False
+        self._arrive()
+        return SimpleNamespace(url=self.url, status=200)
+
+    def _arrive(self):
+        """The page loaded on an app host with a session: the SPA, on ui, calls its API."""
+        idp = self.context.idp
+        if urlsplit(self.url).netloc != urlsplit(idp.ui).netloc:
+            return
+        self._send(f"{idp.ui}/assets/index.js")
+        self._send(f"{idp.keycloak}/realms/nebari/protocol/openid-connect/token")
+        self._send("https://elsewhere.nebari.test/api/me", {"Authorization": "Bearer not-the-ui-host"})
+        bearer = idp.next_bearer()
+        self._send(f"{idp.ui}/api/me", {} if bearer is None else {"Authorization": bearer})
+        self._send(f"{idp.ui}/api/models", {"Authorization": "Bearer not-the-first-api-request"})
+
+    def locator(self, selector):
+        return FakeLocator(self, selector)
+
+    def fill(self, selector, value):
+        assert self.form_shown, f"fill({selector}) with no login form shown"
+        self.filled[selector] = value
+
+    def click(self, selector):
+        assert self.form_shown and selector == "#kc-login", selector
+        idp = self.context.idp
+        username = self.filled.get("#username")
+        if username in idp.users and idp.users[username] == self.filled.get("#password"):
+            idp.logins.append(username)
+            self.context.session = True
+            self.url, self.form_shown = self._return_to, False
+            self._arrive()
+        else:
+            idp.rejected.append(username)
+            self.url = f"{idp.keycloak}/realms/nebari/login-actions/authenticate?session_code=s3ss10n&tab_id=t"
+
+    def wait_for_timeout(self, ms):
+        self.context.waited_ms += ms
+
+    def close(self):
+        self.closed = True
+
+
+class FakeBrowserContext:
+    """A BrowserContext: its pages share one Keycloak session (cookies)."""
+
+    def __init__(self, idp: FakeIdentityProvider):
+        self.idp = idp
+        self.session = False
+        self.closed = False
+        self.pages: list[FakeBrowserPage] = []
+        self.visited: list[str] = []
+        self.waited_ms = 0
+
+    def new_page(self):
+        assert not self.closed, "new_page on a closed context"
+        page = FakeBrowserPage(self)
+        self.pages.append(page)
+        return page
+
+    def end_session(self):
+        """Keycloak ended the SSO session (idle timeout, logout): the next load shows the form."""
+        self.session = False
+
+    def close(self):
+        self.closed = True
+
+
+class FakeBrowser:
+    """The Browser call the suite's login-context factory makes: new_context(**browser_context_args)."""
+
+    def __init__(self, idp: FakeIdentityProvider):
+        self.idp = idp
+        self.contexts: list[FakeBrowserContext] = []
+        self.context_args: list[dict] = []
+
+    def new_context(self, **kwargs):
+        self.context_args.append(kwargs)
+        context = FakeBrowserContext(self.idp)
+        self.contexts.append(context)
+        return context

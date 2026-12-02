@@ -77,6 +77,20 @@ def test_sweep_skips_f13_held_objects(tmp_path, monkeypatch):
     assert not results["models"].failed and not results["users"].failed
 
 
+def test_sweep_removes_scratch_team_groups(tmp_path):
+    scratch = {"nebari.dev/test-journey": ["true"]}
+    keycloak = FakeKeycloak(groups=[
+        {"id": "g1", "name": "team-journey-0000aaaa", "attributes": scratch},
+        {"id": "g2", "name": "team-a", "attributes": {}},
+    ])
+    target = make_target(cluster=fake_cluster(custom=FakeObjects()), keycloak=keycloak)
+
+    results = models.sweep_leftovers(target, tmp_path / "absent.json", interval=0)
+
+    assert results["groups"].deleted == ["team-journey-0000aaaa"]
+    assert keycloak.session.names() == ["team-a"]
+
+
 def test_sweep_without_a_state_file_deletes_every_stale_object(tmp_path):
     objects = FakeObjects()
     objects.add(*LLM, NS, model("journey-a", JOURNEY))

@@ -109,6 +109,32 @@ def test_shipped_known_failures_are_valid():
     assert not problems
 
 
+F10_REQUESTS_TEST = "journeys/test_usage.py::test_usage_requests_per_user_and_team"
+F10_TOKENS_TEST = "journeys/test_usage.py::test_usage_tokens_per_user_and_team"
+
+
+def _collected_for(target: str, feature: str) -> list[str]:
+    """The node IDs the real suite collects for one target and one feature, in run order."""
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "journeys", "--collect-only", "-q", "-p", "no:cacheprovider",
+         f"--target={target}", f"--feature={feature}"],
+        cwd=SUITE_ROOT, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    return [line.strip() for line in done.stdout.splitlines() if line.startswith("journeys/") and "::" in line]
+
+
+@pytest.mark.parametrize("target", ["kind-dev", "nebari"])
+def test_f10_request_counts_and_tokens_are_separate_tests(target):
+    """Request counts have a test of their own that no known failure covers; only the token test carries #308."""
+    collected = _collected_for(target, "F10")
+    assert F10_REQUESTS_TEST in collected and F10_TOKENS_TEST in collected
+    assert "journeys/test_usage.py::test_usage_recorded_per_user_and_team" not in collected
+    listed = {entry.test for entry in load_known_failures(FEATURES_TOML)}
+    assert F10_REQUESTS_TEST not in listed
+    assert F10_TOKENS_TEST in listed
+
+
 def test_shipped_known_failures_are_exactly_the_accepted_ones():
     assert load_known_failures(FEATURES_TOML) == [
         KnownFailure(  # HTTP/2 not negotiated on the shared-certificate listeners (user decision 2026-11-27)
@@ -116,6 +142,18 @@ def test_shipped_known_failures_are_exactly_the_accepted_ones():
             issue="nebari-dev/llm-serving-pack#286",
             since="2026-11-27",
             targets=(),
+        ),
+        KnownFailure(  # bodies over 32 KiB get 413 on NIC (Q88; user decision 2026-12-02: http1 only, http2 keeps #286)
+            test="journeys/test_usage.py::test_large_body_http1",
+            issue="nebari-dev/llm-serving-pack#278",
+            since="2026-11-26",
+            targets=("nebari",),
+        ),
+        KnownFailure(  # console counts no tokens for unpriced model resources (user decision 2026-12-02)
+            test="journeys/test_usage.py::test_usage_tokens_per_user_and_team",
+            issue="nebari-dev/llm-serving-pack#308",
+            since="2026-12-02",
+            targets=("nebari",),
         ),
     ]
 
