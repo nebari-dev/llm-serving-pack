@@ -37,7 +37,13 @@ type OperatorConfig struct {
 	InternalGatewayName string // LLM_INTERNAL_GATEWAY_NAME (required)
 	InternalGatewayNS   string // LLM_INTERNAL_GATEWAY_NAMESPACE (default: "envoy-gateway-system")
 	OIDCIssuerURL       string // LLM_OIDC_ISSUER_URL (required)
-	OIDCGroupsClaim     string // LLM_OIDC_GROUPS_CLAIM (default: "groups")
+	// OIDCJWKSURL, when set, is the complete URI the gateway fetches the
+	// issuer's signing keys from, for a cluster whose Keycloak certificate
+	// pods do not trust (an in-cluster http:// Keycloak URL). Tokens are
+	// still checked against OIDCIssuerURL. Empty keeps the issuer-derived
+	// Keycloak path "<issuer>/protocol/openid-connect/certs".
+	OIDCJWKSURL     string // LLM_OIDC_JWKS_URL (optional)
+	OIDCGroupsClaim string // LLM_OIDC_GROUPS_CLAIM (default: "groups")
 	// OIDCGroupsClaimForm says how the groups claim writes its values:
 	// GroupsClaimFormPath for Keycloak group paths ("/llm", as NIC's realm
 	// emits them) or GroupsClaimFormName for values compared as written,
@@ -141,6 +147,7 @@ func LoadFromEnv() (*OperatorConfig, error) {
 		InternalGatewayName:     require("LLM_INTERNAL_GATEWAY_NAME"),
 		InternalGatewayNS:       getEnvOrDefault("LLM_INTERNAL_GATEWAY_NAMESPACE", "envoy-gateway-system"),
 		OIDCIssuerURL:           require("LLM_OIDC_ISSUER_URL"),
+		OIDCJWKSURL:             os.Getenv("LLM_OIDC_JWKS_URL"),
 		OIDCGroupsClaim:         getEnvOrDefault("LLM_OIDC_GROUPS_CLAIM", "groups"),
 		OIDCGroupsClaimForm:     getEnvOrDefault("LLM_OIDC_GROUPS_CLAIM_FORM", GroupsClaimFormPath),
 		OIDCAudience:            os.Getenv("LLM_OIDC_AUDIENCE"),
