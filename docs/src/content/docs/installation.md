@@ -1455,6 +1455,12 @@ The model goes through `Pending` -> `Starting` -> `Ready`. Reaching
    pulls are cached.
 4. vLLM loads the safetensors shards onto the GPU and finishes
    CUDA-graph capture.
+5. The endpoint picker Deployment `<name>-epp` has a ready replica.
+   The operator creates it once the vLLM pod is ready, so its image
+   (`defaults.epp.image`) is pulled then. Until it is ready the model
+   stays `Starting` and `InferencePoolReady` reads `Unknown` with
+   `EndpointPickerPending`; see
+   [Troubleshooting](/troubleshooting/#llmmodel-stays-starting-with-endpointpickerpending).
 
 While the operator reconciles you can watch each layer:
 

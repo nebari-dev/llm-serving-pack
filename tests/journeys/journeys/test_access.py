@@ -4,7 +4,7 @@ F8 ports dev/test-model-scope.sh:201-214. Its denials (403, 401) come from
 the gateway's authorization filter before any backend is reached, so a
 denial means something only once the positive controls pass: each test
 first waits (bounded) for every control to return 200, which also covers
-issue #283 (a fresh model can answer 500 for a while after Ready), and only
+a fresh model or key still converging in the gateway after Ready, and only
 then asserts. A status that never arrives fails the test.
 
 F12 ports dev/usage-e2e.sh:138-142 (Q66, Q67, Q77, Q83). Each isolation

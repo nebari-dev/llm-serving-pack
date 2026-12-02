@@ -122,9 +122,10 @@ LLMModel CR applied
   +-> Init container completes, vLLM container starts
   |
   +-> Phase: Starting
-  |     (wait for vLLM pods ready via /v1/models probe; requeue every 10s)
+  |     (wait for vLLM pods ready via /v1/models probe; requeue every 15s)
   |
   +-> Create InferencePool + EPP
+  |     (phase stays Starting until an EPP replica is ready)
   +-> Create AIGatewayRoutes (external + internal, if enabled)
   +-> Create SecurityPolicies (apiKeyAuth + JWT, targeting generated HTTPRoutes)
   |
@@ -241,6 +242,14 @@ reconcile: the condition reads `GatewayCRDUnavailable` (retried every 15
 seconds) or `ApplyFailed` (retried every minute), and a model that would
 otherwise be `Ready` reports `Degraded`, because its pods serve but nothing
 can route to them.
+
+`InferencePoolReady` also waits for the endpoint picker. Envoy's `ext_proc`
+call to a picker with no ready replica fails closed, so every request to the
+model gets a 500 until the picker answers. Once the InferencePool is applied,
+the condition reads `Unknown` with `EndpointPickerPending` until the picker
+Deployment has a ready replica, and a model that would otherwise be `Ready`
+reports `Starting`. The operator owns the picker Deployment, so a change to it
+starts a new reconcile; it also rechecks every 15 seconds.
 
 An `LLMModel` endpoint condition is `True` only once the Gateway has accepted
 the route. Until then it reads `Unknown` with `RoutePending` (rechecked every 5

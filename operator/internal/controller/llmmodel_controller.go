@@ -205,7 +205,7 @@ func (r *LLMModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		conditions = append(conditions, conditionFor(CondInferencePoolReady, poolErr, "InferencePool applied"))
+		conditions = append(conditions, r.inferencePoolCondition(ctx, poolErr, poolResources.EPPDeployment))
 
 		// Routing (AIGatewayRoutes)
 		routingResources, err := reconcilers.BuildRoutingResources(model, r.Config)
@@ -237,6 +237,7 @@ func (r *LLMModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (c
 	if authPending && phase == llmv1alpha1.PhaseReady {
 		phase = llmv1alpha1.PhaseDegraded
 	}
+	phase = phaseWithEndpointPickerPending(phase, conditions)
 	if err := r.updateStatus(ctx, log, model, phase, conditions); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -490,6 +491,37 @@ func (r *LLMModelReconciler) reconcileInferencePoolResources(
 	}
 
 	return poolErr, nil
+}
+
+// inferencePoolCondition reports the InferencePool apply and whether its
+// endpoint picker can answer. A failed apply reports as conditionFor does.
+// After a successful apply the condition stays Unknown/EndpointPickerPending
+// until the picker Deployment has a ready replica, because Envoy's ext_proc
+// call fails closed with a 500 while no picker answers (#283).
+func (r *LLMModelReconciler) inferencePoolCondition(ctx context.Context, poolErr error, epp *appsv1.Deployment) metav1.Condition {
+	if poolErr != nil {
+		return conditionFor(CondInferencePoolReady, poolErr, "")
+	}
+	key := client.ObjectKeyFromObject(epp)
+	current := &appsv1.Deployment{}
+	if err := r.Get(ctx, key, current); err != nil || current.Status.ReadyReplicas == 0 {
+		msg := fmt.Sprintf("InferencePool applied; waiting for endpoint picker Deployment %s to have a ready replica", key)
+		if err != nil && !apierrors.IsNotFound(err) {
+			msg += ": " + err.Error()
+		}
+		return metav1.Condition{
+			Type:    CondInferencePoolReady,
+			Status:  metav1.ConditionUnknown,
+			Reason:  reasonEndpointPickerPending,
+			Message: msg,
+		}
+	}
+	return metav1.Condition{
+		Type:    CondInferencePoolReady,
+		Status:  metav1.ConditionTrue,
+		Reason:  reasonApplied,
+		Message: "InferencePool applied and endpoint picker ready",
+	}
 }
 
 // reconcileRoutingResources creates or updates AIGatewayRoute resources.
