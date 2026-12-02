@@ -7,9 +7,11 @@
 # Puts the one `settings` entry of examples/usage-access-log.yaml, with its
 # OpenTelemetry sink's backendRef set to <collector-svc> in <collector-ns>,
 # under spec.telemetry.accessLog.settings of EnvoyProxy nebari-proxy-config in
-# <gitops-dir>/manifests/networking/envoyproxy.yaml, and commits that one file
-# with `git -c commit.gpgsign=false` only when `git status` shows a change to
-# it. No second EnvoyProxy is created and nothing else in the file is changed.
+# <gitops-dir>/manifests/networking/envoyproxy.yaml, and commits that one file,
+# unsigned (`-c commit.gpgsign=false`) and as `llm-serving-pack journeys
+# <journeys@nebari.invalid>` (author and committer, so a CI runner with no git
+# identity commits too), only when `git status` shows a change to it. No
+# second EnvoyProxy is created and nothing else in the file is changed.
 #
 # The entry's identity (the published entry has no `name` field; spec "Open
 # for the builder", Q97): an entry is this collector's entry when one of its
@@ -77,6 +79,7 @@ if [ -z "$(git -C "$top" status --porcelain -- "$rel")" ]; then
   echo "$me: access-log entry for $svc.$ns unchanged in $top/$rel, no commit"
   exit 0
 fi
-git -C "$top" -c commit.gpgsign=false commit -q \
+git -C "$top" -c user.name='llm-serving-pack journeys' -c user.email='journeys@nebari.invalid' \
+  -c commit.gpgsign=false commit -q \
   -m "Add the usage access-log entry for $svc.$ns to nebari-proxy-config (dev/nic/add-access-log.sh)" -- "$rel"
 echo "$me: committed the access-log entry for $svc.$ns in $top/$rel ($(git -C "$top" rev-parse --short HEAD))"

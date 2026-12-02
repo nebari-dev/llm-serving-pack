@@ -9,6 +9,9 @@
 #     still exits 0;
 #   - the Applications are waited on with a bound, their state and the
 #     recorded deviations printed, and the step exits 0 converged or not;
+#   - converged needs, besides Synced and Healthy, no operation Running and no
+#     sync operation waiting, and the two rendered Applications synced at
+#     their rendered targetRevision (a re-run at a new commit);
 #   - a record without the mock image is refused.
 #
 #   bash dev/nic/tests/test-nebari-pack-after.sh
@@ -62,7 +65,11 @@ case "\$args" in
   *'get configmap provision'*'.data.deviations'*) printf %s '["dev one", "dev two"]' ;;
   *'-n argocd get application '*)
     name="\$(printf %s "\$args" | sed -E 's/.* get application ([^ ]+) .*/\1/')"
-    printf '{"metadata":{"name":"%s"},"status":{"sync":{"status":"Synced","revision":"r"},"health":{"status":"%s"},"operationState":{"phase":"Succeeded"}}}' "\$name" "\${HEALTH:-Healthy}" ;;
+    # The synced revision is the rendered SHA unless STALE_APP names this
+    # Application; PENDING_OP_APP gives it a sync operation not yet taken up.
+    rev=$SHA; [ "\$name" = "\${STALE_APP:-}" ] && rev=fedcba9876543210fedcba9876543210fedcba98
+    op=; [ "\$name" = "\${PENDING_OP_APP:-}" ] && op=',"operation":{"sync":{}}'
+    printf '{"metadata":{"name":"%s"},"status":{"sync":{"status":"Synced","revision":"%s"},"health":{"status":"%s"},"operationState":{"phase":"%s"}}%s}' "\$name" "\$rev" "\${HEALTH:-Healthy}" "\${PHASE:-Succeeded}" "\$op" ;;
 esac
 exit 0
 STUB
@@ -102,6 +109,22 @@ after HEALTH=Progressing
 check "not converged: exit 0" [ "$rc" -eq 0 ]
 check "not converged: says so" grep -q "NOT converged" "$work/out"
 check "not converged: prints the state" grep -q "Progressing" "$work/out"
+
+# --- a re-run at a new commit, before Argo CD has caught up: Synced and
+# Healthy for the previous revision, or with the sync still running or not yet
+# taken up, is not converged
+for app in nebari-llm-serving gateway-api-inference-extension; do
+  after STALE_APP="$app"
+  check "$app synced at another revision: exit 0" [ "$rc" -eq 0 ]
+  check "$app synced at another revision: NOT converged" grep -q "NOT converged" "$work/out"
+done
+after STALE_APP=envoy-ai-gateway
+check "an AI Gateway Application at its own chart revision: converged" grep -q "Synced and Healthy" "$work/out"
+after PHASE=Running
+check "operation Running: NOT converged" grep -q "NOT converged" "$work/out"
+check "operation Running: prints the phase" grep -q "Running" "$work/out"
+after PENDING_OP_APP=nebari-llm-serving
+check "sync operation not yet taken up: NOT converged" grep -q "NOT converged" "$work/out"
 
 # --- the pack never came up: no mock provider, still exit 0
 after NS_MISSING=1 HEALTH=Degraded

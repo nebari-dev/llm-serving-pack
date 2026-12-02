@@ -153,8 +153,21 @@ check "before: record images from build-images.sh" \
 check "before: record lists the model-downloader deviation" \
   bash -c "jq -e '[.deviations[] | select(test(\"model-downloader\"))] | length == 1' '$work/record.json' >/dev/null"
 
-# --- a failing source check stops the step before anything is rendered, built or applied
+# --- a refused before removes the previous run's rendered files, so a
+# nebari-pack-apply on its own cannot apply the old commit's Application
+check "previous run left both rendered files" \
+  bash -c "[ -f '$run_dir/pack-application.yaml' ] && [ -f '$run_dir/gie-crds-application.yaml' ]"
 stub "$tree/dev/nic/check-source.sh" "echo check-source.sh \"\$*\" >>'$log'; echo 'check-source.sh: refused (1 finding(s))' >&2; exit 1"
+run nebari-pack-before
+check "refused before: fails" [ "$rc" -ne 0 ]
+check "refused before: the previous pack Application removed" [ ! -e "$run_dir/pack-application.yaml" ]
+check "refused before: the previous GIE CRDs Application removed" [ ! -e "$run_dir/gie-crds-application.yaml" ]
+run nebari-pack-apply
+check "apply after a refused before: refused" [ "$rc" -ne 0 ]
+check "apply after a refused before: names nebari-pack-before" grep -q "nebari-pack-before" "$work/out"
+check "apply after a refused before: nothing applied" bash -c "! grep -q '^apply-pack-app.sh' '$log'"
+
+# --- a failing source check stops the step before anything is rendered, built or applied
 rm -f "$run_dir/pack-application.yaml" "$run_dir/gie-crds-application.yaml"
 run nebari-pack
 check "source check refuses: nebari-pack fails" [ "$rc" -ne 0 ]

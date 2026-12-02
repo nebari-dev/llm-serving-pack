@@ -84,6 +84,8 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$1"; chmod +x "$1"; }
 log="$work/calls"
 stub "$tree/dev/nic/resolve-nic-tag.sh" "echo resolve-nic-tag NIC_VERSION=\${NIC_VERSION:-} >>'$log'; echo \"\${NIC_VERSION:-v0.19.0}\""
 stub "$tree/dev/nic/install-nic.sh" "echo install-nic \"\$@\" >>'$log'; echo '$work/bin/nic'"
+# The convergence wait after nic deploy (test-nebari-up-wait.sh covers it).
+stub "$tree/dev/nic/wait-nic.sh" ":"
 stub "$work/bin/nic" "echo nic \"\$@\" >>'$log'"
 stub "$work/bin/kind" "printf '%s' \"\${KIND_CLUSTERS:-}\""
 

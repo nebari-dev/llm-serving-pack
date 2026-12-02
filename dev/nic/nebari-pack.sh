@@ -14,8 +14,10 @@
 # starting point, Q79, Q82) is refused until Slice 13 builds it. Every kubectl
 # call names the NIC cluster's context ($NIC_CONTEXT), never the current one.
 #
-# before: reads HEAD once (`git rev-parse HEAD`: the chart revision, the GIE
-#   CRDs revision and the base of the image tag), runs the source check first
+# before: first removes the rendered files of an earlier run, so a refused or
+#   failed step leaves none for `apply`; reads HEAD once (`git rev-parse
+#   HEAD`: the chart revision, the GIE CRDs revision and the base of the
+#   image tag), runs the source check first
 #   against the repoURL of tests/journeys/install/pack-application.yaml (the
 #   one place the repository is named), renders the two Applications into
 #   dev/.nebari/, creates namespace llm-journeys, applies
@@ -31,8 +33,11 @@
 #   with its CA ConfigMap and PassthroughModel, once the pack's namespace,
 #   PassthroughModel CRD and operator are there (a bounded wait; when they do
 #   not come, it says so and does not apply it); then a bounded wait for the
-#   four Applications, printing their state and the recorded deviations, and
-#   exit 0 even when they have not converged (Q70: F1 judges it).
+#   four Applications (Synced and Healthy, no operation Running or Terminating,
+#   no requested sync waiting, and the two rendered ones synced at their
+#   rendered targetRevision), printing their state and the recorded
+#   deviations, and exit 0 even when they have not converged (Q70: F1 judges
+#   it).
 #
 # Timeouts (seconds): NEBARI_PACK_WAIT_TIMEOUT (default 600) for the
 # Applications, NEBARI_PACK_MOCK_TIMEOUT (default 600) for the pack's
@@ -84,6 +89,9 @@ need_rendered() {
 
 step_before() {
   local sha repo_url gie_url tag collector_svc collector_ns work
+  # A previous run's rendered files go first, so a refused or failed step
+  # leaves none for nebari-pack-apply to apply at the old commit.
+  rm -f "$pack_file" "$gie_file"
   sha="$(git -C "$repo" rev-parse HEAD)"
   repo_url="$(yq '.spec.source.repoURL' "$install_dir/pack-application.yaml")"
   gie_url="$(yq '.spec.source.repoURL' "$install_dir/gie-crds-application.yaml")"
@@ -211,13 +219,19 @@ mock_provider() {
   say "mock provider applied in $ns ($mock_image), CA ConfigMap mock-provider-ca"
 }
 
-app_states() { # NAME...: one line per Application: name sync health phase revision
-  local name
-  for name in "$@"; do
-    "${KUBECTL[@]}" -n argocd get application "$name" -o json 2>/dev/null |
-      jq -r '[.metadata.name, (.status.sync.status // "-"), (.status.health.status // "-"),
-              (.status.operationState.phase // "-"), (.status.sync.revision // "-")] | @tsv' ||
-      printf '%s\tNotFound\t-\t-\t-\n' "$name"
+# NAME=WANT...: one line per Application: name sync health phase revision
+# want-revision pending. WANT is the revision it must be synced at, empty for
+# any; pending is "yes" while a requested sync operation (`.operation`) has not
+# been taken up.
+app_states() {
+  local arg
+  for arg in "$@"; do
+    "${KUBECTL[@]}" -n argocd get application "${arg%%=*}" -o json 2>/dev/null |
+      jq -r --arg want "${arg#*=}" \
+        '[.metadata.name, (.status.sync.status // "-"), (.status.health.status // "-"),
+          (.status.operationState.phase // "-"), (.status.sync.revision // "-"),
+          (if $want == "" then "-" else $want end), (if .operation then "yes" else "no" end)] | @tsv' ||
+      printf '%s\tNotFound\t-\t-\t-\t-\tno\n' "${arg%%=*}"
   done
 }
 
@@ -235,13 +249,19 @@ step_after() {
 
   mock_provider "$ns" "$release" "$mock_image"
 
-  # Bounded wait for the Applications; report, never fail (Q70).
-  mapfile -t apps < <(yq -N '.metadata.name' "$repo/examples/envoy-ai-gateway.yaml")
-  apps+=("$(yq '.metadata.name' "$gie_file")" "$(yq '.metadata.name' "$pack_file")")
+  # Bounded wait for the Applications; report, never fail (Q70). Converged:
+  # Synced and Healthy, no operation Running or Terminating and no requested
+  # sync waiting, and the two rendered Applications synced at their rendered
+  # targetRevision. On a re-run at a new commit the status still reads Synced
+  # and Healthy for the previous revision until Argo CD has compared again.
+  mapfile -t apps < <(yq -N '.metadata.name + "="' "$repo/examples/envoy-ai-gateway.yaml")
+  apps+=("$(yq '.metadata.name + "=" + .spec.source.targetRevision' "$gie_file")"
+    "$(yq '.metadata.name + "=" + .spec.source.targetRevision' "$pack_file")")
   start=$SECONDS
   while :; do
     states="$(app_states "${apps[@]}")"
-    if ! awk -F'\t' '$2 != "Synced" || $3 != "Healthy" { bad = 1 } END { exit bad }' <<<"$states"; then
+    if ! awk -F'\t' '$2 != "Synced" || $3 != "Healthy" || $4 == "Running" || $4 == "Terminating" ||
+        ($6 != "-" && $5 != $6) || $7 != "no" { bad = 1 } END { exit bad }' <<<"$states"; then
       if [ $((SECONDS - start)) -ge "$timeout" ]; then
         say "Applications NOT converged within ${timeout}s; exiting 0, F1 reports it (Q70):"
         break
@@ -252,7 +272,8 @@ step_after() {
     say "Applications Synced and Healthy after $((SECONDS - start))s:"
     break
   done
-  { printf 'NAME\tSYNC\tHEALTH\tOPERATION\tREVISION\n'; printf '%s\n' "$states"; } | column -t -s $'\t' | sed 's/^/  /'
+  { printf 'NAME\tSYNC\tHEALTH\tOPERATION\tREVISION\tWANT\tSYNC-REQUESTED\n'; printf '%s\n' "$states"; } |
+    column -t -s $'\t' | sed 's/^/  /'
   "${KUBECTL[@]}" -n "$ns" get passthroughmodel,llmmodel 2>/dev/null | sed 's/^/  /' || true
 
   say "deviations from installation.md (from $JOURNEYS_NS/provision):"

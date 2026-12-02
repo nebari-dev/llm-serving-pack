@@ -4,7 +4,9 @@
 # Q93, Q97): a second run with the same input exits 0 and makes no commit; a
 # changed input makes exactly one commit; add-overlay.sh writes only under
 # values/<app>/overlays/; nothing is written under apps/ and no pack directory
-# is created; the access-log entry is replaced, not duplicated.
+# is created; the access-log entry is replaced, not duplicated; both commit
+# unsigned with the fixed identity `llm-serving-pack journeys
+# <journeys@nebari.invalid>`, also where git has no identity at all.
 #
 #   bash dev/nic/tests/test-gitops-verbs.sh
 #
@@ -38,7 +40,13 @@ mkdir -p "$repo/apps" "$repo/values/envoy-gateway" "$repo/manifests/networking"
 g init -q -b main
 g config user.name test
 g config user.email test@example.test
-g config commit.gpgsign false
+# Signing is on with a key and a gpg that cannot sign, so a verb commit that
+# does not pass -c commit.gpgsign=false fails; the test's own commits pass it.
+g config commit.gpgsign true
+g config user.signingkey 0000000000000000
+g config gpg.program "$work/no-gpg"
+printf '#!/bin/sh\necho "no-gpg: refusing to sign" >&2\nexit 1\n' >"$work/no-gpg"
+chmod +x "$work/no-gpg"
 echo "kind: Application" >"$repo/apps/envoy-gateway.yaml"
 echo "config: {}" >"$repo/values/envoy-gateway/base.yaml"
 cat >"$repo/manifests/networking/envoyproxy.yaml" <<'YAML'
@@ -79,7 +87,7 @@ spec:
                   nodePort: 30443
 YAML
 g add -A
-g commit -q -m bootstrap
+g -c commit.gpgsign=false commit -q -m bootstrap
 cp "$repo/manifests/networking/envoyproxy.yaml" "$work/envoyproxy.orig.yaml"
 
 head_of() { g rev-parse HEAD; }
@@ -104,6 +112,7 @@ check "overlay first run: file equals the source" cmp -s "$repo/$overlay_rel" "$
 check "overlay first run: the commit touches only the overlay file" eq "$(changed_in_last_commit)" "$overlay_rel"
 check "overlay commit is unsigned and committed through git (clean tree after)" \
   eq "$(g status --porcelain)" ""
+check "overlay commit made with signing on in the repo: unsigned" eq "$(g log -1 --format=%G?)" "N"
 check "overlay first run: only values/envoy-gateway/overlays is a new directory" \
   eq "$(comm -13 <(echo "$dirs_before") <(dirs_snapshot))" "./values/envoy-gateway/overlays"
 
@@ -201,6 +210,7 @@ check "access log first run: NIC's comments kept" grep -q "# A fixed name." "$ep
 check "access log first run: no directory or file added" \
   eq "$(dirs_snapshot) $(tracked_snapshot)" "$dirs_before $tracked_before"
 check "access log first run: clean tree" eq "$(g status --porcelain)" ""
+check "access log commit made with signing on in the repo: unsigned" eq "$(g log -1 --format=%G?)" "N"
 
 h1="$(head_of)"
 run "$add_access_log" "$repo" "$svc" "$ns"
@@ -270,6 +280,46 @@ check "access log refusals: no commit" eq "$(head_of)" "$h6"
 check "access log refusals: clean tree" eq "$(g status --porcelain)" ""
 "$add_access_log" "$repo" "$svc" >/dev/null 2>&1
 check "access log two arguments: usage error (exit 2)" [ "$?" -eq 2 ]
+
+# --- the commit identity: fixed, so a CI runner with no git identity commits --
+# A repo with no user.name or user.email, no global or system config, HOME a
+# temp dir, the GIT_AUTHOR_*/GIT_COMMITTER_* variables unset, and
+# user.useConfigOnly so git does not make an identity up from the host: a
+# commit without the verbs' own identity fails here.
+idrepo="$work/gitops-noid"
+mkdir -p "$idrepo/manifests/networking" "$work/idhome"
+cp "$work/envoyproxy.orig.yaml" "$idrepo/manifests/networking/envoyproxy.yaml"
+noid() {
+  env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u EMAIL \
+    HOME="$work/idhome" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 "$@"
+}
+gi() { noid git -C "$idrepo" "$@"; }
+gi init -q -b main
+gi config user.useConfigOnly true
+gi config commit.gpgsign true
+gi config user.signingkey 0000000000000000
+gi config gpg.program "$work/no-gpg"
+gi add -A
+gi -c user.name=bootstrap -c user.email=bootstrap@example.test -c commit.gpgsign=false commit -q -m bootstrap
+check "no identity: a plain commit fails here" \
+  bash -c "! env -u GIT_AUTHOR_NAME -u GIT_AUTHOR_EMAIL -u GIT_COMMITTER_NAME -u GIT_COMMITTER_EMAIL -u EMAIL \
+    HOME='$work/idhome' GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    git -C '$idrepo' -c commit.gpgsign=false commit -q --allow-empty -m probe 2>/dev/null"
+ident='llm-serving-pack journeys <journeys@nebari.invalid>'
+run noid "$add_overlay" "$idrepo" envoy-gateway "$example_overlay" 20-ai-gateway.yaml
+check "no identity, overlay: exit 0" [ "$rc" -eq 0 ] || sed 's/^/     out: /' "$work/out" >&2
+check "no identity, overlay: author" eq "$(gi log -1 --format='%an <%ae>')" "$ident"
+check "no identity, overlay: committer" eq "$(gi log -1 --format='%cn <%ce>')" "$ident"
+check "no identity, overlay: unsigned" eq "$(gi log -1 --format=%G?)" "N"
+run noid "$add_access_log" "$idrepo" "$svc" "$ns"
+check "no identity, access log: exit 0" [ "$rc" -eq 0 ] || sed 's/^/     out: /' "$work/out" >&2
+check "no identity, access log: author" eq "$(gi log -1 --format='%an <%ae>')" "$ident"
+check "no identity, access log: committer" eq "$(gi log -1 --format='%cn <%ce>')" "$ident"
+check "no identity, access log: the commit touches only envoyproxy.yaml" \
+  eq "$(gi diff-tree --no-commit-id --name-only -r HEAD)" "$ep_rel"
+# A repo that has an identity of its own gets the same fixed one.
+check "repo with an identity: the verbs' commits carry the fixed author" \
+  eq "$(g log -1 --format='%an <%ae>' -- "$overlay_rel")" "$ident"
 
 # --- no verb wrote under apps/ in this whole file ---------------------------
 check "nothing under apps/ was ever committed after bootstrap" \

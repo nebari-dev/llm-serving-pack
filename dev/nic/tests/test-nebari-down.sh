@@ -43,6 +43,8 @@ check "no run.env: refused" [ "$rc" -ne 0 ]
 check "no run.env: names the file" grep -q ".nebari/run.env" "$work/out"
 check "no run.env: names the writer" grep -q "dev/nic/write-run-env.sh" "$work/out"
 check "no run.env: nic not run" [ ! -s "$log" ]
+check "no run.env: says how to remove a cluster without one" \
+  bash -c "grep -q 'kind delete cluster --name llm-down-test' '$work/out' && grep -q 'rm -rf $work/home/.nic/gitops/llm-down-test' '$work/out'"
 
 # --- with run.env: nic of the recorded tag destroys the config's cluster
 "$tree/dev/nic/write-run-env.sh" v0.19.0 "$tree/dev/nic/nic-config.yaml" "$tree/dev/.nebari" >/dev/null

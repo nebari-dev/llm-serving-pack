@@ -6,8 +6,10 @@
 #
 # Copies <source-file> to <gitops-dir>/values/<app>/overlays/<overlay-name>,
 # the directory NIC's Applications read overlays from and never write
-# (installation.md 6.1), and commits that one file with
-# `git -c commit.gpgsign=false` only when `git status` shows a change to it. A
+# (installation.md 6.1), and commits that one file, unsigned
+# (`-c commit.gpgsign=false`) and as `llm-serving-pack journeys
+# <journeys@nebari.invalid>` (author and committer, so a CI runner with no git
+# identity commits too), only when `git status` shows a change to it. A
 # second run with the same input exits 0 and makes no commit. Nothing outside
 # values/<app>/overlays/ is written, and nothing else in the repo is committed,
 # even when other files there have changes. The commit alone does not change
@@ -40,6 +42,7 @@ if [ -z "$(git -C "$top" status --porcelain -- "$rel")" ]; then
   echo "$me: $rel unchanged in $top, no commit"
   exit 0
 fi
-git -C "$top" -c commit.gpgsign=false commit -q \
+git -C "$top" -c user.name='llm-serving-pack journeys' -c user.email='journeys@nebari.invalid' \
+  -c commit.gpgsign=false commit -q \
   -m "Add values overlay $rel (dev/nic/add-overlay.sh)" -- "$rel"
 echo "$me: committed $rel in $top ($(git -C "$top" rev-parse --short HEAD))"

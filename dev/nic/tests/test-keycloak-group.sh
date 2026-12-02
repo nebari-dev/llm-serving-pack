@@ -48,6 +48,11 @@ check "execs in the keycloak namespace" grep -q -- "-n keycloak exec -i " "$log"
 check "the password is in no argument" bash -c "! grep -q 's3cret-pass' '$log'"
 check "the user and password go on stdin" bash -c "[ \"\$(sed -n 1p '$work/stdin')\" = kc-admin ] && [ \"\$(sed -n 2p '$work/stdin')\" = s3cret-pass ]"
 check "realm nebari and the group are passed" grep -q -- "nebari llm\$" "$log"
+# kcadm.sh 26.x needs a console to prompt and reads no password from a pipe;
+# it takes KC_CLI_PASSWORD from its environment instead of --password, which
+# would put the password in kcadm's argv inside the pod.
+check "the in-pod script passes no --password to kcadm" bash -c "! grep -q -- '--password' '$log'"
+check "the in-pod script hands kcadm the password in KC_CLI_PASSWORD" grep -q 'KC_CLI_PASSWORD="\$password"' "$log"
 check "prints the result" grep -q "group llm: created" "$work/out"
 
 run env EXEC_FAIL=1 "$verb" kind-llm-pack-test llm

@@ -11,7 +11,13 @@
 # the Keycloak pod (StatefulSet keycloak-keycloakx) against
 # http://localhost:8080, the in-cluster URL with NIC v0.19.0's empty base
 # path. The credentials reach the pod on stdin, never in an argument of
-# kubectl; kcadm keeps its token in a temp config file it removes on exit. The
+# kubectl. In the pod the password goes to `kcadm.sh config credentials` in
+# its environment as KC_CLI_PASSWORD, never in an argument: kcadm reads that
+# variable when --password is absent (Keycloak 26.8.1,
+# integration/client-cli/admin-cli/src/main/java/org/keycloak/client/cli/common/BaseConfigCredentialsCmd.java:104-110),
+# and without it would prompt, which needs a console (a password piped to it
+# is refused with "Console is not active, but password is required"). The
+# script keeps the token in a temp config file it removes on exit. The
 # group is created only when no group of exactly that name exists, so a second
 # run changes nothing. Prints `group <name>: created` or `group <name>: exists`.
 # Every kubectl call names <kube-context>.
@@ -53,8 +59,8 @@ IFS= read -r password
 cfg="$(mktemp)"
 trap '\''rm -f "$cfg"'\'' EXIT
 kcadm=/opt/keycloak/bin/kcadm.sh
-"$kcadm" config credentials --config "$cfg" --server http://localhost:8080 --realm master \
-  --user "$user" --password "$password" >/dev/null
+KC_CLI_PASSWORD="$password" "$kcadm" config credentials --config "$cfg" --server http://localhost:8080 \
+  --realm master --user "$user" </dev/null >/dev/null
 names="$("$kcadm" get groups --config "$cfg" -r "$1" -q search="$2" -q exact=true --fields name --format csv --noquotes)"
 if printf "%s\n" "$names" | grep -qxF -- "$2"; then
   echo "group $2: exists"

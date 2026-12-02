@@ -387,6 +387,14 @@ make nebari-up
   file is the config CI hands to `deploy-nebari-action`, so both make the same
   cluster: kind cluster `llm-nebari`, kube context `kind-llm-nebari`, GitOps repo
   `~/.nic/gitops/llm-nebari`, the gateway on `127.0.0.1:80` and `:443`
+- waits for NIC to converge, as `deploy-nebari-action` does in CI: every
+  10 s it reads NIC's Argo CD Applications, and it returns once `nebari-root`
+  is Synced and every Application is Healthy for 3 polls in a row. It waits
+  up to `NIC_WAIT_TIMEOUT` seconds (default 1200) and prints how long it took;
+  at the timeout it fails, naming each Application that has not converged
+  with its sync and health. Applications that are Healthy but OutOfSync
+  (`gateway-config` and `httproutes` on NIC v0.19.0) do not hold it up; it
+  names them
 - writes `dev/.nebari/run.env`, the record every later `nebari` step reads:
   `NIC_TAG`, `NIC_DOMAIN`, `NIC_PROJECT` and `NIC_VERSION_OVERRIDE` (the pin,
   empty without one)
@@ -403,8 +411,10 @@ reason `make nebari-up` also stops, before it deploys anything, when
 `~/.nic/gitops/llm-nebari` exists but the cluster does not (remove the
 directory for a clean start), and when the cluster exists and `run.env` records
 another NIC tag than the one just resolved (run `make nebari-down` and remove
-the directory first). It removes `run.env` before `nic deploy`, so a failed
-deploy leaves none behind.
+the directory first). It removes `run.env` before `nic deploy` and writes it
+only after the wait, so a failed deploy or a cluster that did not converge
+leaves none behind. Running `make nebari-up` again on that cluster deploys and
+waits again.
 
 `dev/.nebari/` is git-ignored. `nic deploy`, like `kind create cluster`, adds
 the context `kind-llm-nebari` to the kubeconfig in use and makes it current. To
@@ -421,6 +431,15 @@ project than `dev/nic/nic-config.yaml`. NIC leaves `~/.nic/gitops/llm-nebari`
 in place; the target prints its path and the `rm -rf` that removes it, which
 the next `make nebari-up` needs.
 
+Without `run.env` (a `nic deploy` or a wait that failed) `make nebari-down`
+has no NIC tag to destroy with and refuses. Remove that cluster by hand, as its
+message says:
+
+```bash
+kind delete cluster --name llm-nebari
+rm -rf ~/.nic/gitops/llm-nebari
+```
+
 ### Install the pack on it (`make nebari-pack`)
 
 ```bash
@@ -433,11 +452,15 @@ commit, so that commit must be on GitHub first. Besides the tools above it
 needs `jq` and `openssl`. It runs three steps, each a
 target of its own (CI runs the first and the last around `add-software-pack`):
 
-- `make nebari-pack-before`: the source check (below), then renders the pack
+- `make nebari-pack-before`: removes the rendered files of an earlier run
+  (so a refused run leaves nothing for `make nebari-pack-apply` to apply),
+  the source check (below), then renders the pack
   Application and the GIE CRDs Application at `HEAD` into `dev/.nebari/`;
   applies the AI Gateway Applications (`examples/envoy-ai-gateway.yaml`) and
   the GIE CRDs Application; commits the envoy-gateway values overlay and the
-  access-log entry to `~/.nic/gitops/llm-nebari` (only when they changed),
+  access-log entry to `~/.nic/gitops/llm-nebari` (only when they changed,
+  unsigned, as `llm-serving-pack journeys <journeys@nebari.invalid>`, so no
+  git identity of yours is needed),
   refreshes each and waits until the cluster holds it; makes sure the
   Keycloak group `llm` exists; builds the operator, key-manager, frontend,
   usage-console, openmeter-setup and mock-vllm images from the working tree,
@@ -450,8 +473,11 @@ target of its own (CI runs the first and the last around `add-software-pack`):
   request, as `add-software-pack` does; it does not wait
 - `make nebari-pack-after`: once the pack's namespace and operator are up,
   deploys the mock provider and its PassthroughModel; then waits (up to
-  `NEBARI_PACK_WAIT_TIMEOUT`, 600 s) for the Applications and prints their
-  state and the deviations. It exits 0 even when they have not converged:
+  `NEBARI_PACK_WAIT_TIMEOUT`, 600 s) for the Applications to be Synced and
+  Healthy with no sync still running or requested, and the pack and GIE CRDs
+  Applications synced at the rendered commit (on a second run at a new
+  commit, Argo CD reports the old commit as Synced for a while), and prints
+  their state and the deviations. It exits 0 even when they have not converged:
   the journey suite's F1 reports that
 
 Every step reads `dev/.nebari/run.env` first and stops, naming it and

@@ -138,7 +138,10 @@ journeys-run:
 # NIC_VERSION, recorded as a deviation), deployed from nic/nic-config.yaml, the
 # config CI hands to deploy-nebari-action unchanged. The run directory .nebari/
 # (git-ignored) holds run.env, which every later nebari target reads through
-# nic/load-run-env.sh, and the verified nic binary of each tag.
+# nic/load-run-env.sh, and the verified nic binary of each tag. After nic
+# deploy, nic/wait-nic.sh waits for NIC's Argo CD Applications to converge, as
+# deploy-nebari-action's wait does in CI (NIC_WAIT_TIMEOUT seconds, default
+# 1200); run.env is written only after it succeeds.
 # nic deploy adds the context kind-<project_name> to the kubeconfig in use and
 # makes it current, as `kind create cluster` does; run with KUBECONFIG=<file>
 # to keep it out of your default kubeconfig. Every later target names the
@@ -147,7 +150,7 @@ NIC_CONFIG := nic/nic-config.yaml
 NIC_RUN_DIR := .nebari
 
 nebari-up: SHELL := /bin/bash
-nebari-up: ## Deploy the nebari profile's local NIC cluster (latest NIC release, or NIC_VERSION=<tag>) from nic/nic-config.yaml and write .nebari/run.env
+nebari-up: ## Deploy the nebari profile's local NIC cluster (latest NIC release, or NIC_VERSION=<tag>) from nic/nic-config.yaml, wait for it to converge (NIC_WAIT_TIMEOUT, 1200 s) and write .nebari/run.env
 	@set -euo pipefail; \
 	project="$$(yq '.project_name // ""' $(NIC_CONFIG))"; \
 	http_port="$$(yq '.cluster.local.http_port // 80' $(NIC_CONFIG))"; \
@@ -181,6 +184,7 @@ nebari-up: ## Deploy the nebari profile's local NIC cluster (latest NIC release,
 	rm -f $(NIC_RUN_DIR)/run.env; \
 	nic="$$(nic/install-nic.sh "$$tag" $(NIC_RUN_DIR)/nic/$$tag)"; \
 	"$$nic" deploy -f $(NIC_CONFIG); \
+	nic/wait-nic.sh "kind-$$project"; \
 	nic/write-run-env.sh "$$tag" $(NIC_CONFIG) $(NIC_RUN_DIR) "$(NIC_VERSION)"; \
 	echo "nebari-up: wrote $(NIC_RUN_DIR)/run.env:"; \
 	cat $(NIC_RUN_DIR)/run.env
@@ -188,8 +192,11 @@ nebari-up: ## Deploy the nebari profile's local NIC cluster (latest NIC release,
 nebari-down: SHELL := /bin/bash
 nebari-down: ## Destroy the nebari profile's NIC cluster (nic destroy at the tag in .nebari/run.env) and remove .nebari/run.env; ~/.nic/gitops/<project> is left in place
 	@set -euo pipefail; \
-	. nic/load-run-env.sh $(NIC_RUN_DIR); \
 	project="$$(yq '.project_name // ""' $(NIC_CONFIG))"; \
+	. nic/load-run-env.sh $(NIC_RUN_DIR) || { \
+		echo "nebari-down: without run.env there is no NIC tag to destroy with. nebari-up writes it only once the cluster has converged, so a failed nic deploy or wait leaves none. To remove such a cluster by hand: kind delete cluster --name $$project && rm -rf $$HOME/.nic/gitops/$$project" >&2; \
+		exit 1; \
+	}; \
 	if [ "$$project" != "$$NIC_PROJECT" ]; then \
 		echo "nebari-down: $(NIC_RUN_DIR)/run.env records project $$NIC_PROJECT but $(NIC_CONFIG) names $$project; not destroying either" >&2; \
 		exit 1; \
