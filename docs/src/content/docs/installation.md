@@ -697,7 +697,8 @@ own.
 kubectl get crd | grep -E 'aigateway.envoyproxy.io|inference.networking'
 ```
 
-Expected: at least nine CRDs across the two API groups:
+Expected: at least ten CRDs across the two API groups (six from
+`ai-gateway-crds-helm` %%pin:AI_GATEWAY_VERSION%%, four from the inference extension):
 
 ```
 aigatewayroutes.aigateway.envoyproxy.io
@@ -705,6 +706,7 @@ aiservicebackends.aigateway.envoyproxy.io
 backendsecuritypolicies.aigateway.envoyproxy.io
 gatewayconfigs.aigateway.envoyproxy.io
 mcproutes.aigateway.envoyproxy.io
+quotapolicies.aigateway.envoyproxy.io
 inferencemodelrewrites.inference.networking.x-k8s.io
 inferenceobjectives.inference.networking.x-k8s.io
 inferencepoolimports.inference.networking.x-k8s.io
@@ -821,7 +823,8 @@ Now prove the trust chain end to end. This is the authoritative check,
 and the only one that exercises a real admission call:
 
 ```bash
-kubectl create -n envoy-gateway-system --dry-run=server -f - <<'EOF'
+kubectl create -n envoy-gateway-system --dry-run=server -f - \
+  -o jsonpath='{.spec.containers[*].name}{"\n"}' <<'EOF'
 apiVersion: v1
 kind: Pod
 metadata:
@@ -837,8 +840,12 @@ spec:
 EOF
 ```
 
-Expected: the pod definition is returned with an `ai-gateway-extproc`
-container injected, and nothing is created. If it returns `x509:
+Expected: the pod definition is returned and nothing is created. The
+command prints the container names. On a fresh install, before any model
+exists, it prints only `probe`: the webhook injects `ai-gateway-extproc` only once an
+`AIGatewayRoute` is bound to the gateway. Re-run this probe after the
+first `LLMModel` reconciles in section 9; it then prints `probe` and
+`ai-gateway-extproc`. If it returns `x509:
 certificate signed by unknown authority`, see section 12.2.
 
 Do not substitute a comparison of the Secret's `ca.crt` against the
@@ -1178,9 +1185,6 @@ spec:
           oidc:
             issuerURL: "https://keycloak.<baseDomain>/realms/nebari"
             groupsClaim: groups
-        frontend:
-          keycloak:
-            url: "https://keycloak.<baseDomain>"
         keyManager:
           enabled: true
           nebariApp:
