@@ -363,8 +363,9 @@ mode, trusting the issuer `http://localhost:8180` that
 shared Gateway with usage metering, the access log, the ClientTrafficPolicy,
 the usage collector and the mock provider), and `make integration-up` switches
 the two back. `make deploy` returns the key manager to dev mode. `make test-auth`
-no longer leaves this mode behind: it runs the suite on the integration profile
-and ignores `KEEP_AUTH`.
+does not leave this mode behind: it runs the suite on the integration profile,
+and with `KEEP_AUTH` set it prints a pointer to `make spa-real-auth` and exits
+non-zero.
 
 ## 13. Tail logs
 

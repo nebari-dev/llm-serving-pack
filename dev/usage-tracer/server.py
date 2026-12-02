@@ -3,7 +3,7 @@
 
     python3 dev/usage-tracer/server.py      then open http://127.0.0.1:18894
 
-It signs in as alice or bob (the dev realm's people, see usage-e2e.sh),
+It signs in as alice or bob (the dev realm's people, see demo-users.sh),
 sends one request through the gateway with an API key or the login token,
 and then looks for that request in each place it passes through: the
 gateway's access log, the usage collector's counters, Kafka, ClickHouse,
@@ -12,7 +12,7 @@ HTTP call, shown next to its result.
 
 Local dev only: it listens on 127.0.0.1, runs a fixed set of commands
 (never a shell), and never returns a password or a key to the page.
-Needs the cluster from `make usage-e2e`. Standard library only.
+Needs the cluster from `make integration-up`. Standard library only.
 """
 
 import json
@@ -33,7 +33,7 @@ CONTEXT = "kind-" + os.environ.get("CLUSTER_NAME", "llm-serving-test")
 NS = "llm-operator-system"
 GW_NS = "envoy-gateway-system"
 RELEASE = os.environ.get("OM_RELEASE", "usage")
-# OpenMeter and the console run in their own namespace (usage-e2e.sh's OM_NAMESPACE).
+# OpenMeter and the console run in their own namespace (integration-up.sh's OM_NS).
 OM_NS = os.environ.get("OM_NAMESPACE", "usage-openmeter")
 os.environ.setdefault("KUBECONFIG", str(Path.home() / ".cache/kind-llm.kubeconfig"))
 

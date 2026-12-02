@@ -1,4 +1,4 @@
-# Values for the openmeter subchart on the dev kind cluster (usage-e2e.sh):
+# Values for the openmeter subchart on the dev kind cluster (`make integration-up`):
 # the mock provider alongside Bedrock, the locally built openmeter-setup and
 # usage console images, small volumes.
 modelResources:
