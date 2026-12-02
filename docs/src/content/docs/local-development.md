@@ -439,7 +439,9 @@ target of its own (CI runs the first and the last around `add-software-pack`):
   the GIE CRDs Application; commits the envoy-gateway values overlay and the
   access-log entry to `~/.nic/gitops/llm-nebari` (only when they changed),
   refreshes each and waits until the cluster holds it; makes sure the
-  Keycloak group `llm` exists; builds the operator, key-manager, frontend,
+  Keycloak group `llm` exists, first waiting (up to `KEYCLOAK_TIMEOUT`,
+  600 s) for NIC's Keycloak to be ready, since `make nebari-up` returns
+  before it is; builds the operator, key-manager, frontend,
   usage-console, openmeter-setup and mock-vllm images from the working tree,
   tagged `<sha>`, or `<sha>-dirty-<hash>` when the working tree has any
   change (a tracked edit or an untracked file that is not git-ignored), and
