@@ -1237,15 +1237,22 @@ Skip this if your Keycloak certificate comes from a publicly trusted CA
 certificate is signed by a private CA, such as NIC's `nebari-ca-issuer`
 on a `selfsigned` cluster, the pack's pods do not trust it. Three
 components validate tokens whose issuer is the public URL
-(`https://keycloak.<baseDomain>/realms/nebari`), and each fetches the
-signing keys (JWKS) from that same host by default, so each fails with
-`x509: certificate signed by unknown authority`:
+(`https://keycloak.<baseDomain>/realms/nebari`):
 
 - the gateway's JWT filter on the internal endpoint and on
   PassthroughModel routes that use it (the operator renders the
   SecurityPolicy);
 - the key-manager;
 - the usage console (when `openmeter.enabled` is on).
+
+Each fetches the signing keys (JWKS) from that same host by default,
+so none can fetch them. The key-manager and the usage console log
+`x509: certificate signed by unknown authority`. The gateway's JWT
+filter cannot fetch its JWKS either, so the internal endpoint answers
+401 for every token, and the Envoy proxy logs the failed fetch (on a
+NIC v0.19.0 cluster: `fetch pubkey [uri = https://keycloak.<baseDomain>/realms/nebari/protocol/openid-connect/certs]
+failed: [cluster = keycloak_<baseDomain, dots as underscores>_443] is
+not configured`).
 
 Set three values so each fetches the keys from the in-cluster Keycloak
 Service, over plain HTTP, instead. Tokens must still carry the public

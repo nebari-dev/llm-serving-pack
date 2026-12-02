@@ -2,12 +2,13 @@
 # check-chart-render.sh - Guards the two in-cluster JWKS settings (spec Q85,
 # Q91): the pack chart renders LLM_OIDC_JWKS_URL on the operator Deployment
 # only when auth.oidc.jwksURL is set, and OIDC_KEYS_URL on the usage console
-# Deployment only when openmeter.console.oidc.keysURL is set. An install that
-# sets neither must render exactly as it did before the settings existed.
+# Deployment only when openmeter.console.oidc.keysURL is set. Setting the
+# values adds the two env entries and nothing else; unset renders neither.
 #
 # Renders the chart with OpenMeter on, once with neither value and once with
 # both, and checks each env var appears exactly once, with the value given,
-# in the second render and nowhere in the first.
+# on its own Deployment and on no other in the second render, and nowhere in
+# the first.
 #
 # Needs helm and yq (mikefarah v4), no cluster, no network. Exits 0 on
 # success; exits 1 and says what is wrong on failure.
@@ -71,15 +72,18 @@ render() { # render NAME [extra values file]
     "${args[@]}" > "$WORK/render-$name.yaml"
 }
 
-# env_values FILE VAR: the value of every container env entry named VAR on any
-# Deployment, one per line.
+# env_values FILE VAR: one "DEPLOYMENT=VALUE" line for every container env
+# entry named VAR on any Deployment.
 env_values() {
-  yq ea '[select(.kind == "Deployment") | .spec.template.spec.containers[].env[]? | select(.name == "'"$2"'") | .value] | .[]' "$1" \
+  yq ea '[select(.kind == "Deployment") | .metadata.name as $d | .spec.template.spec.containers[].env[]? | select(.name == "'"$2"'") | $d + "=" + .value] | .[]' "$1" \
     | grep -v '^---$' || true
 }
 
+OPERATOR_DEPLOY="nebari-llm-serving-operator"
+CONSOLE_DEPLOY="nebari-llm-serving-openmeter-console"
+
 fail=0
-check() { # check NAME FILE VAR WANT ("" = absent)
+check() { # check NAME FILE VAR WANT ("" = absent from every Deployment)
   local got
   got="$(env_values "$2" "$3")"
   if [ "$got" = "$4" ]; then
@@ -95,8 +99,8 @@ render set "$WORK/values-set.yaml"
 
 check "unset: no LLM_OIDC_JWKS_URL on any Deployment" "$WORK/render-unset.yaml" LLM_OIDC_JWKS_URL ""
 check "unset: no OIDC_KEYS_URL on any Deployment" "$WORK/render-unset.yaml" OIDC_KEYS_URL ""
-check "set: LLM_OIDC_JWKS_URL once, with auth.oidc.jwksURL" "$WORK/render-set.yaml" LLM_OIDC_JWKS_URL "$JWKS_URL"
-check "set: OIDC_KEYS_URL once, with openmeter.console.oidc.keysURL" "$WORK/render-set.yaml" OIDC_KEYS_URL "$JWKS_URL"
+check "set: LLM_OIDC_JWKS_URL only on the operator Deployment, with auth.oidc.jwksURL" "$WORK/render-set.yaml" LLM_OIDC_JWKS_URL "$OPERATOR_DEPLOY=$JWKS_URL"
+check "set: OIDC_KEYS_URL only on the console Deployment, with openmeter.console.oidc.keysURL" "$WORK/render-set.yaml" OIDC_KEYS_URL "$CONSOLE_DEPLOY=$JWKS_URL"
 
 # Setting the two values adds those two env entries and changes nothing else.
 if diff <(grep -v -e 'LLM_OIDC_JWKS_URL' -e 'OIDC_KEYS_URL' "$WORK/render-set.yaml" | grep -v -F "$JWKS_URL") \
