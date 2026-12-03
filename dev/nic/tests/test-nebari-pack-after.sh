@@ -12,7 +12,9 @@
 #   - converged needs, besides Synced and Healthy, no operation Running and no
 #     sync operation waiting, and the two rendered Applications synced at
 #     their rendered targetRevision (a re-run at a new commit);
-#   - a record without the mock image is refused.
+#   - a record without the mock image is refused;
+#   - a record in release:<version> mode (PACK_RELEASE) skips the mock
+#     provider and still waits on the Applications.
 #
 #   bash dev/nic/tests/test-nebari-pack-after.sh
 #
@@ -36,6 +38,7 @@ mkdir -p "$tree/dev/nic" "$tree/tests/journeys/install" "$tree/examples" "$work/
 cp "$repo/dev/nic/nebari-pack.sh" "$repo/dev/nic/load-run-env.sh" "$repo/dev/nic/write-run-env.sh" \
   "$repo/dev/nic/render-pack-app.sh" "$tree/dev/nic/"
 cp "$repo/tests/journeys/install/pack-application.yaml" "$repo/tests/journeys/install/gie-crds-application.yaml" \
+  "$repo/tests/journeys/install/pack-application-release.yaml" "$repo/tests/journeys/install/values-release.yaml" \
   "$repo/tests/journeys/install/mock-provider.yaml.tmpl" "$tree/tests/journeys/install/"
 cp "$repo/examples/envoy-ai-gateway.yaml" "$tree/examples/"
 printf 'project_name: llm-pack-test\ndomain: pack.test\n' >"$work/nic-config.yaml"
@@ -63,11 +66,14 @@ case "\$args" in
     images='{"app=mock-provider": {"reference": "mock-vllm:$SHA"}}'
     printf %s "\${RECORD_IMAGES:-\$images}" ;;
   *'get configmap provision'*'.data.deviations'*) printf %s '["dev one", "dev two"]' ;;
+  *'get configmap provision'*'.data.mode'*) printf %s "\${RECORD_MODE:-working-tree}" ;;
   *'-n argocd get application '*)
     name="\$(printf %s "\$args" | sed -E 's/.* get application ([^ ]+) .*/\1/')"
     # The synced revision is the rendered SHA unless STALE_APP names this
     # Application; PENDING_OP_APP gives it a sync operation not yet taken up.
     rev=$SHA; [ "\$name" = "\${STALE_APP:-}" ] && rev=fedcba9876543210fedcba9876543210fedcba98
+    # PACK_APP_REV: the pack Application's synced revision (a release version).
+    [ "\$name" = nebari-llm-serving ] && [ -n "\${PACK_APP_REV:-}" ] && rev="\$PACK_APP_REV"
     op=; [ "\$name" = "\${PENDING_OP_APP:-}" ] && op=',"operation":{"sync":{}}'
     printf '{"metadata":{"name":"%s"},"status":{"sync":{"status":"Synced","revision":"%s"},"health":{"status":"%s"},"operationState":{"phase":"%s"}}%s}' "\$name" "\$rev" "\${HEALTH:-Healthy}" "\${PHASE:-Succeeded}" "\$op" ;;
 esac
@@ -137,6 +143,20 @@ after RECORD_IMAGES='{}'
 check "no mock image in the record: refused" [ "$rc" -ne 0 ]
 check "no mock image in the record: names the record" grep -q "llm-journeys/provision" "$work/out"
 check "no mock image in the record: nothing applied" [ ! -e "$work/applied.yaml" ]
+
+# --- PACK_RELEASE mode (the record's mode is release:<version>): the mock
+# provider is skipped (no before-stage test uses it, and the release may lack
+# what it needs; the upgrade run applies it), the Applications are still
+# waited on, the pack one at the release version, and the step exits 0
+"$tree/dev/nic/render-pack-app.sh" "$SHA" pack.test "$SHA" "$run_dir" 0.2.0 >/dev/null
+after RECORD_MODE=release:0.2.0 PACK_APP_REV=0.2.0
+check "release mode: exit 0" [ "$rc" -eq 0 ] || sed 's/^/     out: /' "$work/out" >&2
+check "release mode: mock provider not applied" [ ! -e "$work/applied.yaml" ]
+check "release mode: no API key Secret made" [ ! -e "$work/apikey" ]
+check "release mode: says the mock provider is skipped" grep -q "mock provider skipped" "$work/out"
+check "release mode: converged at the release version" grep -q "Synced and Healthy" "$work/out"
+check "release mode: every kubectl call names the context" bash -c "! grep -v -- '--context kind-llm-pack-test' '$log'"
+"$tree/dev/nic/render-pack-app.sh" "$SHA" pack.test "$SHA" "$run_dir" >/dev/null
 
 # --- the rendered Applications missing: refused, naming the before target
 mv "$run_dir/pack-application.yaml" "$work/pack.bak"

@@ -299,11 +299,11 @@ def test_tiers_for_rejects_stage_on_kind_dev():
 def test_coverage_gap_names_feature_and_tier():
     features = load_features(FEATURES_TOML)
     collected = [
-        (feature_id, frozenset(feature.tiers))
+        (feature_id, frozenset(feature.tiers), frozenset(feature.release_stages))
         for feature_id, feature in features.items()
         if feature_id != "F12"
     ]
-    collected.append(("F12", frozenset({"integration"})))
+    collected.append(("F12", frozenset({"integration"}), frozenset()))
 
     gaps = coverage_gaps(features, collected)
 
@@ -315,9 +315,129 @@ def test_coverage_gap_names_feature_and_tier():
 def test_coverage_gaps_empty_when_every_tier_has_a_test():
     features = load_features(FEATURES_TOML)
     collected = [
-        (feature_id, frozenset({tier}))
+        (feature_id, frozenset({tier}), frozenset(feature.release_stages if tier == "release" else ()))
         for feature_id, feature in features.items()
         for tier in feature.tiers
     ]
 
     assert coverage_gaps(features, collected) == []
+
+
+# release_stages (Q96).
+
+
+def test_release_stages_default_and_shipped_values():
+    features = load_features(FEATURES_TOML)
+
+    assert features["F1"].tiers == ("journey", "release")
+    assert features["F1"].release_stages == ("after",)
+    assert features["F13"].release_stages == ("before", "after")  # no key: both stages
+    assert features["F5"].release_stages == ()  # tiers lack release
+
+
+@pytest.mark.parametrize(
+    "table,message",
+    [
+        ('tiers = ["journey"]\nrelease_stages = ["after"]', "release tier"),
+        ('tiers = ["journey", "release"]\nrelease_stages = []', "empty"),
+        ('tiers = ["release"]\nrelease_stages = ["during"]', "during"),
+    ],
+    ids=["without-release-tier", "empty", "unknown-stage"],
+)
+def test_release_stages_rejected_on_load(tmp_path, table, message):
+    path = _write(tmp_path, f'[F1]\ntitle = "Install converges"\n{table}\n')
+
+    with pytest.raises(ValueError, match=message) as error:
+        load_features(path)
+    assert "F1" in str(error.value)
+
+
+def _release_features(tmp_path: Path):
+    return load_features(_write(
+        tmp_path,
+        """
+[F1]
+title = "Install converges"
+tiers = ["journey", "release"]
+release_stages = ["after"]
+
+[F13]
+title = "Upgrade"
+tiers = ["release"]
+""",
+    ))
+
+
+def test_coverage_gaps_per_release_stage(tmp_path):
+    features = _release_features(tmp_path)
+    collected = [
+        ("F1", frozenset({"journey", "release"}), frozenset({"after"})),
+        ("F13", frozenset({"release"}), frozenset({"after"})),
+    ]
+
+    gaps = coverage_gaps(features, collected)
+
+    assert len(gaps) == 1
+    assert "F13" in gaps[0] and "before" in gaps[0]
+
+
+def test_coverage_gaps_release_feature_with_one_stage_needs_only_that_stage(tmp_path):
+    features = _release_features(tmp_path)
+    collected = [
+        ("F1", frozenset({"journey", "release"}), frozenset({"after"})),
+        ("F13", frozenset({"release"}), frozenset({"before"})),
+        ("F13", frozenset({"release"}), frozenset({"after"})),
+    ]
+
+    assert coverage_gaps(features, collected) == []
+
+
+def test_coverage_gaps_reports_a_stage_the_feature_does_not_list(tmp_path):
+    features = _release_features(tmp_path)
+    collected = [
+        ("F1", frozenset({"journey", "release"}), frozenset({"after"})),
+        ("F1", frozenset({"release"}), frozenset({"before"})),
+        ("F13", frozenset({"release"}), frozenset({"before"})),
+        ("F13", frozenset({"release"}), frozenset({"after"})),
+    ]
+
+    gaps = coverage_gaps(features, collected)
+
+    assert len(gaps) == 1
+    assert "F1" in gaps[0] and "before" in gaps[0]
+
+
+def test_coverage_gaps_release_feature_without_journey_test(tmp_path):
+    features = _release_features(tmp_path)
+    collected = [
+        ("F1", frozenset({"release"}), frozenset({"after"})),
+        ("F13", frozenset({"release"}), frozenset({"before"})),
+        ("F13", frozenset({"release"}), frozenset({"after"})),
+    ]
+
+    gaps = coverage_gaps(features, collected)
+
+    assert len(gaps) == 1
+    assert "F1" in gaps[0] and "journey" in gaps[0]
+
+
+F1_TESTS = [
+    "journeys/test_install.py::test_pack_applications_healthy_and_synced",
+    "journeys/test_install.py::test_pack_pods_run_recorded_images",
+    "journeys/test_install.py::test_applications_at_recorded_revisions",
+]
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+def test_real_suite_runs_f1_in_the_after_stage_only(tmp_path, stage):
+    """Design Risks row 40: --release-stage=after lists F1's tests, --release-stage=before lists none of them."""
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "journeys", "--collect-only", "-q", "-p", "no:cacheprovider",
+         "--target=nebari", f"--release-stage={stage}", f"--state={tmp_path / 'state.json'}"],
+        cwd=SUITE_ROOT, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert done.returncode in (0, 5), done.stdout[-2000:] + done.stderr[-2000:]  # 5: nothing selected
+    collected = [line.strip() for line in done.stdout.splitlines() if line.startswith("journeys/") and "::" in line]
+    f1 = [node for node in collected if node.startswith("journeys/test_install.py::")]
+    assert f1 == (F1_TESTS if stage == "after" else [])
+    assert _collected_for("nebari", "F1") == F1_TESTS  # and the journey run still selects them

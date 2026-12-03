@@ -216,6 +216,130 @@ refused 1 1 1
 refused 2 0 2
 refused 5 0 5
 
+# --- Release stages (R12-F3): a --release-stage run keeps its JUnit file,
+# run-info.json and diagnostics under results/<stage>/, so the after stage
+# leaves the before stage's in place; the after stage's report merges both
+# JUnit files (--junit results/before/junit.xml --junit results/after/junit.xml)
+# with the after run's run-info.json.
+
+stage_stubs="$work/stage-bin"
+mkdir -p "$stage_stubs"
+# pytest: writes its JUnit file where --junitxml says and, as the suite's
+# pytest_sessionfinish does on a --release-stage run, results/<stage>/run-info.json.
+cat >"$stage_stubs/pytest" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >"$STUB_LOG/pytest.args"
+junit="" stage="" prev=""
+for arg in "$@"; do
+  case "$arg" in
+    --junitxml=*) junit="${arg#--junitxml=}" ;;
+    --release-stage=*) stage="${arg#--release-stage=}" ;;
+    *) [ "$prev" != "--release-stage" ] || stage="$arg" ;;
+  esac
+  prev="$arg"
+done
+[ -z "$junit" ] || { mkdir -p "$(dirname "$junit")"; echo "<testsuites/>" >"$junit"; }
+[ -z "$stage" ] || { mkdir -p "results/$stage"; echo "{\"target\": \"nebari\", \"stage\": \"$stage\"}" >"results/$stage/run-info.json"; }
+echo pytest >>"$STUB_LOG/order"
+exit "${STUB_PYTEST_CODE:-0}"
+EOF
+# python: the context guard accepts; the report records its arguments and
+# exits $STUB_REPORT_CODE (default 0).
+cat >"$stage_stubs/python" <<'EOF'
+#!/usr/bin/env bash
+[ "${1:-}" != "-c" ] || exit 0
+shift 2
+printf '%s\n' "$*" >"$STUB_LOG/report.args"
+echo report >>"$STUB_LOG/order"
+exit "${STUB_REPORT_CODE:-0}"
+EOF
+cat >"$stage_stubs/kubectl" <<'EOF'
+#!/usr/bin/env bash
+echo kubectl >>"$STUB_LOG/order"
+exit 0
+EOF
+chmod +x "$stage_stubs/pytest" "$stage_stubs/python" "$stage_stubs/kubectl"
+
+# stage NAME STAGE-ARGS...: one release-stage run in the copy; it must exit
+# $WANT (default 0). STUB_PYTEST_CODE and STUB_REPORT_CODE pass through.
+stage() {
+  local name="$1" log code
+  shift
+  log="$work/$name"
+  mkdir -p "$log"
+  code=0
+  PATH="$stage_stubs:$PATH" STUB_LOG="$log" COLLECT_DIAGNOSTICS_TIMEOUT=5 PINS_FILE="$work/no-such-versions.env" \
+    "$copy/run-suite.sh" --tier release -- journeys --target=nebari --kube-context=kind-diag "$@" \
+    >"$log/out" 2>&1 || code=$?
+  [ "$code" = "${WANT:-0}" ] || { fail "$name: exit $code, want ${WANT:-0}"; sed 's/^/    /' "$log/out" >&2; }
+}
+results="$copy/results"
+rm -rf "$results"
+mkdir -p "$results/before" "$results/after"
+echo "from an earlier before run" >"$results/before/stale.txt"
+echo "from an earlier after run" >"$results/after/kept.txt"
+
+stage stage-before --release-stage=before --state "$work/f13-state.json"
+for f in junit.xml run-info.json diagnostics/events.txt; do
+  [ -e "$results/before/$f" ] || fail "stage-before: results/before/$f missing"
+done
+[ ! -e "$results/before/stale.txt" ] || fail "stage-before: an earlier before run's file survived"
+[ -e "$results/after/kept.txt" ] || fail "stage-before: the after stage's directory was touched"
+[ ! -e "$results/junit.xml" ] || fail "stage-before: wrote results/junit.xml"
+[ ! -e "$results/diagnostics" ] || fail "stage-before: wrote results/diagnostics/"
+case "$(cat "$work/stage-before/pytest.args")" in
+  *"--junitxml=results/before/junit.xml"*) ;;
+  *) fail "stage-before: pytest args: $(cat "$work/stage-before/pytest.args")" ;;
+esac
+case "$(cat "$work/stage-before/report.args")" in
+  "--junit results/before/junit.xml --features features.toml"*"--run-info results/before/run-info.json --tier release"*) ;;
+  *) fail "stage-before: report args: $(cat "$work/stage-before/report.args")" ;;
+esac
+
+# The after stage, the stage named the other way (--release-stage after).
+stage stage-after --release-stage after --state "$work/f13-state.json"
+for s in before after; do
+  for f in junit.xml run-info.json diagnostics/events.txt; do
+    [ -e "$results/$s/$f" ] || fail "stage-after: results/$s/$f missing"
+  done
+done
+[ "$(jq -r .stage "$results/before/run-info.json" 2>/dev/null)" = before ] ||
+  fail "stage-after: results/before/run-info.json is not the before run's"
+[ ! -e "$results/after/kept.txt" ] || fail "stage-after: an earlier after run's file survived"
+case "$(cat "$work/stage-after/pytest.args")" in
+  *"--junitxml=results/after/junit.xml"*) ;;
+  *) fail "stage-after: pytest args: $(cat "$work/stage-after/pytest.args")" ;;
+esac
+case "$(cat "$work/stage-after/report.args")" in
+  "--junit results/before/junit.xml --junit results/after/junit.xml --features features.toml"*"--run-info results/after/run-info.json --tier release"*) ;;
+  *) fail "stage-after: report args: $(cat "$work/stage-after/report.args")" ;;
+esac
+
+# Run status of a stage (user decision 2026-12-03): a before stage's status is
+# pytest's exit code, since its report cannot pass F13 or F1 (no after
+# result); the report and the collector still run, in the Q71 order. The
+# after stage keeps Q71: the merged report's code for pytest 0 or 1.
+order_of() { uniq <"$work/$1/order" | tr '\n' ' '; }
+WANT=0 STUB_PYTEST_CODE=0 STUB_REPORT_CODE=1 stage status-before-0 --release-stage=before --state "$work/f13-state.json"
+[ "$(order_of status-before-0)" = "pytest kubectl report " ] ||
+  fail "status-before-0: order is '$(order_of status-before-0)', want 'pytest kubectl report '"
+grep -q "before stage" "$work/status-before-0/out" ||
+  fail "status-before-0: no note that the before stage's status is pytest's"
+WANT=1 STUB_PYTEST_CODE=1 STUB_REPORT_CODE=0 stage status-before-1 --release-stage before --state "$work/f13-state.json"
+[ -f "$work/status-before-1/report.args" ] || fail "status-before-1: the report did not run"
+WANT=2 STUB_PYTEST_CODE=2 STUB_REPORT_CODE=0 stage status-before-2 --release-stage=before --state "$work/f13-state.json"
+WANT=1 STUB_PYTEST_CODE=0 STUB_REPORT_CODE=1 stage status-after-report-1 --release-stage=after --state "$work/f13-state.json"
+WANT=0 STUB_PYTEST_CODE=1 STUB_REPORT_CODE=0 stage status-after-pytest-1 --release-stage=after --state "$work/f13-state.json"
+
+# An after stage with no before JUnit file: the report gets the after file
+# only (and reports F13 without its before stage).
+rm -rf "$results/before"
+stage stage-after-alone --release-stage=after --state "$work/f13-state.json"
+case "$(cat "$work/stage-after-alone/report.args")" in
+  "--junit results/after/junit.xml --features features.toml"*) ;;
+  *) fail "stage-after-alone: report args: $(cat "$work/stage-after-alone/report.args")" ;;
+esac
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)" >&2
   exit 1

@@ -3,7 +3,8 @@
 # six images are built from their own build contexts (as
 # .github/workflows/build-images.yaml builds the published ones), tagged with
 # the given tag, loaded into the kind cluster, and recorded by what
-# `crictl inspecti` reports on the kind node, never by `docker inspect`.
+# `crictl inspecti` reports on the kind node, never by `docker inspect`. With a
+# fifth argument `mock-vllm` (PACK_RELEASE mode, Q79) only mock-vllm.
 #
 #   bash dev/nic/tests/test-build-images.sh
 #
@@ -79,9 +80,23 @@ check "failed build: exit non-zero" [ "$rc" -ne 0 ]
 check "failed build: nothing loaded" bash -c "! grep -q '^kind load' '$log'"
 check "failed build: no output file" [ ! -e "$work/images.json" ]
 
+# --- PACK_RELEASE mode (Q79): a fifth argument `mock-vllm` builds, loads and
+# records mock-vllm only; the pack runs the release chart's pinned images
+: >"$log"
+rm -f "$work/images.json"
+env PATH="$work/bin:$PATH" "$builder" "$root" "$TAG" llm-pack-test "$work/images.json" mock-vllm >"$work/out" 2>&1
+rc=$?
+check "mock-vllm only: exit 0" [ "$rc" -eq 0 ] || sed 's/^/     out: /' "$work/out" >&2
+check "mock-vllm only: one build" eq "$(grep -c '^docker build ' "$log")" 1
+check "mock-vllm only: the mock image's build" has "docker build -f $root/dev/mock-vllm/Dockerfile -t mock-vllm:$TAG $root/dev/mock-vllm"
+check "mock-vllm only: loads only it" has "kind load docker-image mock-vllm:$TAG --name llm-pack-test"
+check "mock-vllm only: record has only app=mock-provider" eq "$(jq -c 'keys' "$work/images.json")" '["app=mock-provider"]'
+
 # --- usage
 env PATH="$work/bin:$PATH" "$builder" "$root" "$TAG" >"$work/out" 2>&1
 check "missing arguments: usage exit 2" [ $? -eq 2 ]
+env PATH="$work/bin:$PATH" "$builder" "$root" "$TAG" llm-pack-test "$work/images.json" operator >"$work/out" 2>&1
+check "fifth argument other than mock-vllm: usage exit 2" [ $? -eq 2 ]
 
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed" >&2

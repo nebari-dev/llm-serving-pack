@@ -1,0 +1,49 @@
+# The release-mode pack Application (PACK_RELEASE, F13's starting point): a
+# TEMPLATE, not an installable manifest.
+#
+# dev/nic/render-pack-app.sh, given a release version, fills in
+# %%RELEASE_VERSION%% and %%DOMAIN%%, puts the rendered
+# tests/journeys/install/values-release.yaml in place of %%VALUES%%, and
+# writes the result as pack-application.yaml into the run directory
+# dev/.nebari/, never here (spec: "PACK_RELEASE mode and F13's starting
+# point", Q79, Q93, Q95).
+#
+# It is docs/src/content/docs/installation.md section 8.1 as published: the
+# OCI chart quay.io/nebari/charts nebari-llm-serving at the release version,
+# with the release chart's own pinned images and no image override. Same
+# name, metadata, project, destination and sync policy as the journey pack
+# Application (pack-application.yaml), so the plain `make nebari-pack` of the
+# upgrade step replaces this source with the Git path at the commit, in place
+# (Q93). Argo CD reports a Helm chart source's resolved chart version, here the
+# exact version, as status.sync.revision, so the record's chart_revision (the
+# version) is what it compares.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nebari-llm-serving
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: nebari-llm-pack
+  annotations:
+    argocd.argoproj.io/sync-wave: "7"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: nebari-apps
+  source:
+    repoURL: quay.io/nebari/charts
+    chart: nebari-llm-serving
+    targetRevision: "%%RELEASE_VERSION%%"
+    helm:
+      releaseName: nebari-llm-serving
+      values: |
+%%VALUES%%
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: nebari-llm-serving-system
+  syncPolicy:
+    automated: { prune: true, selfHeal: true, allowEmpty: false }
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]
+    retry:
+      limit: 5
+      backoff: { duration: 5s, factor: 2, maxDuration: 3m }

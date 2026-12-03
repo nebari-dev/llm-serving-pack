@@ -428,3 +428,68 @@ def test_keycloak_admin_retry_outcome_is_shown(tmp_path, capsys):
 def test_no_keycloak_admin_retries_no_warning(capsys):
     code, out = _run(capsys, "all_passed.xml")
     assert "Keycloak admin" not in out
+
+
+# release_stages (Q96): F1 needs only an after result, F13 still needs both.
+
+F1_AFTER_ONLY = (
+    '[F1]\ntitle = "Install converges"\ntiers = ["journey", "release"]\nrelease_stages = ["after"]\n'
+)
+
+
+def _features_f1_after(tmp_path: Path) -> Path:
+    text = FEATURES_TOML.read_text()
+    old = '[F1]\ntitle = "Install converges"\ntiers = ["journey"]\n'
+    assert old in text
+    path = tmp_path / "features.toml"
+    path.write_text(text.replace(old, F1_AFTER_ONLY))
+    return path
+
+
+def _release_outcomes(features: Path, *junit: str) -> dict[str, str]:
+    results = feature_results(
+        load_features(features), (), read_junit([JUNIT / n for n in junit]), RELEASE, "nebari"
+    )
+    return {r.feature.id: r.outcome for r in results}
+
+
+def test_after_only_feature_passes_from_an_after_result_alone(tmp_path):
+    outcomes = _release_outcomes(_features_f1_after(tmp_path), "release_after_with_f1.xml")
+
+    assert outcomes["F1"] == "passed"
+    assert outcomes["F13"] == "not run"  # still needs both stages
+
+
+def test_after_only_feature_without_an_after_result_is_not_run(tmp_path, capsys):
+    features = _features_f1_after(tmp_path)
+
+    assert _release_outcomes(features, "release_before.xml", "release_after.xml") == {
+        "F1": "not run",
+        "F13": "passed",
+    }
+    code, out = _run(capsys, "release_before.xml", "release_after.xml", tier="release", features=features)
+    assert code == 1
+    assert "| not run |" in _row(out, "F1")
+    assert "after" in _row(out, "F1")
+    assert "before" not in _row(out, "F1")
+
+
+def test_release_report_from_before_and_after_files_passes_f1_from_after(tmp_path, capsys):
+    features = _features_f1_after(tmp_path)
+
+    code, out = _run(capsys, "release_before.xml", "release_after_with_f1.xml", tier="release", features=features)
+
+    assert code == 0, out
+    assert "| passed |" in _row(out, "F1")
+    assert "| passed |" in _row(out, "F13")
+
+
+def test_after_only_feature_not_run_in_a_journey_report_names_no_stage(tmp_path, capsys):
+    # A journey report has no stages: F1's missing journey result is not an after-stage gap.
+    features = _features_f1_after(tmp_path)
+
+    code, out = _run(capsys, "release_after.xml", features=features, extra=["--feature", "F1"])
+    assert code == 1
+    assert "| not run |" in _row(out, "F1")
+    assert "no result in this run" in _row(out, "F1")
+    assert "stage" not in _row(out, "F1")
