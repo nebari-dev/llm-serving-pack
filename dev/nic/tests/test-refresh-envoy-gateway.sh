@@ -133,7 +133,7 @@ before() { # before A B: every A-call precedes every B-call
 }
 no_restart() { ! grep -q "rollout restart" "$calls"; }
 
-want_crds="aigatewayroutes.aigateway.envoyproxy.io aiservicebackends.aigateway.envoyproxy.io backendsecuritypolicies.aigateway.envoyproxy.io gatewayconfigs.aigateway.envoyproxy.io inferencepools.inference.networking.k8s.io mcproutes.aigateway.envoyproxy.io"
+want_crds="aigatewayroutes.aigateway.envoyproxy.io aiservicebackends.aigateway.envoyproxy.io backendsecuritypolicies.aigateway.envoyproxy.io gatewayconfigs.aigateway.envoyproxy.io inferencepools.inference.networking.k8s.io mcproutes.aigateway.envoyproxy.io quotapolicies.aigateway.envoyproxy.io"
 
 # --- everything ready on the first call: the restart is still issued (Q97)
 run

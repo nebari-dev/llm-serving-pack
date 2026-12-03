@@ -53,6 +53,7 @@ crds=(
   backendsecuritypolicies.aigateway.envoyproxy.io
   gatewayconfigs.aigateway.envoyproxy.io
   mcproutes.aigateway.envoyproxy.io
+  quotapolicies.aigateway.envoyproxy.io
   inferencepools.inference.networking.k8s.io
 )
 

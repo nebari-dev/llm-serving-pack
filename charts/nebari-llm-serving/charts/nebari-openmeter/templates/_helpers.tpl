@@ -180,6 +180,9 @@ the console shows everyone's usage.
 {{- with $o.discoveryURL }}
 - {name: OIDC_DISCOVERY_URL, value: {{ . | quote }}}
 {{- end }}
+{{- with $o.keysURL }}
+- {name: OIDC_KEYS_URL, value: {{ . | quote }}}
+{{- end }}
 {{- if and (or $o.issuerURL .Values.nebariapp.enabled) $a.groups }}
 - {name: OIDC_GROUPS, value: {{ join "," $a.groups | quote }}}
 {{- end }}

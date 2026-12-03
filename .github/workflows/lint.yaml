@@ -90,5 +90,8 @@ jobs:
       - name: Lint chart
         run: helm lint charts/nebari-llm-serving/
 
+      - name: Check the in-cluster JWKS settings render only when set
+        run: bash scripts/check-chart-render.sh
+
       - name: Render examples against the chart
         run: bash scripts/check-examples-render.sh

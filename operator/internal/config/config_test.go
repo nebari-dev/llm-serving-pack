@@ -166,6 +166,59 @@ func TestLoadFromEnv(t *testing.T) {
 			},
 		},
 		{
+			name: "OIDCJWKSURL unset - empty",
+			envVars: map[string]string{
+				"LLM_BASE_DOMAIN":           "example.com",
+				"LLM_EXTERNAL_GATEWAY_NAME": "external-gw",
+				"LLM_INTERNAL_GATEWAY_NAME": "internal-gw",
+				"LLM_OIDC_ISSUER_URL":       "https://auth.example.com",
+				"POD_NAMESPACE":             "llm-serving",
+			},
+			wantErr: false,
+			wantConfig: &OperatorConfig{
+				BaseDomain:            "example.com",
+				ExternalGatewayName:   "external-gw",
+				ExternalGatewayNS:     "envoy-gateway-system",
+				InternalGatewayName:   "internal-gw",
+				InternalGatewayNS:     "envoy-gateway-system",
+				OIDCIssuerURL:         "https://auth.example.com",
+				OIDCJWKSURL:           "",
+				OIDCGroupsClaim:       "groups",
+				DefaultServingImage:   "ghcr.io/llm-d/llm-d-cuda:v0.7.0",
+				DefaultEPPImage:       "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+				OperatorNamespace:     "llm-serving",
+				ClusterIssuerName:     "letsencrypt-issuer",
+				ManageSharedListeners: true,
+			},
+		},
+		{
+			name: "OIDCJWKSURL set - kept verbatim",
+			envVars: map[string]string{
+				"LLM_BASE_DOMAIN":           "example.com",
+				"LLM_EXTERNAL_GATEWAY_NAME": "external-gw",
+				"LLM_INTERNAL_GATEWAY_NAME": "internal-gw",
+				"LLM_OIDC_ISSUER_URL":       "https://auth.example.com",
+				"LLM_OIDC_JWKS_URL":         "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs",
+				"POD_NAMESPACE":             "llm-serving",
+			},
+			wantErr: false,
+			wantConfig: &OperatorConfig{
+				BaseDomain:            "example.com",
+				ExternalGatewayName:   "external-gw",
+				ExternalGatewayNS:     "envoy-gateway-system",
+				InternalGatewayName:   "internal-gw",
+				InternalGatewayNS:     "envoy-gateway-system",
+				OIDCIssuerURL:         "https://auth.example.com",
+				OIDCJWKSURL:           "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs",
+				OIDCGroupsClaim:       "groups",
+				DefaultServingImage:   "ghcr.io/llm-d/llm-d-cuda:v0.7.0",
+				DefaultEPPImage:       "ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.9.0",
+				OperatorNamespace:     "llm-serving",
+				ClusterIssuerName:     "letsencrypt-issuer",
+				ManageSharedListeners: true,
+			},
+		},
+		{
 			name:    "all required vars missing - error mentions all of them",
 			envVars: map[string]string{},
 			wantErr: true,
@@ -212,6 +265,7 @@ func TestLoadFromEnv(t *testing.T) {
 				"LLM_INTERNAL_GATEWAY_NAME",
 				"LLM_INTERNAL_GATEWAY_NAMESPACE",
 				"LLM_OIDC_ISSUER_URL",
+				"LLM_OIDC_JWKS_URL",
 				"LLM_OIDC_GROUPS_CLAIM",
 				"LLM_OIDC_AUDIENCE",
 				"LLM_DEFAULT_SERVING_IMAGE",
@@ -268,6 +322,9 @@ func TestLoadFromEnv(t *testing.T) {
 			}
 			if got.OIDCIssuerURL != tt.wantConfig.OIDCIssuerURL {
 				t.Errorf("OIDCIssuerURL = %q, want %q", got.OIDCIssuerURL, tt.wantConfig.OIDCIssuerURL)
+			}
+			if got.OIDCJWKSURL != tt.wantConfig.OIDCJWKSURL {
+				t.Errorf("OIDCJWKSURL = %q, want %q", got.OIDCJWKSURL, tt.wantConfig.OIDCJWKSURL)
 			}
 			if got.OIDCGroupsClaim != tt.wantConfig.OIDCGroupsClaim {
 				t.Errorf("OIDCGroupsClaim = %q, want %q", got.OIDCGroupsClaim, tt.wantConfig.OIDCGroupsClaim)

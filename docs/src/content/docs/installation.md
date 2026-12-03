@@ -224,7 +224,8 @@ Gateway/cert chain is not yet wired up - go back to step 2.5.
 
 ```bash
 kubectl get deploy -n nebari-operator-system nebari-operator-controller-manager \
-  -o jsonpath='{range .spec.template.spec.containers[0].env[?(@.name=~"^KEYCLOAK_|^TLS_")]}{.name}={.value}{"\n"}{end}'
+  -o jsonpath='{range .spec.template.spec.containers[0].env[*]}{.name}={.value}{"\n"}{end}' \
+  | grep -E '^(KEYCLOAK_|TLS_)'
 ```
 
 Expected: at least these names with non-empty values:
@@ -696,7 +697,8 @@ own.
 kubectl get crd | grep -E 'aigateway.envoyproxy.io|inference.networking'
 ```
 
-Expected: at least nine CRDs across the two API groups:
+Expected: at least ten CRDs across the two API groups (six from
+`ai-gateway-crds-helm` %%pin:AI_GATEWAY_VERSION%%, four from the inference extension):
 
 ```
 aigatewayroutes.aigateway.envoyproxy.io
@@ -704,6 +706,7 @@ aiservicebackends.aigateway.envoyproxy.io
 backendsecuritypolicies.aigateway.envoyproxy.io
 gatewayconfigs.aigateway.envoyproxy.io
 mcproutes.aigateway.envoyproxy.io
+quotapolicies.aigateway.envoyproxy.io
 inferencemodelrewrites.inference.networking.x-k8s.io
 inferenceobjectives.inference.networking.x-k8s.io
 inferencepoolimports.inference.networking.x-k8s.io
@@ -820,7 +823,8 @@ Now prove the trust chain end to end. This is the authoritative check,
 and the only one that exercises a real admission call:
 
 ```bash
-kubectl create -n envoy-gateway-system --dry-run=server -f - <<'EOF'
+kubectl create -n envoy-gateway-system --dry-run=server -f - \
+  -o jsonpath='{.spec.containers[*].name}{"\n"}' <<'EOF'
 apiVersion: v1
 kind: Pod
 metadata:
@@ -836,8 +840,12 @@ spec:
 EOF
 ```
 
-Expected: the pod definition is returned with an `ai-gateway-extproc`
-container injected, and nothing is created. If it returns `x509:
+Expected: the pod definition is returned and nothing is created. The
+command prints the container names. On a fresh install, before any model
+exists, it prints only `probe`: the webhook injects `ai-gateway-extproc` only once an
+`AIGatewayRoute` is bound to the gateway. Re-run this probe after the
+first `LLMModel` reconciles in section 9; it then prints `probe` and
+`ai-gateway-extproc`. If it returns `x509:
 certificate signed by unknown authority`, see section 12.2.
 
 Do not substitute a comparison of the Secret's `ca.crt` against the
@@ -1177,9 +1185,6 @@ spec:
           oidc:
             issuerURL: "https://keycloak.<baseDomain>/realms/nebari"
             groupsClaim: groups
-        frontend:
-          keycloak:
-            url: "https://keycloak.<baseDomain>"
         keyManager:
           enabled: true
           nebariApp:
@@ -1228,6 +1233,73 @@ If you want to split traffic across two physical Gateways instead
 `git push`, then apply it with `kubectl apply -f` (or through your own
 app-of-apps) - it lives outside NIC's `apps/` directory, so `nebari-root`
 will not adopt it.
+
+#### Keycloak behind a private CA
+
+Skip this if your Keycloak certificate comes from a publicly trusted CA
+(for example `letsencrypt-issuer`). On a cluster whose Keycloak
+certificate is signed by a private CA, such as NIC's `nebari-ca-issuer`
+on a `selfsigned` cluster, the pack's pods do not trust it. Three
+components validate tokens whose issuer is the public URL
+(`https://keycloak.<baseDomain>/realms/nebari`):
+
+- the gateway's JWT filter on the internal endpoint and on
+  PassthroughModel routes that use it (the operator renders the
+  SecurityPolicy);
+- the key-manager;
+- the usage console (when `openmeter.enabled` is on).
+
+Each fetches the signing keys (JWKS) from that same host by default,
+so none can fetch them. The key-manager and the usage console log
+`x509: certificate signed by unknown authority`. The gateway's JWT
+filter cannot fetch its JWKS either, so the internal endpoint answers
+401 for every token, and the Envoy proxy logs the failed fetch (on a
+NIC v0.19.0 cluster: `fetch pubkey [uri = https://keycloak.<baseDomain>/realms/nebari/protocol/openid-connect/certs]
+failed: [cluster = keycloak_<baseDomain, dots as underscores>_443] is
+not configured`).
+
+Set three values so each fetches the keys from the in-cluster Keycloak
+Service, over plain HTTP, instead. Tokens must still carry the public
+issuer; only where the keys come from changes.
+
+Read your cluster's Keycloak URL with the section 2.7 command, keeping
+the `KEYCLOAK_URL` line:
+
+```bash
+kubectl get deploy -n nebari-operator-system nebari-operator-controller-manager \
+  -o jsonpath='{range .spec.template.spec.containers[0].env[*]}{.name}={.value}{"\n"}{end}' \
+  | grep '^KEYCLOAK_URL='
+```
+
+Copy the part after `KEYCLOAK_URL=` exactly, including any base path after the port.
+On the clusters NIC v0.19.0 creates there is none, so it reads
+`http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080`. Call
+that `<keycloak-url>`, then add to the Application's `values`:
+
+```yaml
+auth:
+  oidc:
+    # <keycloak-url> + /realms/nebari/protocol/openid-connect/certs
+    jwksURL: "<keycloak-url>/realms/nebari/protocol/openid-connect/certs"
+keyManager:
+  keycloak:
+    # <keycloak-url> itself: the key-manager adds the realm path.
+    url: "<keycloak-url>"
+openmeter:
+  console:
+    oidc:
+      # Same URL as auth.oidc.jwksURL.
+      keysURL: "<keycloak-url>/realms/nebari/protocol/openid-connect/certs"
+```
+
+`auth.oidc.jwksURL` and `openmeter.console.oidc.keysURL` are the
+complete JWKS URL, so they take `/realms/nebari/protocol/openid-connect/certs`
+after the URL. `keyManager.keycloak.url` is the URL alone, because the
+key-manager builds the realm path itself. Leave all three unset on a
+cluster with a publicly trusted certificate: the keys are then fetched
+from the issuer, as before. Leave `openmeter.console.oidc.discoveryURL`
+unset too; on NIC, Keycloak's discovery document names its public
+`jwks_uri` wherever it is read from, so it does not help here.
 
 ### 8.2 Verify the install
 

@@ -20,6 +20,9 @@
 # default (Q78). operator.webhook.clusterIssuer is left at its chart default
 # (Q102). OpenMeter is on for F10, with the usage console published by its
 # NebariApp and sign-in limited to llm-usage-admins (the chart default).
+# The three in-cluster JWKS settings (auth.oidc.jwksURL, keyManager.keycloak.url
+# and openmeter.console.oidc.keysURL) point at NIC's Keycloak Service, because
+# the cluster's certificate is not publicly trusted (Q85, Q106).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -65,6 +68,10 @@ spec:
           oidc:
             issuerURL: "https://keycloak.%%DOMAIN%%/realms/nebari"
             groupsClaim: groups
+            # In-cluster JWKS (Q85, Q106): the Keycloak certificate is not
+            # publicly trusted, so the gateway fetches keys from the Service.
+            # No base path: NIC v0.19.0 assigns none.
+            jwksURL: "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs"
         frontend:
           keycloak:
             url: "https://keycloak.%%DOMAIN%%"
@@ -73,6 +80,9 @@ spec:
             pullPolicy: IfNotPresent
         keyManager:
           enabled: true
+          keycloak:
+            # The base URL; the key-manager adds the realm path itself.
+            url: "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080"
           image:
             tag: "%%IMAGE_TAG%%"
             pullPolicy: IfNotPresent
@@ -90,6 +100,8 @@ spec:
           console:
             image:
               tag: "%%IMAGE_TAG%%"
+            oidc:
+              keysURL: "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs"
           nebariapp:
             enabled: true
             hostname: "usage.%%DOMAIN%%"
