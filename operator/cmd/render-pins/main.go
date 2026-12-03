@@ -35,7 +35,10 @@ const pinFile = "versions.env"
 var outputs = []Output{
 	{Template: "operator/cmd/render-pins/templates/envoy-ai-gateway.yaml.tmpl", Dest: "examples/envoy-ai-gateway.yaml"},
 	{Template: "operator/cmd/render-pins/templates/envoy-gateway.yaml.tmpl", Dest: "examples/envoy-gateway.yaml"},
-	{Template: "operator/cmd/render-pins/templates/gie-kustomization.yaml.tmpl", Dest: "tests/journeys/install/gie/kustomization.yaml"},
+	{
+		Template: "operator/cmd/render-pins/templates/gie-kustomization.yaml.tmpl",
+		Dest:     "tests/journeys/install/gie/kustomization.yaml",
+	},
 }
 
 // imageFields are the chart image values written from a single pin each.

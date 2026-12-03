@@ -402,6 +402,18 @@ def test_read_provision_record_returns_revisions():
         tgt.read_provision_record(fake_cluster(FakeCore(configmaps={("llm-journeys", "provision"): data})))
 
 
+def test_record_missing_a_key_names_the_reprovision_commands():
+    # A record written before the revisions were recorded (main's integration-up.sh) has neither.
+    data = record_data(chart_revision=SHA_A, gie_revision=SHA_B)
+    del data["chart_revision"], data["gie_revision"]
+    with pytest.raises(ValueError) as error:
+        tgt.read_provision_record(fake_cluster(FakeCore(configmaps={("llm-journeys", "provision"): data})))
+    assert str(error.value) == (
+        "provisioning record llm-journeys/provision has no key 'chart_revision'; rewrite the record: re-run "
+        "`make -C dev integration-up` (kind-dev) or `make -C dev nebari-pack` (nebari)"
+    )
+
+
 # --- the nebari target --------------------------------------------------------
 
 SHA_A = "a" * 40
