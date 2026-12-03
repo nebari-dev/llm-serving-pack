@@ -157,7 +157,9 @@ check "prints the envoy-gateway Application's operation phase and retryCount" gr
 check "prints each wait's duration" [ "$(grep -c " after [0-9]*s" "$work/out")" -ge 4 ]
 
 # --- not found at first, then not ready, then ready: waited for
-run CRD_MISSING=2 CRD_PENDING=2 DEP_MISSING=2 DEP_PENDING=2 CM_PENDING=3
+# The default 2 s budget is too short here: the stub needs several polls per
+# wait, and under load (parallel test runs) the CRD wait ran out first.
+TIMEOUT=30 run CRD_MISSING=2 CRD_PENDING=2 DEP_MISSING=2 DEP_PENDING=2 CM_PENDING=3
 check "late: exit 0" [ "$rc" -eq 0 ]
 check "late: CRDs read again until Established" [ "$(grep -c ' get crd inferencepools' "$calls")" -ge 5 ]
 check "late: controller read again until rolled out" [ "$(grep -c 'get deployment ai-gateway-controller' "$calls")" -ge 5 ]
