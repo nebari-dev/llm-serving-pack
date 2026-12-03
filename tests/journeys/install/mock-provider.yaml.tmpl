@@ -1,0 +1,119 @@
+# The mock provider of the `nebari` profile: a TEMPLATE, not an installable
+# manifest. dev/nic/nebari-pack.sh (its `after` step, once the pack's
+# namespace, CRDs and operator are there) fills in %%NAMESPACE%% (the journey
+# pack Application's destination namespace) and %%MOCK_IMAGE%% (the mock-vllm
+# image built from the commit, as recorded in the provisioning record) and
+# writes the result to dev/.nebari/mock-provider.yaml (spec "Images", Q80).
+#
+# The same objects as dev/manifests/usage-mock-provider.yaml on kind-dev: an
+# in-cluster stand-in for an external OpenAI-compatible provider (F9, F10,
+# F14), behind PassthroughModel mock-provider with the same served names. A
+# PassthroughModel always connects over TLS and validates the provider's
+# certificate, so the mock serves HTTPS with a self-signed certificate from
+# NIC's `selfsigned-issuer` (present on NIC v0.19.0 `selfsigned` clusters),
+# and nebari-pack.sh puts that certificate into the ConfigMap
+# mock-provider-ca, which the PassthroughModel names in
+# spec.provider.tls.caConfigMapName (Q40: nothing NIC owns is patched).
+#
+# Prereq: the provider credential Secret `mock-provider-api-key` (created by
+# nebari-pack.sh with a random value; the mock does not check it).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mock-provider-tls
+  namespace: %%NAMESPACE%%
+spec:
+  secretName: mock-provider-tls
+  # isCA makes the self-signed certificate usable as its own trust anchor.
+  isCA: true
+  commonName: mock-provider
+  dnsNames:
+    - mock-provider.%%NAMESPACE%%.svc.cluster.local
+  issuerRef:
+    name: selfsigned-issuer
+    kind: ClusterIssuer
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-provider
+  namespace: %%NAMESPACE%%
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mock-provider
+  template:
+    metadata:
+      labels:
+        app: mock-provider
+    spec:
+      containers:
+        - name: mock
+          image: %%MOCK_IMAGE%%
+          # Loaded into kind by build-images.sh; never pulled.
+          imagePullPolicy: Never
+          env:
+            - name: PORT
+              value: "8443"
+            - name: TLS_CERT_FILE
+              value: /tls/tls.crt
+            - name: TLS_KEY_FILE
+              value: /tls/tls.key
+          ports:
+            - containerPort: 8443
+              name: https
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            periodSeconds: 2
+          volumeMounts:
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: tls
+          secret:
+            secretName: mock-provider-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-provider
+  namespace: %%NAMESPACE%%
+spec:
+  selector:
+    app: mock-provider
+  ports:
+    - port: 8443
+      targetPort: 8443
+      protocol: TCP
+---
+apiVersion: llm.nebari.dev/v1alpha1
+kind: PassthroughModel
+metadata:
+  name: mock-provider
+  namespace: %%NAMESPACE%%
+spec:
+  provider:
+    hostname: mock-provider.%%NAMESPACE%%.svc.cluster.local
+    port: 8443
+    credentialSecretName: mock-provider-api-key
+    tls:
+      caConfigMapName: mock-provider-ca
+  models:
+    catchAll: false
+    declared:
+      - mock/small
+      - mock/large
+  access:
+    groups:
+      # The Keycloak group nebari-pack.sh makes sure exists (installation.md 7.2).
+      - llm
