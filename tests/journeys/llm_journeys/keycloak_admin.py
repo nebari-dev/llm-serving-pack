@@ -60,6 +60,9 @@ class KeycloakRetrySession(requests.Session):
             if response.status_code != 500 or response.content:
                 return response
             if delay is None:
+                # pytest's long traceback styles print this frame's arguments, and this raise is the last
+                # frame: drop the body and headers (the admin or a scratch user's password, the bearer) first.
+                args, kwargs = (), {}
                 raise KeycloakRetriesExhausted(
                     f"Keycloak {method.upper()} {path}: HTTP 500 with an empty body {len(RETRY_DELAYS) + 1} times "
                     f"({len(RETRY_DELAYS)} retries)",

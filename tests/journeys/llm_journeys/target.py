@@ -506,7 +506,11 @@ def port_forwards(
 
 def _json_field(data: Mapping[str, str], key: str, kind: type):
     if key not in data:
-        raise ValueError(f"provisioning record {JOURNEYS_NAMESPACE}/{RECORD_NAME} has no key {key!r}")
+        # A record from an older provisioning script lacks the keys added since (chart_revision, gie_revision).
+        raise ValueError(
+            f"provisioning record {JOURNEYS_NAMESPACE}/{RECORD_NAME} has no key {key!r}; rewrite the record: "
+            "re-run `make -C dev integration-up` (kind-dev) or `make -C dev nebari-pack` (nebari)"
+        )
     value = data[key] if kind is str else json.loads(data[key])
     if not isinstance(value, kind):
         raise ValueError(
