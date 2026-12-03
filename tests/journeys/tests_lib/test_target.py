@@ -24,7 +24,8 @@ from kubernetes.client.rest import ApiException
 from nebari_journeys import trust
 
 from llm_journeys import target as tgt
-from tests_lib.fakes import FakeApps, FakeCore, fake_cluster, make_target, nebari_shaped, not_found, record_data
+from llm_journeys.keycloak_admin import KeycloakRetrySession
+from tests_lib.fakes import FakeApps, FakeCore, FakeCustom, fake_cluster, make_target, nebari_shaped, not_found, record_data
 
 # --- kube context safety ----------------------------------------------------
 
@@ -370,9 +371,383 @@ def test_kind_dev_target_without_pack(tmp_path, monkeypatch):
     assert target.openmeter_cluster_url == "http://usage-openmeter-api.usage-openmeter.svc"
 
 
-def test_nebari_target_is_a_stub(tmp_path):
-    with pytest.raises(NotImplementedError, match="Slice 12"):
-        tgt.nebari_target("kind-nic", fake_cluster(), tmp_path)
+def test_kind_dev_target_has_no_revisions_or_access_log_proxy(tmp_path, monkeypatch):
+    """kind-dev installs no chart and no access-log entry: all three are None (Q94, Q95, Q97)."""
+    leaf = self_signed_leaf("llm.local")
+    core = FakeCore(
+        secrets={("llm-operator-system", "nebari-llm-shared-tls"): {"ca.crt": leaf}},
+        configmaps={("llm-journeys", "provision"): record_data()},
+        namespaces={"llm-operator-system", "llm-journeys"},
+    )
+    monkeypatch.setattr(tgt, "_apps", lambda c: FakeApps({("keycloak", "keycloak"): {"KC_BOOTSTRAP_ADMIN_PASSWORD": "x"}}))
+    forwards = [
+        tgt.PortForward("llm-operator-system", "llm-key-manager", 8080, 41001),
+        tgt.PortForward("keycloak", "keycloak", 8080, 41002),
+    ]
+    target = tgt.kind_dev_target("kind-llm-serving-test", fake_cluster(core), tmp_path, forwards)
+    assert target.chart_revision is None
+    assert target.gie_revision is None
+    assert target.access_log_proxy is None
+    # Reached by port-forward, never through the AI Gateway's listener: no #307 retries (checkpoint C3).
+    assert not isinstance(target.keycloak.session, KeycloakRetrySession)
+
+
+def test_read_provision_record_returns_revisions():
+    data = record_data(chart_revision=SHA_A, gie_revision=SHA_B)
+    record = tgt.read_provision_record(fake_cluster(FakeCore(configmaps={("llm-journeys", "provision"): data})))
+    assert record["chart_revision"] == SHA_A
+    assert record["gie_revision"] == SHA_B
+    del data["gie_revision"]
+    with pytest.raises(ValueError, match="gie_revision"):
+        tgt.read_provision_record(fake_cluster(FakeCore(configmaps={("llm-journeys", "provision"): data})))
+
+
+def test_record_missing_a_key_names_the_reprovision_commands():
+    # A record written before the revisions were recorded (main's integration-up.sh) has neither.
+    data = record_data(chart_revision=SHA_A, gie_revision=SHA_B)
+    del data["chart_revision"], data["gie_revision"]
+    with pytest.raises(ValueError) as error:
+        tgt.read_provision_record(fake_cluster(FakeCore(configmaps={("llm-journeys", "provision"): data})))
+    assert str(error.value) == (
+        "provisioning record llm-journeys/provision has no key 'chart_revision'; rewrite the record: re-run "
+        "`make -C dev integration-up` (kind-dev) or `make -C dev nebari-pack` (nebari)"
+    )
+
+
+# --- the nebari target --------------------------------------------------------
+
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+DOMAIN = "nebari.test"
+PACK_NS = "nebari-llm-serving-system"
+GW_NS = "envoy-gateway-system"
+
+
+def _pem(cert) -> str:
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def root_ca():
+    """A root CA (key, certificate), as nebari-root-ca holds on NIC v0.19.0."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "nebari-root-ca")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return key, cert
+
+
+def leaf_from(ca, *hostnames: str) -> str:
+    """A leaf for hostnames signed by ca, PEM."""
+    ca_key, ca_cert = ca
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostnames[0])]))
+        .issuer_name(ca_cert.subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(h) for h in hostnames]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .sign(ca_key, hashes.SHA256())
+    )
+    return _pem(cert)
+
+
+def tls_secret(ca, *hostnames: str) -> dict:
+    """A cert-manager TLS secret from nebari-ca-issuer: ca.crt the root, tls.crt the leaf then the root."""
+    leaf = leaf_from(ca, *hostnames)
+    return {"ca.crt": _pem(ca[1]), "tls.crt": leaf + _pem(ca[1]), "tls.key": "unused"}
+
+
+def listener(name, hostname, secret, namespace=None):
+    ref = {"group": "", "kind": "Secret", "name": secret}
+    if namespace:
+        ref["namespace"] = namespace
+    entry = {"name": name, "port": 443, "protocol": "HTTPS", "tls": {"mode": "Terminate", "certificateRefs": [ref]}}
+    if hostname:
+        entry["hostname"] = hostname
+    return entry
+
+
+KEYS_SECRET = "nebari-llm-serving-key-manager-nebari-llm-serving-system-tls"
+CONSOLE_SECRET = "nebari-llm-serving-openmeter-console-nebari-llm-serving-system-tls"
+
+
+def nebari_cluster(*, pack=True, record=None):
+    """A fake NIC v0.19.0 cluster with the pack installed, shaped like kind-llm-nebari (2026-12-02)."""
+    ca = root_ca()
+    secrets = {
+        (GW_NS, "nebari-gateway-tls"): tls_secret(ca, DOMAIN, f"keycloak.{DOMAIN}", f"argocd.{DOMAIN}"),
+        ("keycloak", "keycloak-admin-credentials"): {"admin-password": "kc-admin-secret"},
+    }
+    listeners = [
+        {"name": "http", "port": 80, "protocol": "HTTP"},
+        listener("https", None, "nebari-gateway-tls"),
+    ]
+    if pack:
+        secrets[(PACK_NS, "nebari-llm-shared-tls")] = tls_secret(ca, f"llm.{DOMAIN}", f"llm-internal.{DOMAIN}")
+        secrets[(GW_NS, KEYS_SECRET)] = tls_secret(ca, f"llm-keys.{DOMAIN}")
+        secrets[(GW_NS, CONSOLE_SECRET)] = tls_secret(ca, f"usage.{DOMAIN}")
+        listeners += [
+            listener("tls-keys", f"llm-keys.{DOMAIN}", KEYS_SECRET, GW_NS),
+            listener("tls-console", f"usage.{DOMAIN}", CONSOLE_SECRET, GW_NS),
+            listener("llm-https", f"llm.{DOMAIN}", "nebari-llm-shared-tls", PACK_NS),
+            listener("llm-internal-https", f"llm-internal.{DOMAIN}", "nebari-llm-shared-tls", PACK_NS),
+        ]
+    gateway = {"metadata": {"name": "nebari-gateway", "namespace": GW_NS}, "spec": {"listeners": listeners}}
+    if record is None:
+        record = record_data(
+            nic_tag="v0.19.0", chart_revision=SHA_A, gie_revision=SHA_B, deviations=["NIC_VERSION=v0.19.0 (x)"]
+        )
+    core = FakeCore(
+        secrets=secrets,
+        configmaps={("llm-journeys", "provision"): record},
+        namespaces={"llm-journeys", "keycloak", GW_NS} | ({PACK_NS} if pack else set()),
+    )
+    cluster = fake_cluster(core, FakeCustom({("gateway.networking.k8s.io", GW_NS, "gateways"): [gateway]}))
+    cluster.domain = lambda: DOMAIN
+    return cluster, ca, secrets
+
+
+def first_cert(chain: str) -> str:
+    return _pem(x509.load_pem_x509_certificates(chain.encode())[0])
+
+
+def test_nebari_target_reads_revisions_from_record(tmp_path):
+    cluster, _, _ = nebari_cluster()
+    target = tgt.nebari_target("kind-llm-nebari", cluster, tmp_path)
+    assert target.name == "nebari"
+    assert target.chart_revision == SHA_A
+    assert target.gie_revision == SHA_B
+    assert target.nic_tag == "v0.19.0"
+    assert target.deviations == ("NIC_VERSION=v0.19.0 (x)",)
+    assert target.provision_mode == "working-tree"
+    assert target.mock_vllm_image == "mock-vllm:dev"
+    assert target.pack_installed
+
+
+def test_nebari_target_profile_values(tmp_path):
+    """The Production call stack's fixed values for nebari (spec, Target; Q87, Q97)."""
+    cluster, _, _ = nebari_cluster()
+    target = tgt.nebari_target("kind-llm-nebari", cluster, tmp_path)
+    assert target.kube_context == "kind-llm-nebari"
+    assert target.access_log_proxy == ("envoy-gateway-system", "nebari-proxy-config")
+    assert target.gateway_https_port == 443
+    assert target.expects_gateway_wide_policy is False
+    assert target.operator_reconfig_allowed is False
+    assert target.password_grant_client is None
+    assert target.openmeter is None
+    assert target.usage_console is not None and target.usage_console.base_url == f"https://usage.{DOMAIN}"
+    assert target.usage_admin_group == "llm-usage-admins"
+    assert target.namespace == PACK_NS
+    assert target.operator_deployment == "nebari-llm-serving-operator"
+    assert target.internal_gateway_name == "nebari-gateway"
+    assert target.llm_group == "llm"
+    assert target.issuer_url == f"https://keycloak.{DOMAIN}/realms/nebari"
+    assert target.openmeter_cluster_url == f"http://nebari-llm-serving-openmeter-api.{PACK_NS}.svc"
+    assert target.mock_provider_model == "mock-provider"
+    assert isinstance(target.keycloak.session, KeycloakRetrySession)  # user decision A
+
+
+def test_nebari_target_one_endpoint_per_host_with_its_own_ca(tmp_path):
+    """No port-forward: every endpoint is https://<host> on 443, verified against its own secret's ca.crt (Q44)."""
+    cluster, ca, secrets = nebari_cluster()
+    target = tgt.nebari_target("kind-llm-nebari", cluster, tmp_path)
+    want = {
+        "external": (f"https://llm.{DOMAIN}", (PACK_NS, "nebari-llm-shared-tls")),
+        "internal": (f"https://llm-internal.{DOMAIN}", (PACK_NS, "nebari-llm-shared-tls")),
+        "ui": (f"https://llm-keys.{DOMAIN}", (GW_NS, KEYS_SECRET)),
+        "key_manager": (f"https://llm-keys.{DOMAIN}", (GW_NS, KEYS_SECRET)),
+        "usage_console": (f"https://usage.{DOMAIN}", (GW_NS, CONSOLE_SECRET)),
+        "token_endpoint": (f"https://keycloak.{DOMAIN}", (GW_NS, "nebari-gateway-tls")),
+    }
+    for field, (url, secret) in want.items():
+        endpoint = getattr(target, field)
+        assert endpoint.base_url == url, field
+        assert isinstance(endpoint.verify, str), field
+        assert Path(endpoint.verify).name == f"ca-{secret[0]}-{secret[1]}.pem", field
+        assert Path(endpoint.verify).read_text() == secrets[secret]["ca.crt"], field
+    assert target.keycloak.base_url == f"https://keycloak.{DOMAIN}"
+    assert target.keycloak.verify == target.token_endpoint.verify
+    assert "kc-admin-secret" not in repr(target)
+
+
+def test_nebari_target_pins_served_certificates_never_the_root(tmp_path):
+    """browser_pins: the served certificate of each browser-visited host, never a CA (Q44, Q102)."""
+    cluster, ca, secrets = nebari_cluster()
+    target = tgt.nebari_target("kind-llm-nebari", cluster, tmp_path)
+    assert set(target.browser_pins) == {
+        first_cert(secrets[(GW_NS, KEYS_SECRET)]["tls.crt"]),
+        first_cert(secrets[(GW_NS, CONSOLE_SECRET)]["tls.crt"]),
+        first_cert(secrets[(GW_NS, "nebari-gateway-tls")]["tls.crt"]),
+    }
+    assert _pem(ca[1]) not in target.browser_pins
+    args = tgt.chromium_args(target)
+    assert f"--host-resolver-rules=MAP *.{DOMAIN} 127.0.0.1,MAP {DOMAIN} 127.0.0.1" in args
+
+
+def test_nebari_target_without_pack(tmp_path):
+    """No pack namespace: the pack's hosts have no listener, so they fall back to the system store (as on kind-dev)."""
+    cluster, _, _ = nebari_cluster(pack=False)
+    target = tgt.nebari_target("kind-llm-nebari", cluster, tmp_path)
+    assert not target.pack_installed
+    assert target.external == tgt.Endpoint(f"https://llm.{DOMAIN}", True)
+    assert target.ui == tgt.Endpoint(f"https://llm-keys.{DOMAIN}", True)
+    assert isinstance(target.token_endpoint.verify, str)  # Keycloak is NIC's, there with or without the pack
+
+
+def test_nebari_target_pack_host_without_listener_falls_back(tmp_path):
+    """A half-converged install (Q84): a pack host with no HTTPS listener falls back to the system store and is
+    named in unserved_hosts, so the target opens, F1 reports the Applications, and the other tests fail on their own."""
+    cluster, _, secrets = nebari_cluster()
+    gateway = cluster.custom.objects[("gateway.networking.k8s.io", GW_NS, "gateways")][0]
+    gateway["spec"]["listeners"] = [entry for entry in gateway["spec"]["listeners"] if entry["name"] != "tls-console"]
+    target = tgt.nebari_target("kind-llm-nebari", cluster, tmp_path)
+    assert target.pack_installed
+    assert target.usage_console == tgt.Endpoint(f"https://usage.{DOMAIN}", True)
+    assert target.unserved_hosts == (f"usage.{DOMAIN}",)
+    assert isinstance(target.ui.verify, str)  # the hosts a listener serves keep their own CA
+    assert first_cert(secrets[(GW_NS, CONSOLE_SECRET)]["tls.crt"]) not in target.browser_pins
+
+
+def test_nebari_target_keycloak_without_listener_raises(tmp_path):
+    """Keycloak is NIC's: with no listener for it there is nothing to log in with, so it stays an error."""
+    cluster, _, _ = nebari_cluster()
+    gateway = cluster.custom.objects[("gateway.networking.k8s.io", GW_NS, "gateways")][0]
+    gateway["spec"]["listeners"] = [entry for entry in gateway["spec"]["listeners"] if entry["name"] != "https"]
+    with pytest.raises(RuntimeError, match=f"keycloak.{DOMAIN}"):
+        tgt.nebari_target("kind-llm-nebari", cluster, tmp_path)
+
+
+def test_nebari_target_every_host_served_has_no_unserved_hosts(tmp_path):
+    cluster, _, _ = nebari_cluster()
+    assert tgt.nebari_target("kind-llm-nebari", cluster, tmp_path).unserved_hosts == ()
+    cluster, _, _ = nebari_cluster(pack=False)
+    assert tgt.nebari_target("kind-llm-nebari", cluster, tmp_path).unserved_hosts == ()  # "pack not installed" says it
+
+
+def test_open_target_nebari_maps_dns_and_starts_no_forward(tmp_path, monkeypatch):
+    cluster, _, _ = nebari_cluster()
+    cluster.gateway_address = lambda: "127.0.0.1"
+    mapped, undone = [], []
+    monkeypatch.setattr(
+        tgt.trust, "install_dns_mapping", lambda *a, **k: mapped.append(a) or (lambda: undone.append(True))
+    )
+    monkeypatch.setattr(tgt, "port_forwards", lambda *a, **k: pytest.fail("nebari starts no port-forward"))
+    with tgt.open_target("nebari", "kind-llm-nebari", cluster, tmp_path) as target:
+        assert target.name == "nebari"
+        assert mapped == [(DOMAIN, "127.0.0.1")]
+        assert undone == []
+    assert undone == [True]
+
+
+def test_served_certificate_pem_is_first_cert_of_tls_crt():
+    ca = root_ca()
+    secret = tls_secret(ca, f"llm-keys.{DOMAIN}")
+    cluster = fake_cluster(FakeCore(secrets={(GW_NS, KEYS_SECRET): secret}))
+    served = tgt.served_certificate_pem(cluster, (GW_NS, KEYS_SECRET))
+    assert served == first_cert(secret["tls.crt"])
+    assert served != _pem(ca[1])
+    assert served.count("BEGIN CERTIFICATE") == 1
+    with pytest.raises(RuntimeError, match=f"{GW_NS}/missing"):
+        tgt.served_certificate_pem(cluster, (GW_NS, "missing"))
+
+
+# --- F1: images and Application revisions ------------------------------------
+
+IMAGE = tgt.ImageRecord(
+    "ghcr.io/nebari-dev/llm-serving-pack/operator:abc",
+    "sha256:" + "1" * 64,
+    ("sha256:" + "2" * 64, "sha256:" + "3" * 64),
+)
+
+
+def test_image_matches_id():
+    assert tgt.image_matches(IMAGE, "sha256:" + "1" * 64)
+
+
+def test_image_matches_repo_digest():
+    assert tgt.image_matches(IMAGE, "docker.io/library/import-2026-12-02@sha256:" + "3" * 64)
+    assert tgt.image_matches(IMAGE, "ghcr.io/nebari-dev/llm-serving-pack/operator@sha256:" + "2" * 64)
+
+
+def test_image_mismatch():
+    """A Docker image ID, any other digest, or a bare repo digest without @ do not match (Q89)."""
+    assert not tgt.image_matches(IMAGE, "sha256:" + "4" * 64)  # Docker's image ID
+    assert not tgt.image_matches(IMAGE, "docker.io/library/import-2026-12-02@sha256:" + "4" * 64)
+    assert not tgt.image_matches(IMAGE, "ghcr.io/nebari-dev/llm-serving-pack/operator@sha256:" + "1" * 64)
+    assert not tgt.image_matches(IMAGE, "")
+
+
+PACK_APP = "nebari-llm-serving"
+GIE_APP = "gateway-api-inference-extension"
+
+
+def application(name, target_revision, status, revision):
+    return {
+        "metadata": {"name": name, "namespace": "argocd"},
+        "spec": {"source": {"repoURL": "https://github.com/nebari-dev/llm-serving-pack", "targetRevision": target_revision}},
+        "status": {"sync": {"status": status, "revision": revision}, "health": {"status": "Healthy"}},
+    }
+
+
+def argocd_target(*apps):
+    return make_target(cluster=fake_cluster(custom=FakeCustom({("argoproj.io", "argocd", "applications"): list(apps)})))
+
+
+def test_application_revision_reads_three_fields():
+    target = argocd_target(application(PACK_APP, SHA_A, "Synced", SHA_B), application(GIE_APP, "main", "OutOfSync", SHA_A))
+    assert tgt.application_revision(target, PACK_APP) == (SHA_A, "Synced", SHA_B)
+    assert tgt.application_revision(target, GIE_APP) == ("main", "OutOfSync", SHA_A)
+    assert target.cluster.custom.gets[0] == ("argoproj.io", "argocd", "applications", PACK_APP)
+
+
+def test_application_revision_missing_names_application():
+    with pytest.raises(RuntimeError, match=f"argocd/{PACK_APP}"):
+        tgt.application_revision(argocd_target(), PACK_APP)
+
+
+@pytest.mark.parametrize("name", [PACK_APP, GIE_APP])
+@pytest.mark.parametrize(
+    ("observed", "fragment"),
+    [
+        (("main", "Synced", SHA_A), "targetRevision main"),  # a branch name, not the commit
+        ((SHA_A, "Synced", SHA_B), f"status.sync.revision {SHA_B}"),  # synced at another commit
+        ((SHA_A, "OutOfSync", SHA_A), "OutOfSync"),  # at the right commit but not synced
+    ],
+    ids=["branch-name", "other-commit", "out-of-sync"],
+)
+def test_revision_mismatch_fails_each_way(name, observed, fragment):
+    """Spec Test approach, "Installed chart and GIE CRDs revisions": each way fails, for either Application."""
+    message = tgt.revision_mismatch(name, observed, SHA_A)
+    assert message is not None
+    assert name in message
+    assert fragment in message
+    assert SHA_A in message
+
+
+@pytest.mark.parametrize("name", [PACK_APP, GIE_APP])
+def test_revision_mismatch_none_when_synced_at_recorded_commit(name):
+    assert tgt.revision_mismatch(name, (SHA_A, "Synced", SHA_A), SHA_A) is None
+
+
+@pytest.mark.parametrize("want", [None, ""])
+def test_revision_mismatch_without_recorded_revision(want):
+    message = tgt.revision_mismatch(PACK_APP, (SHA_A, "Synced", SHA_A), want)
+    assert message is not None and "no recorded revision" in message
 
 
 def pod(name, labels, image, image_id, phase="Running"):
@@ -677,3 +1052,152 @@ def test_open_target_reads_record_once(tmp_path, monkeypatch):
     with tgt.open_target("kind-dev", "kind-llm-serving-test", cluster, tmp_path) as target:
         assert target.mock_vllm_image == "mock-vllm:dev"
     assert len(reads) == 1
+
+
+# --- F1: pack Applications and the images pack pods run ----------------------
+
+OM_SETUP = "app.kubernetes.io/instance=nebari-llm-serving,app.kubernetes.io/component in (bootstrap,ensure-secret)"
+OPERATOR = "app=nebari-llm-serving-operator"
+GHCR = "ghcr.io/nebari-dev/llm-serving-pack"
+F1_IMAGES = {
+    OPERATOR: tgt.ImageRecord(f"{GHCR}/operator:t1", "sha256:" + "1" * 64, ("sha256:" + "2" * 64,)),
+    OM_SETUP: tgt.ImageRecord(f"{GHCR}/openmeter-setup:t1", "sha256:" + "5" * 64, ()),
+}
+INSTANCE = {"app.kubernetes.io/instance": "nebari-llm-serving"}
+
+
+def pack_pod(name, labels, images, image_ids, phase="Running", init=()):
+    """A pod whose containers c0, c1, ... run `images`; image_ids[i] is c<i>'s status imageID ("" before it ran)."""
+    containers = [client.V1Container(name=f"c{i}", image=image) for i, image in enumerate(images)]
+    statuses = [
+        client.V1ContainerStatus(name=f"c{i}", image=image, image_id=image_id, ready=True, restart_count=0)
+        for i, (image, image_id) in enumerate(zip(images, image_ids, strict=True))
+    ]
+    init_containers = [client.V1Container(name=f"i{i}", image=image) for i, (image, _) in enumerate(init)]
+    init_statuses = [
+        client.V1ContainerStatus(name=f"i{i}", image=image, image_id=image_id, ready=False, restart_count=0)
+        for i, (image, image_id) in enumerate(init)
+    ]
+    return client.V1Pod(
+        metadata=client.V1ObjectMeta(name=name, namespace="nebari-llm-serving-system", labels=labels),
+        spec=client.V1PodSpec(containers=containers, init_containers=init_containers or None),
+        status=client.V1PodStatus(phase=phase, container_statuses=statuses,
+                                  init_container_statuses=init_statuses or None),
+    )
+
+
+def healthy_pods():
+    return [
+        pack_pod("operator-1", {"app": "nebari-llm-serving-operator", **INSTANCE},
+                 [f"{GHCR}/operator:t1"], ["docker.io/library/import-2026-12-02@sha256:" + "2" * 64]),
+        # Job-only image: a Completed bootstrap pod and a Completed ensure-secret pod with two containers.
+        pack_pod("bootstrap-1", {**INSTANCE, "app.kubernetes.io/component": "bootstrap"},
+                 [f"{GHCR}/openmeter-setup:t1"], ["sha256:" + "5" * 64], phase="Succeeded"),
+        pack_pod("ensure-secret-1", {**INSTANCE, "app.kubernetes.io/component": "ensure-secret"},
+                 [f"{GHCR}/openmeter-setup:t1"] * 2, ["sha256:" + "5" * 64] * 2, phase="Succeeded"),
+        # Third-party images under the instance label are not first-party, so need no selector.
+        pack_pod("kafka-0", {**INSTANCE, "app.kubernetes.io/component": "kafka"},
+                 ["confluentinc/cp-kafka:8"], ["docker.io/confluentinc/cp-kafka@sha256:" + "9" * 64]),
+        # Test-owned pods are never judged, whatever they run.
+        pack_pod("journey-probe", {**INSTANCE, "nebari.dev/test-journey": "true"},
+                 [f"{GHCR}/operator:stale"], ["sha256:" + "8" * 64]),
+    ]
+
+
+def f1_target(pods):
+    return make_target(cluster=fake_cluster(FakeCore(pods=pods)), expected_images=F1_IMAGES)
+
+
+def test_pack_images_ok_including_job_only_image():
+    assert tgt.pack_image_problems(f1_target(healthy_pods())) == []
+
+
+def test_pack_images_ok_after_bootstrap_ttl():
+    """The bootstrap hook Job's pod is gone after its 24 h TTL; the ensure-secret pod still satisfies the selector."""
+    pods = [p for p in healthy_pods() if p.metadata.name != "bootstrap-1"]
+    assert tgt.pack_image_problems(f1_target(pods)) == []
+
+
+def test_pack_images_selector_without_a_pod_that_ran():
+    pods = [p for p in healthy_pods() if p.metadata.name != "operator-1"]
+    pods.append(pack_pod("operator-2", {"app": "nebari-llm-serving-operator", **INSTANCE},
+                         [f"{GHCR}/operator:t1"], [""], phase="Pending"))
+    problems = tgt.pack_image_problems(f1_target(pods))
+    assert len(problems) == 1
+    assert OPERATOR in problems[0] and "operator-2" in problems[0]
+
+
+def test_pack_images_matched_pod_runs_another_build():
+    pods = healthy_pods()
+    pods.append(pack_pod("operator-old", {"app": "nebari-llm-serving-operator", **INSTANCE},
+                         [f"{GHCR}/operator:t1"], ["sha256:" + "7" * 64], phase="Running"))
+    problems = tgt.pack_image_problems(f1_target(pods))
+    assert len(problems) == 1
+    assert "operator-old" in problems[0] and "sha256:" + "7" * 64 in problems[0]
+
+
+def test_pack_images_matched_pod_without_the_recorded_reference():
+    """A chart default such as :latest is not the recorded reference: the pod is named, never compared by ID."""
+    pods = [p for p in healthy_pods() if p.metadata.name != "operator-1"]
+    pods.append(pack_pod("operator-latest", {"app": "nebari-llm-serving-operator", **INSTANCE},
+                         [f"{GHCR}/operator:latest"], ["sha256:" + "1" * 64]))
+    problems = tgt.pack_image_problems(f1_target(pods))
+    assert any("operator-latest" in p and f"{GHCR}/operator:t1" in p for p in problems)
+
+
+def test_pack_images_init_container_judged():
+    pods = healthy_pods()
+    pods.append(pack_pod("operator-init", {"app": "nebari-llm-serving-operator", **INSTANCE},
+                         ["busybox:1"], ["docker.io/library/busybox@sha256:" + "6" * 64],
+                         init=[(f"{GHCR}/operator:t1", "sha256:" + "7" * 64)]))
+    problems = tgt.pack_image_problems(f1_target(pods))
+    assert len(problems) == 1 and "operator-init" in problems[0] and "i0" in problems[0]
+
+
+def test_pack_images_first_party_pod_no_selector_matches():
+    pods = healthy_pods()
+    pods.append(pack_pod("model-downloader-x", {**INSTANCE, "app.kubernetes.io/component": "downloader"},
+                         [f"{GHCR}/model-downloader:latest"], ["sha256:" + "3" * 64]))
+    problems = tgt.pack_image_problems(f1_target(pods))
+    assert len(problems) == 1
+    assert "model-downloader-x" in problems[0] and f"{GHCR}/model-downloader:latest" in problems[0]
+
+
+def health_app(name, sync, health, conditions=()):
+    return {
+        "metadata": {"name": name, "namespace": "argocd"},
+        "spec": {"source": {"targetRevision": "x"}},
+        "status": {"sync": {"status": sync}, "health": {"status": health},
+                   "conditions": [{"type": t, "message": m} for t, m in conditions]},
+    }
+
+
+def test_application_problems_none_when_all_synced_and_healthy():
+    target = argocd_target(health_app("a", "Synced", "Healthy"), health_app("b", "Synced", "Healthy"))
+    assert tgt.application_problems(target, ("a", "b")) == []
+
+
+def test_application_problems_names_each_bad_application_with_its_conditions():
+    target = argocd_target(
+        health_app("a", "OutOfSync", "Healthy", [("SyncError", "one or more objects failed")]),
+        health_app("b", "Synced", "Degraded", [("ComparisonError", "repo unreachable"), ("OrphanedResourceWarning", "x")]),
+        health_app("c", "Synced", "Healthy"),
+    )
+    problems = tgt.application_problems(target, ("a", "b", "c", "missing"))
+    assert len(problems) == 3
+    a, b, missing = problems
+    assert "argocd/a" in a and "OutOfSync" in a and "SyncError: one or more objects failed" in a
+    assert "argocd/b" in b and "Degraded" in b and "ComparisonError: repo unreachable" in b
+    assert "OrphanedResourceWarning: x" in b
+    assert "argocd/missing" in missing and "not found" in missing
+
+
+def test_pack_applications_are_the_installed_ones():
+    """The four Applications make nebari-pack applies: the two of examples/envoy-ai-gateway.yaml and the two rendered ones."""
+    repo = Path(__file__).resolve().parents[3]
+    examples = [d["metadata"]["name"] for d in yaml.safe_load_all((repo / "examples/envoy-ai-gateway.yaml").read_text()) if d]
+    rendered = [
+        yaml.safe_load((repo / "tests/journeys/install" / f).read_text())["metadata"]["name"]
+        for f in ("gie-crds-application.yaml", "pack-application.yaml")
+    ]
+    assert tgt.PACK_APPLICATIONS == (*examples, *rendered)

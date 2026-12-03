@@ -8,10 +8,12 @@ context is a fake object.
 """
 
 import json
+import shutil
 import socket
 import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -20,6 +22,8 @@ from kubernetes import client
 from llm_journeys import models, usage
 from llm_journeys.target import Endpoint
 from tests_lib.fakes import FakeCore, FakeKeycloak, FakeObjects, fake_cluster, http_fake, make_target
+
+SUITE = Path(__file__).resolve().parent.parent
 
 NS = "llm-operator-system"
 CONTEXT = "kind-llm-serving-test"
@@ -410,6 +414,111 @@ def test_console_usage_since_older_than_the_longest_range_raises():
 
     with pytest.raises(ValueError, match="30d"):
         source.usage(by="user", key="alice", since=NOW - timedelta(days=31))
+
+
+class RequestApiRefused(FakeContext):
+    @property
+    def request(self):
+        pytest.fail("ConsoleUsage used the context's request API (APIRequestContext)")
+
+
+def test_console_usage_reads_through_chromium_not_the_request_api():
+    """Task 38 Step 5: the console is read by a page navigation in Chromium, which has the host mapping and the
+    certificate pins; the context's request API sends from the Playwright driver, which has neither."""
+    context = RequestApiRefused(spend)
+    source = usage.ConsoleUsage(Endpoint(CONSOLE, True), context, clock=lambda: NOW)
+
+    assert source.usage(by="user", key="alice", since=NOW - timedelta(minutes=5)) == usage.Usage(5, 250)
+    assert len(context.pages) == 1 and context.visited
+
+
+# The usage_source fixture on a console target, under the real suite conftests:
+# a scratch user in the usage-admin group, signed in at the console through
+# BrowserLogin.context, its context closed at teardown.
+USAGE_SOURCE_FEATURES = """
+known_failures = []
+
+[F10]
+title = "usage"
+tiers = ["integration"]
+"""
+
+USAGE_SOURCE_TEST = """
+import pytest
+
+from llm_journeys import usage
+from llm_journeys.target import Endpoint
+from tests_lib.fakes import FakeBrowser, FakeIdentityProvider, nebari_shaped
+
+IDP = FakeIdentityProvider("https://llm-keys.nebari.test", {})
+BROWSER = FakeBrowser(IDP)
+GROUPS = {}
+
+
+class Keycloak:
+    def create_user(self, username, password):
+        IDP.users[username] = password
+        GROUPS[username] = []
+        return username
+
+    def add_user_to_group(self, user_id, group):
+        GROUPS[user_id].append(group)
+
+    def delete_user(self, user_id):
+        pass
+
+
+@pytest.fixture(scope="session")
+def cluster():
+    yield None
+
+
+@pytest.fixture(scope="session")
+def target():
+    return nebari_shaped(keycloak=Keycloak(), usage_console=Endpoint("https://usage.nebari.test", True))
+
+
+@pytest.fixture(scope="session")
+def sweep_leftovers():
+    return None
+
+
+@pytest.fixture(scope="session")
+def browser():
+    return BROWSER
+
+
+@pytest.mark.feature("F10")
+@pytest.mark.integration
+def test_console_source(usage_source, target):
+    assert isinstance(usage_source, usage.ConsoleUsage)
+    [context] = BROWSER.contexts
+    assert context.session and context.visited == ["https://usage.nebari.test"]
+    assert list(GROUPS.values()) == [["llm-usage-admins"]]
+    assert IDP.logins == list(GROUPS)
+    assert not context.closed
+
+
+@pytest.mark.feature("F10")
+@pytest.mark.integration
+def test_context_closed_after_the_test():
+    assert [c.closed for c in BROWSER.contexts] == [True]
+"""
+
+
+def test_usage_source_is_console_signed_in_as_a_usage_admin(pytester, monkeypatch):
+    for name in ("conftest.py", "pytest.ini", "journeys/__init__.py", "journeys/conftest.py"):
+        dest = pytester.path / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(SUITE / name, dest)
+    (pytester.path / "features.toml").write_text(USAGE_SOURCE_FEATURES)
+    (pytester.path / "journeys" / "test_inner.py").write_text(USAGE_SOURCE_TEST)
+    monkeypatch.setenv("PYTHONPATH", str(SUITE))  # tests_lib.fakes
+    result = pytester.runpytest_subprocess(
+        "journeys/test_inner.py", "-p", "no:cacheprovider",
+        "--target=kind-dev", "--kube-context=kind-journey-test", "--feature=F10",
+    )
+    result.assert_outcomes(passed=2)
 
 
 def test_usage_sources_satisfy_the_protocol():

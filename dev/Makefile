@@ -50,7 +50,7 @@ HELM_MAJOR := $(shell helm version --template '{{.Version}}' 2>/dev/null | sed -
 EG_CHART := oci://docker.io/envoyproxy/gateway-helm
 EG_SKIP_BUNDLED_CRDS := $(if $(filter-out 1 2 3,$(HELM_MAJOR)),--skip-crds --set crds.gatewayAPI.safeUpgradePolicy.enabled=false,)
 
-.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check test-usage-collector integration-test journeys-run profile-check nebari-up nebari-down nebari-pack nebari-pack-before nebari-pack-apply nebari-pack-after logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
+.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check test-usage-collector integration-test journeys-run profile-check nebari-test nebari-journeys-run nebari-up nebari-down nebari-pack nebari-pack-before nebari-pack-apply nebari-pack-after logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -227,6 +227,25 @@ nebari-pack-apply: ## nebari-pack step 2: apply the rendered pack Application wi
 
 nebari-pack-after: ## nebari-pack step 3: mock provider, then a bounded wait that prints the Applications and the deviations and exits 0 (F1 judges convergence)
 	@PACK_RELEASE="$(PACK_RELEASE)" nic/nebari-pack.sh after
+
+# `make nebari-test` runs the journey tier on the NIC cluster of nebari-up and
+# nebari-pack, under the same run lock as integration-test, reading
+# .nebari/run.env first (it stops, naming the file and nic/write-run-env.sh,
+# when the file or a key is missing). FEATURES=F1,F3 narrows it. No
+# --strict-known-failures (Q105): a listed test that passes is a warning.
+# Playwright traces of failed browser tests go to results/playwright/.
+nebari-test: ## Run the journey tier on the nebari profile's NIC cluster (FEATURES=F1,F3 narrows it); run make nebari-up nebari-pack first. A known failure that passes is a warning
+	$(JOURNEYS_PIXI) python -m llm_journeys.runlock results/.run.lock -- $(MAKE) -C $(CURDIR) --no-print-directory nebari-journeys-run FEATURES=$(FEATURES)
+
+nebari-journeys-run: SHELL := /bin/bash
+nebari-journeys-run:
+	@test -n "$$LLM_JOURNEYS_RUN_LOCK" || { echo "nebari-journeys-run is not a target to run on its own: use make nebari-test" >&2; exit 2; }
+	@set -euo pipefail; \
+	. nic/load-run-env.sh $(NIC_RUN_DIR); \
+	( $(JOURNEYS_PIXI) ./install-helpers.sh "$$NIC_TAG" ); \
+	( $(JOURNEYS_PIXI) pytest tests_lib -W error ); \
+	( $(JOURNEYS_PIXI) ./run-suite.sh --tier journey $(if $(FEATURES),--feature $(FEATURES)) \
+		-- journeys --target=nebari --kube-context=kind-$$NIC_PROJECT --tracing=retain-on-failure --output=results/playwright )
 
 spa-real-auth: ## Real-auth mode for the SPA browser login: dev Keycloak with the request-host issuer, key-manager out of dev mode trusting http://localhost:8180 (make deploy reverts)
 	CLUSTER_NAME=$(CLUSTER_NAME) ./spa-real-auth.sh

@@ -100,6 +100,21 @@ def test_preflight_missing_pack_namespace_is_info(caplog):
     assert "pack not installed: see F1" in caplog.text
 
 
+def test_preflight_notes_each_unserved_pack_host(caplog):
+    """A pack host no listener serves is a note naming it (Q84): F1 reports the install, the other tests fail."""
+    caplog.set_level("INFO")
+    target = profile(unserved_hosts=("usage.nebari.test", "llm-keys.nebari.test"))
+    problems, notes = run(target)
+    assert problems == []
+    assert notes == [
+        "no HTTPS listener on Gateway envoy-gateway-system/nebari-gateway serves usage.nebari.test: see F1",
+        "no HTTPS listener on Gateway envoy-gateway-system/nebari-gateway serves llm-keys.nebari.test: see F1",
+    ]
+    pf.preflight(target, apps=operator_env(), mint_token=lambda t: token_with(ISSUER), port_open=lambda h, p: True,
+                 key_manager_status=lambda t: 401)
+    assert "serves usage.nebari.test: see F1" in caplog.text
+
+
 def test_preflight_names_missing_port_mapping():
     seen = []
 
@@ -113,6 +128,16 @@ def test_preflight_names_missing_port_mapping():
     assert "\n" not in problems[0]
     assert "127.0.0.1:48555" in problems[0]
     assert "recreate the cluster" in problems[0]
+
+
+def test_preflight_names_nebari_gateway_port_fix():
+    """On nebari nothing on 127.0.0.1:443 means NIC's cluster is not up: its fix, not kind-dev's (checkpoint C4)."""
+    problems, _ = run(nebari_shaped(cluster=profile().cluster, gateway_https_port=443),
+                      port_open=lambda host, port: False)
+    assert len(problems) == 1
+    assert "127.0.0.1:443" in problems[0]
+    assert "make -C dev nebari-up" in problems[0]
+    assert "kind-config.yaml" not in problems[0] and "teardown setup" not in problems[0]
 
 
 def test_preflight_issuer_check_only_with_password_grant():
@@ -460,3 +485,134 @@ def test_main_profile_check_leaves_jwks_out(monkeypatch, capsys):
     monkeypatch.setattr(pf, "check", lambda target, **kwargs: seen.update(kwargs) or ([], []))
     assert pf.main(["--target", "kind-dev", "--kube-context", "kind-llm-serving-test"]) == 0
     assert seen == {"jwks": False}
+
+
+def test_jwks_missing_deployment_on_nebari_is_a_warning(caplog):
+    """On nebari the journey install always has the key-manager and the console, so a 404 names a wrong
+    Deployment name or a broken install: a WARNING, never a silent no-op (Task 25 minor, Task 37)."""
+    caplog.set_level("INFO")
+    verbs = FakeProbeVerbs()
+    operator = ("llm-operator-system", "llm-operator")
+    key_manager = ("llm-operator-system", "nebari-llm-serving-key-manager")
+    apps = FakeApps({
+        operator: {"LLM_INTERNAL_GATEWAY_NAME": "nebari-gateway", "LLM_OIDC_JWKS_URL": OPERATOR_JWKS},
+        key_manager: {"LLM_KEYCLOAK_URL": KEYCLOAK_BASE},
+    })
+    problems, _ = run(nebari_shaped(cluster=profile().cluster), apps=apps, **verbs.seams())
+    assert problems == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert warnings == [
+        "preflight: JWKS check: Deployment llm-operator-system/nebari-llm-serving-openmeter-console not found, "
+        "so its JWKS setting is not checked; the nebari profile installs it, so its name in "
+        "llm_journeys/preflight.py or the pack install is wrong"
+    ]
+    # The settings that were found are still checked, from one pod.
+    assert verbs.kinds() == ["run", "get", "get", "delete"]
+
+
+def test_jwks_missing_console_on_kind_dev_is_not_a_warning(caplog):
+    """kind-dev with WITH_OPENMETER=0 has no console Deployment: no setting, no request, no warning (Q106)."""
+    caplog.set_level("INFO")
+    verbs = FakeProbeVerbs()
+    apps = jwks_apps(key_manager=KEYCLOAK_BASE)
+    del apps.env[CONSOLE]
+    assert run(profile(), apps=apps, **verbs.seams()) == ([], [])
+    assert verbs.kinds() == ["run", "get", "delete"]
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+# --- Task 37: the access-log entry on the live EnvoyProxy (Q97) ---------------
+
+ENVOYPROXY_KEY = ("gateway.envoyproxy.io", "envoy-gateway-system", "envoyproxies")
+PROXY = ("envoy-gateway-system", "nebari-proxy-config")
+COLLECTOR = ("nebari-llm-serving-usage-collector", "nebari-llm-serving-system")
+
+
+def access_log_entry(name=COLLECTOR[0], namespace=COLLECTOR[1]):
+    return {
+        "format": {"type": "JSON", "json": {"request_id": "%REQ(X-REQUEST-ID)%"}},
+        "sinks": [
+            {"type": "OpenTelemetry", "openTelemetry": {"backendRefs": [{"name": name, "namespace": namespace, "port": 4317}]}},
+            {"type": "File", "file": {"path": "/dev/stdout"}},
+        ],
+    }
+
+
+def envoyproxy(*settings):
+    obj = {"metadata": {"name": "nebari-proxy-config", "namespace": "envoy-gateway-system"}, "spec": {"provider": {}}}
+    if settings:
+        obj["spec"]["telemetry"] = {"accessLog": {"settings": list(settings)}}
+    return obj
+
+
+def proxy_target(*proxies, **fields):
+    custom = FakeCustom({ENVOYPROXY_KEY: list(proxies)})
+    cluster = fake_cluster(FakeCore(configmaps={("llm-journeys", "provision"): record_data()}), custom)
+    return nebari_shaped(cluster=cluster, **fields)
+
+
+def proxy_gets(target):
+    return [g for g in target.cluster.custom.gets if g[2] == "envoyproxies"]
+
+
+def test_access_log_collector_identity_is_the_examples():
+    """preflight's identity is the backendRef of examples/usage-access-log.yaml, which nebari-pack.sh writes."""
+    import yaml
+    from pathlib import Path
+
+    example = Path(__file__).resolve().parents[3] / "examples" / "usage-access-log.yaml"
+    refs = [
+        ref
+        for doc in yaml.safe_load_all(example.read_text())
+        for entry in (((doc or {}).get("spec") or {}).get("telemetry") or {}).get("accessLog", {}).get("settings", [])
+        for sink in entry["sinks"]
+        if sink["type"] == "OpenTelemetry"
+        for ref in sink["openTelemetry"]["backendRefs"]
+    ]
+    assert [(r["name"], r["namespace"]) for r in refs] == [pf.ACCESS_LOG_COLLECTOR]
+    assert pf.ACCESS_LOG_COLLECTOR == COLLECTOR
+
+
+def test_access_log_not_read_without_proxy():
+    target = proxy_target(access_log_proxy=None)
+    problems, _ = run(target, jwks=False)
+    assert problems == []
+    assert proxy_gets(target) == []
+
+
+def test_access_log_not_read_in_release_mode():
+    """PACK_RELEASE skips the access-log step, so its preflight check is skipped too (Q79, Q98)."""
+    target = proxy_target(access_log_proxy=PROXY, provision_mode="release:0.2.0")
+    problems, _ = run(target, jwks=False, release_stage="before")
+    assert problems == []
+    assert proxy_gets(target) == []
+
+
+@pytest.mark.parametrize(
+    "proxies",
+    [
+        (envoyproxy(),),  # NIC's own object, no spec.telemetry (as after nic deploy --regen-apps)
+        (envoyproxy(access_log_entry(name="some-other-collector")),),  # someone else's entry only
+        (envoyproxy(access_log_entry(namespace="elsewhere")),),  # both name and namespace must match
+        (envoyproxy({"sinks": [{"type": "File", "file": {"path": "/dev/stdout"}}]}),),
+        (),  # no EnvoyProxy at all
+    ],
+    ids=["no-telemetry", "other-collector", "other-namespace", "file-sink-only", "no-envoyproxy"],
+)
+def test_access_log_missing_entry_is_one_problem(proxies):
+    target = proxy_target(*proxies, access_log_proxy=PROXY)
+    problems, _ = run(target, jwks=False)
+    assert len(problems) == 1, problems
+    assert "\n" not in problems[0]
+    assert "envoy-gateway-system/nebari-proxy-config" in problems[0]
+    assert "nebari-llm-serving-usage-collector" in problems[0]
+    assert "make nebari-pack" in problems[0]
+    assert "nic deploy --regen-apps" in problems[0]
+    assert proxy_gets(target) == [ENVOYPROXY_KEY[:1] + (PROXY[0], "envoyproxies", PROXY[1])]
+
+
+def test_access_log_entry_present_no_problem():
+    other = access_log_entry(name="users-own-collector")
+    target = proxy_target(envoyproxy(other, access_log_entry()), access_log_proxy=PROXY)
+    assert run(target, jwks=False) == ([], [])
+    assert len(proxy_gets(target)) == 1

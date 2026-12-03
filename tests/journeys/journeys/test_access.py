@@ -24,7 +24,7 @@ from nebari_journeys.keycloak import generated_password, scratch_username
 
 from llm_journeys import gateway, models, usage
 from llm_journeys.keys import KeyManagerClient, KeyManagerError
-from llm_journeys.tokens import token_source
+from llm_journeys.tokens import BrowserLogin, token_source
 
 CONVERGE_TIMEOUT = 240  # see test_models.CONVERGE_TIMEOUT
 EPP_LABEL = {"app.kubernetes.io/name": "epp"}  # operator/internal/controller/reconcilers/networkpolicy.go:62-73
@@ -124,9 +124,12 @@ def _converge_pair(target, request, pair: tuple[dict, dict]) -> None:
     user_id = target.keycloak.create_user(username, password)
     minted = []
     succeeded = False
+    tokens = None
     try:
         target.keycloak.add_user_to_group(user_id, target.llm_group)
-        tokens = token_source(target, lambda: request.getfixturevalue("new_context")())
+        # The session-scoped context factory: this runs under the module-scoped
+        # model_pair, which may not ask for pytest-playwright's new_context.
+        tokens = token_source(target, lambda: request.getfixturevalue("new_login_context")())
         keys = KeyManagerClient(target.key_manager, lambda: tokens.token(username, password))
         for model in pair:
             minted.append(keys.create_key(model["metadata"]["name"], "journey convergence key"))
@@ -141,6 +144,11 @@ def _converge_pair(target, request, pair: tuple[dict, dict]) -> None:
                 keys.revoke_key(key)
             except Exception as error:  # noqa: BLE001 - try every removal, then report them all
                 failures.append(f"API key {key.model}/{key.client_id}: {type(error).__name__}: {error}")
+        if isinstance(tokens, BrowserLogin):
+            try:
+                tokens.close()
+            except Exception as error:  # noqa: BLE001 - try every removal, then report them all
+                failures.append(f"browser contexts of {username}: {type(error).__name__}: {error}")
         try:
             target.keycloak.delete_user(user_id)
         except Exception as error:  # noqa: BLE001 - try every removal, then report them all

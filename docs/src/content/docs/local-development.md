@@ -499,6 +499,31 @@ git-ignored and never make the tree dirty, so a second `make nebari-pack`
 runs; it makes no new GitOps commit and restarts the Envoy Gateway
 controller once more.
 
+### Run the journey tier on it (`make nebari-test`)
+
+```bash
+make nebari-test FEATURES=F1,F2,F3,F4,F5,F6,F7,F9,F10,F12,F14
+```
+
+runs the journey suite's `journey` tier against the cluster of
+`make nebari-up` and `make nebari-pack`, through the real Keycloak login in
+Chromium where a test needs a user's token. It reads `dev/.nebari/run.env`
+first (and stops, naming it and `dev/nic/write-run-env.sh`, when it or a key
+is missing), then installs the `nebari_journeys` helpers at `NIC_TAG`, runs
+the suite's own unit tests (`pytest tests_lib`), and runs the tier through
+`run-suite.sh` with `--kube-context=kind-<project>`. `FEATURES` narrows it;
+without it every journey feature runs, and the collection fails while a
+feature (F13 today) has no test in the tier. It holds the same run lock as
+`make integration-test`, so one suite run at a time per checkout.
+
+A test listed in `known_failures` that passes is a warning in the report, not
+a failure: remove its entry. The run writes `tests/journeys/results/`: the
+JUnit file, `run-info.json`, the report, `diagnostics/` (pod logs, events, the
+pack's objects, the Applications and the provisioning record), and Playwright
+traces of failed browser tests under `playwright/`. A trace of a failed login
+holds the scratch user's password and any key minted in the page; both are
+deleted with the run's scratch objects, but keep the traces to yourself.
+
 ## 14. Tail logs
 
 You can tail logs from either component while working:

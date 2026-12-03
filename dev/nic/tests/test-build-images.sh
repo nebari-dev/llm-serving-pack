@@ -62,7 +62,9 @@ check "crictl inspecti on the node, per image" eq "$(grep -c '^docker exec llm-p
 check "never docker inspect" bash -c "! grep -q '^docker inspect\|^docker image inspect' '$log'"
 check "loaded before inspected" bash -c "[ \$(grep -n '^kind load' '$log' | cut -d: -f1) -lt \$(grep -n 'crictl inspecti' '$log' | head -n1 | cut -d: -f1) ]"
 
-want_keys='["app.kubernetes.io/instance=nebari-llm-serving,app.kubernetes.io/component=bootstrap","app.kubernetes.io/instance=nebari-llm-serving,app.kubernetes.io/component=console","app=mock-provider","app=nebari-llm-serving-frontend","app=nebari-llm-serving-key-manager","app=nebari-llm-serving-operator"]'
+# openmeter-setup runs only in Jobs: the bootstrap hook (TTL 24 h) and ensure-secret
+# (no TTL), so one set-based selector covers both and still matches a pod a day later.
+want_keys='["app.kubernetes.io/instance=nebari-llm-serving,app.kubernetes.io/component in (bootstrap,ensure-secret)","app.kubernetes.io/instance=nebari-llm-serving,app.kubernetes.io/component=console","app=mock-provider","app=nebari-llm-serving-frontend","app=nebari-llm-serving-key-manager","app=nebari-llm-serving-operator"]'
 check "record keys are the pods' label selectors" eq "$(jq -c 'keys' "$work/images.json")" "$want_keys"
 check "each record has exactly reference, id, repo_digests" \
   jq -e 'all(.[]; (keys == ["id","reference","repo_digests"]) and (.id | startswith("sha256:")) and (.repo_digests | length == 1))' "$work/images.json"

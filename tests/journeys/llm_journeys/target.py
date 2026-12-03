@@ -29,12 +29,16 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
 from kubernetes import client
 from kubernetes import config as kubeconfig
 from kubernetes.client.rest import ApiException
 from nebari_journeys import trust
 from nebari_journeys.cluster import Cluster
 from nebari_journeys.keycloak import Keycloak
+
+from llm_journeys.keycloak_admin import with_admin_retries
 
 log = logging.getLogger(__name__)
 
@@ -86,6 +90,35 @@ KIND_DEV_STORAGE_CLASS = "standard"  # kind's default StorageClass
 MOCK_PROVIDER_SELECTOR = "app=mock-provider"
 OPENMETER_SKIP = "openmeter"
 OPENMETER_CLIENT_LABEL = ("llm.nebari.dev/openmeter-client", "true")
+
+# nebari profile values (docs/architecture/contracts.md "`nebari` cluster
+# profile" and "`Target`"; tests/journeys/install/pack-application.yaml:
+# release nebari-llm-serving in nebari-llm-serving-system, the SPA on
+# llm-keys.<domain>, the console on usage.<domain>; dev/nic/nic-config.yaml:
+# the gateway on 127.0.0.1:443).
+NEBARI_RELEASE = "nebari-llm-serving"
+NEBARI_PACK_NAMESPACE = "nebari-llm-serving-system"
+NEBARI_UI_HOST_LABEL = "llm-keys"
+NEBARI_CONSOLE_HOST_LABEL = "usage"
+NEBARI_KEYCLOAK_HOST_LABEL = "keycloak"  # Keycloak.for_cluster's host
+NEBARI_LLM_GROUP = "llm"
+NEBARI_USAGE_ADMIN_GROUP = "llm-usage-admins"  # the console's OIDC_GROUPS
+NEBARI_STORAGE_CLASS = "standard"  # NIC's local kind cluster's default StorageClass
+NEBARI_HTTPS_PORT = 443
+NEBARI_ACCESS_LOG_PROXY = ("envoy-gateway-system", "nebari-proxy-config")  # NIC's EnvoyProxy (Q97)
+GATEWAY_NAMESPACE = "envoy-gateway-system"
+GATEWAY_NAME = "nebari-gateway"
+ARGOCD_NAMESPACE = "argocd"
+ARGOCD_APPLICATIONS = ("argoproj.io", "v1alpha1", "applications")
+SYNCED = "Synced"
+HEALTHY = "Healthy"
+GIE_APPLICATION = "gateway-api-inference-extension"
+# F1's pack Applications, the four make nebari-pack applies: the two of
+# examples/envoy-ai-gateway.yaml, then the GIE CRDs and the pack Application
+# (tests/journeys/install/); a tests_lib test holds them equal.
+PACK_APPLICATIONS = ("envoy-ai-gateway-crds", "envoy-ai-gateway", GIE_APPLICATION, NEBARI_RELEASE)
+# Where the pack's own images live; a pack pod running one must be matched by a recorded selector (R6-F6).
+FIRST_PARTY_REPOSITORY = "ghcr.io/nebari-dev/llm-serving-pack/"
 
 
 class UnsafeContext(RuntimeError):
@@ -150,6 +183,7 @@ class Target:
     internal_gateway_name: str
     operator_reconfig_allowed: bool
     expects_gateway_wide_policy: bool
+    access_log_proxy: tuple[str, str] | None  # (namespace, name) of the EnvoyProxy that must hold the access-log entry
     gateway_https_port: int
     usage_console: Endpoint | None
     openmeter: Endpoint | None
@@ -159,8 +193,13 @@ class Target:
     nic_tag: str | None
     deviations: tuple[str, ...]
     provision_mode: str
+    chart_revision: str | None  # the pack Application's rendered targetRevision, from the record; None on kind-dev
+    gie_revision: str | None  # the commit written into the GIE CRDs Application, from the record; None on kind-dev
     expected_images: Mapping[str, ImageRecord]
     pack_installed: bool
+    # nebari only: pack hosts the Gateway has no HTTPS listener for while the
+    # pack namespace exists (a half-converged install); preflight notes each (Q84).
+    unserved_hosts: tuple[str, ...] = ()
 
     def __post_init__(self):
         if (self.ui is None) == (self.password_grant_client is None):
@@ -467,7 +506,11 @@ def port_forwards(
 
 def _json_field(data: Mapping[str, str], key: str, kind: type):
     if key not in data:
-        raise ValueError(f"provisioning record {JOURNEYS_NAMESPACE}/{RECORD_NAME} has no key {key!r}")
+        # A record from an older provisioning script lacks the keys added since (chart_revision, gie_revision).
+        raise ValueError(
+            f"provisioning record {JOURNEYS_NAMESPACE}/{RECORD_NAME} has no key {key!r}; rewrite the record: "
+            "re-run `make -C dev integration-up` (kind-dev) or `make -C dev nebari-pack` (nebari)"
+        )
     value = data[key] if kind is str else json.loads(data[key])
     if not isinstance(value, kind):
         raise ValueError(
@@ -484,7 +527,8 @@ def _digest(repo_digest: str) -> str:
 def read_provision_record(cluster: Cluster) -> dict:
     """The provisioning record, parsed; {} when the ConfigMap does not exist (Q84).
 
-    Keys: mode, nic_tag, deviations, skipped, images (selector -> ImageRecord).
+    Keys: mode, nic_tag, chart_revision, gie_revision, deviations, skipped,
+    images (selector -> ImageRecord).
     A missing record is a preflight problem, not an error here.
     """
     try:
@@ -505,6 +549,8 @@ def read_provision_record(cluster: Cluster) -> dict:
     return {
         "mode": _json_field(data, "mode", str),
         "nic_tag": _json_field(data, "nic_tag", str),
+        "chart_revision": _json_field(data, "chart_revision", str),
+        "gie_revision": _json_field(data, "gie_revision", str),
         "deviations": tuple(_json_field(data, "deviations", list)),
         "skipped": tuple(_json_field(data, "skipped", list)),
         "images": images,
@@ -606,6 +652,7 @@ def kind_dev_target(
         key_manager=Endpoint(f"http://{GATEWAY_HOST_ADDRESS}:{key_manager.local_port}", True),
         kube_context=kube_context,
         ui=None,
+        # Port-forwarded, never behind the AI Gateway's listener: no #307 retries (keycloak_admin).
         keycloak=Keycloak(base_url=keycloak_url, password=admin_password),
         issuer_url=KIND_DEV_ISSUER,
         token_endpoint=Endpoint(keycloak_url, True),
@@ -619,6 +666,7 @@ def kind_dev_target(
         internal_gateway_name="nebari-gateway",
         operator_reconfig_allowed=True,
         expects_gateway_wide_policy=True,
+        access_log_proxy=None,
         gateway_https_port=gateway_https_port,
         usage_console=None,
         openmeter=Endpoint(f"http://{GATEWAY_HOST_ADDRESS}:{openmeter.local_port}", True) if openmeter else None,
@@ -628,13 +676,329 @@ def kind_dev_target(
         nic_tag=record.get("nic_tag") or None,
         deviations=record.get("deviations", ()),
         provision_mode=record.get("mode", ""),
+        chart_revision=None,
+        gie_revision=None,
         expected_images=images,
         pack_installed=pack_installed,
     )
 
 
-def nebari_target(kube_context: str, cluster: Cluster, workdir: Path) -> Target:
-    raise NotImplementedError("Slice 12")
+def served_certificate_pem(cluster: Cluster, tls_secret: tuple[str, str]) -> str:
+    """The first certificate of a TLS secret's tls.crt: what the host serves, and what Chromium pins (Q102).
+
+    Never the root: on NIC v0.19.0 tls.crt is the leaf followed by the root,
+    and ca.crt is the root, which the server does not send. A missing secret
+    or key raises.
+    """
+    namespace, name = tls_secret
+    try:
+        pem = cluster.secret_value(namespace, name, "tls.crt")
+    except KeyError as error:
+        raise RuntimeError(f"TLS secret {namespace}/{name} has no tls.crt") from error
+    except ApiException as error:
+        raise RuntimeError(f"cannot read TLS secret {namespace}/{name}: {error.status} {error.reason}") from error
+    try:
+        first = x509.load_pem_x509_certificates(pem.encode())[0]
+    except (ValueError, IndexError) as error:
+        raise RuntimeError(f"tls.crt of TLS secret {namespace}/{name} holds no PEM certificate") from error
+    return first.public_bytes(serialization.Encoding.PEM).decode()
+
+
+def _listener_secret(gateway: Mapping | None, host: str, *, catch_all: bool) -> tuple[str, str] | None:
+    """(namespace, name) of the TLS secret the Gateway serves `host` with, or None when no listener serves it.
+
+    An HTTPS listener whose hostname is `host` wins; else one whose wildcard
+    hostname covers it; else, with `catch_all`, a listener with no hostname
+    (it serves every host, as NIC's `https` listener serves keycloak.<domain>).
+    A pack host is looked up without `catch_all`: the gateway certificate
+    does not name it, so falling back to it would only fail later. A ref
+    with no namespace is in the Gateway's own namespace (Gateway API).
+    """
+    listeners = [
+        entry
+        for entry in ((gateway or {}).get("spec") or {}).get("listeners") or []
+        if entry.get("protocol") == "HTTPS" and ((entry.get("tls") or {}).get("certificateRefs"))
+    ]
+
+    def covers(entry) -> int:
+        hostname = (entry.get("hostname") or "").lower()
+        if hostname == host:
+            return 3
+        if hostname.startswith("*.") and host.endswith(hostname[1:]) and "." not in host[: -len(hostname) + 1]:
+            return 2
+        return 1 if catch_all and not hostname else 0
+
+    ranked = sorted((covers(e), i) for i, e in enumerate(listeners) if covers(e))
+    if not ranked:
+        return None
+    best = max(rank for rank, _ in ranked)
+    entry = listeners[next(i for rank, i in ranked if rank == best)]
+    ref = entry["tls"]["certificateRefs"][0]
+    namespace = ref.get("namespace") or ((gateway or {}).get("metadata") or {}).get("namespace") or GATEWAY_NAMESPACE
+    return namespace, ref["name"]
+
+
+def nebari_target(
+    kube_context: str,
+    cluster: Cluster,
+    workdir: Path,
+    *,
+    domain: str | None = None,
+    record: dict | None = None,
+) -> Target:
+    """The nebari Target: every host behind NIC's gateway on 127.0.0.1:443, no port-forward.
+
+    One Endpoint per host, verified against the ca.crt of the TLS secret the
+    Gateway serves that host with (the gateway certificate for Keycloak, the
+    NebariApp certificates for the key-manager UI and the usage console, the
+    pack's shared certificate for llm and llm-internal; Q44). The browser pins
+    are the served certificates of the hosts a browser visits (Q102). The
+    secret names are read from the Gateway's listeners, not assumed.
+
+    With no pack namespace the pack's hosts have no listener and fall back to
+    the system store (still verified), as on kind-dev; `pack_installed` is
+    False and preflight notes it (Q84). With the pack installed, a pack host
+    no listener serves (a half-converged install) falls back the same way and
+    is named in `unserved_hosts`, which preflight notes, so F1 reports the
+    Applications and the tests that need the host fail on their own (Q84).
+    Keycloak with no listener is an error naming the host. `domain` and
+    `record` are for a caller that has read them already.
+    """
+    domain = domain or cluster.domain()
+    if record is None:
+        record = read_provision_record(cluster)
+    images = record.get("images", {})
+    pack_installed = _namespace_exists(cluster, NEBARI_PACK_NAMESPACE)
+    gateway = cluster.gateway()
+    unserved: list[str] = []
+
+    def endpoint(label: str, *, pack_host: bool) -> tuple[Endpoint, tuple[str, str] | None]:
+        host = f"{label}.{domain}"
+        url = f"https://{host}"
+        secret = _listener_secret(gateway, host, catch_all=not pack_host)
+        if secret is None:
+            if pack_host:
+                if pack_installed:
+                    unserved.append(host)
+                return Endpoint(url, True), None  # the Q44 exception, as in kind_dev_target
+            raise RuntimeError(
+                f"no HTTPS listener on Gateway {GATEWAY_NAMESPACE}/{GATEWAY_NAME} serves {host}, "
+                "so there is no TLS secret to verify it against"
+            )
+        return endpoint_from_secret(cluster, url, secret, workdir), secret
+
+    external, _ = endpoint(EXTERNAL_HOST_LABEL, pack_host=True)
+    internal, _ = endpoint(INTERNAL_HOST_LABEL, pack_host=True)
+    ui, ui_secret = endpoint(NEBARI_UI_HOST_LABEL, pack_host=True)
+    console, console_secret = endpoint(NEBARI_CONSOLE_HOST_LABEL, pack_host=True)
+    keycloak_endpoint, keycloak_secret = endpoint(NEBARI_KEYCLOAK_HOST_LABEL, pack_host=False)
+    pins = tuple(
+        dict.fromkeys(
+            served_certificate_pem(cluster, secret)
+            for secret in (ui_secret, console_secret, keycloak_secret)
+            if secret is not None
+        )
+    )
+    mock = images.get(MOCK_PROVIDER_SELECTOR)
+    return Target(
+        name="nebari",
+        cluster=cluster,
+        namespace=NEBARI_PACK_NAMESPACE,
+        external=external,
+        internal=internal,
+        key_manager=ui,  # the SPA's host serves the key-manager API under /api
+        kube_context=kube_context,
+        ui=ui,
+        keycloak=with_admin_retries(Keycloak.for_cluster(cluster, domain, verify=keycloak_endpoint.verify)),
+        issuer_url=f"{keycloak_endpoint.base_url}/realms/{REALM}",
+        token_endpoint=keycloak_endpoint,
+        browser_pins=pins,
+        password_grant_client=None,
+        llm_group=NEBARI_LLM_GROUP,
+        storage_class=NEBARI_STORAGE_CLASS,
+        mock_vllm_image=mock.reference if mock else "",
+        mock_provider_model="mock-provider",
+        operator_deployment=f"{NEBARI_RELEASE}-operator",
+        internal_gateway_name=GATEWAY_NAME,
+        operator_reconfig_allowed=False,
+        expects_gateway_wide_policy=False,
+        access_log_proxy=NEBARI_ACCESS_LOG_PROXY,
+        gateway_https_port=NEBARI_HTTPS_PORT,
+        usage_console=console,
+        openmeter=None,
+        openmeter_cluster_url=f"http://{NEBARI_RELEASE}-openmeter-api.{NEBARI_PACK_NAMESPACE}.svc",
+        openmeter_client_label=OPENMETER_CLIENT_LABEL,
+        usage_admin_group=NEBARI_USAGE_ADMIN_GROUP,
+        nic_tag=record.get("nic_tag") or None,
+        deviations=record.get("deviations", ()),
+        provision_mode=record.get("mode", ""),
+        chart_revision=record.get("chart_revision") or None,
+        gie_revision=record.get("gie_revision") or None,
+        expected_images=images,
+        pack_installed=pack_installed,
+        unserved_hosts=tuple(unserved),
+    )
+
+
+def image_matches(record: ImageRecord, pod_image_id: str) -> bool:
+    """True when a pod's imageID is the recorded build (Q89).
+
+    It matches when it equals the recorded containerd image id, or when it is
+    a `<repo>@sha256:<hex>` whose digest is one of the recorded repo digests.
+    A Docker image ID, or any other digest, does not match.
+    """
+    if not pod_image_id:
+        return False
+    if pod_image_id == record.image_id:
+        return True
+    return "@" in pod_image_id and _digest(pod_image_id) in record.repo_digests
+
+
+def application_revision(target: Target, name: str) -> tuple[str, str, str]:
+    """(spec.source.targetRevision, status.sync.status, status.sync.revision) of Application argocd/<name>.
+
+    A field that is not set reads as "". A missing Application raises,
+    naming it.
+    """
+    group, version, plural = ARGOCD_APPLICATIONS
+    try:
+        app = target.cluster.custom.get_namespaced_custom_object(
+            group=group, version=version, namespace=ARGOCD_NAMESPACE, plural=plural, name=name
+        )
+    except ApiException as error:
+        if error.status == NOT_FOUND:
+            raise RuntimeError(f"Application {ARGOCD_NAMESPACE}/{name} not found") from error
+        raise
+    source = (app.get("spec") or {}).get("source") or {}
+    sync = (app.get("status") or {}).get("sync") or {}
+    return source.get("targetRevision") or "", sync.get("status") or "", sync.get("revision") or ""
+
+
+def application_problems(target: Target, names: Sequence[str]) -> list[str]:
+    """One message per named Application in argocd that is missing, or not both Synced and Healthy (F1).
+
+    Each message names the Application, its sync and health status, its
+    last operation's phase and message, and every one of its conditions.
+    """
+    group, version, plural = ARGOCD_APPLICATIONS
+    problems: list[str] = []
+    for name in names:
+        try:
+            app = target.cluster.custom.get_namespaced_custom_object(
+                group=group, version=version, namespace=ARGOCD_NAMESPACE, plural=plural, name=name
+            )
+        except ApiException as error:
+            if error.status == NOT_FOUND:
+                problems.append(f"Application {ARGOCD_NAMESPACE}/{name}: not found")
+                continue
+            raise
+        status = app.get("status") or {}
+        sync = (status.get("sync") or {}).get("status") or "(unset)"
+        health = (status.get("health") or {}).get("status") or "(unset)"
+        if sync == SYNCED and health == HEALTHY:
+            continue
+        operation = status.get("operationState") or {}
+        conditions = [f"{c.get('type')}: {c.get('message')}" for c in status.get("conditions") or []]
+        message = f"Application {ARGOCD_NAMESPACE}/{name}: sync {sync}, health {health}"
+        if operation:
+            message += f", last operation {operation.get('phase')}: {operation.get('message')}"
+        message += "; conditions: " + ("; ".join(conditions) if conditions else "none")
+        problems.append(message)
+    return problems
+
+
+def _runs_reference(image: str, reference: str) -> bool:
+    return image == reference or image.endswith("/" + reference)
+
+
+def _pod_name(pod) -> str:
+    return f"{pod.metadata.namespace}/{pod.metadata.name}"
+
+
+def _not_test_owned(pods) -> list:
+    return sorted(
+        (p for p in pods if (p.metadata.labels or {}).get(JOURNEY_LABEL) != "true"),
+        key=lambda p: (p.metadata.namespace, p.metadata.name),
+    )
+
+
+def pack_image_problems(target: Target) -> list[str]:
+    """Why the pack's pods do not run the recorded builds, or [] when they do (F1; R6-F6, Q89).
+
+    Three rules, over every pod in any phase except test-owned ones (the
+    nebari.dev/test-journey label), containers and init containers alike:
+    each recorded selector matches at least one pod whose container of the
+    recorded reference has run (an imageID); every container of a matched pod
+    that runs the recorded reference has the recorded build (image_matches),
+    and a matched pod with no such container is named; and every pod with
+    the release's app.kubernetes.io/instance label that runs a first-party
+    image (FIRST_PARTY_REPOSITORY) is matched by some recorded selector.
+    A Completed Job pod counts like a Running one: openmeter-setup runs only
+    in Jobs, so its selector matches the bootstrap and ensure-secret Job pods.
+    """
+    problems: list[str] = []
+    covered: set[tuple[str, str]] = set()
+    for selector, record in sorted(target.expected_images.items()):
+        pods = _not_test_owned(target.cluster.core.list_pod_for_all_namespaces(label_selector=selector).items)
+        ran: list[str] = []
+        for pod in pods:
+            covered.add((pod.metadata.namespace, pod.metadata.name))
+            spec_images = {c.name: c.image for c in [*pod.spec.containers, *(pod.spec.init_containers or [])]}
+            matching = {name for name, image in spec_images.items() if _runs_reference(image, record.reference)}
+            if not matching:
+                problems.append(
+                    f"pod {_pod_name(pod)} matched by {selector} runs no container with image {record.reference} "
+                    f"(images: {sorted(spec_images.values())})"
+                )
+                continue
+            statuses = [
+                s for s in [*(pod.status.container_statuses or []), *(pod.status.init_container_statuses or [])]
+                if s.name in matching and s.image_id
+            ]
+            for status in statuses:
+                if not image_matches(record, status.image_id):
+                    problems.append(
+                        f"pod {_pod_name(pod)} ({pod.status.phase}) container {status.name}, matched by {selector}: "
+                        f"imageID {status.image_id} is not the recorded build of {record.reference} "
+                        f"(id {record.image_id}, repo digests {list(record.repo_digests)})"
+                    )
+            if statuses:
+                ran.append(_pod_name(pod))
+        if not ran:
+            seen = ", ".join(f"{_pod_name(p)} ({p.status.phase})" for p in pods) or "none"
+            problems.append(f"{selector}: no pod has run {record.reference} (pods matched: {seen})")
+
+    instance = f"app.kubernetes.io/instance={NEBARI_RELEASE}"
+    for pod in _not_test_owned(target.cluster.core.list_pod_for_all_namespaces(label_selector=instance).items):
+        if (pod.metadata.namespace, pod.metadata.name) in covered:
+            continue
+        first_party = sorted(
+            {c.image for c in [*pod.spec.containers, *(pod.spec.init_containers or [])]
+             if c.image.startswith(FIRST_PARTY_REPOSITORY)}
+        )
+        if first_party:
+            problems.append(
+                f"pod {_pod_name(pod)} ({pod.status.phase}) has {instance} and runs first-party "
+                f"{', '.join(first_party)}, but no recorded selector matches it"
+            )
+    return problems
+
+
+def revision_mismatch(name: str, observed: tuple[str, str, str], want: str | None) -> str | None:
+    """Why Application `name` is not Synced at exactly the recorded revision, or None when it is (Q94, Q95).
+
+    `observed` is what application_revision returned. A branch name in
+    targetRevision, a sync at another revision, and a status other than
+    Synced each fail it; so does an empty recorded revision.
+    """
+    target_revision, status, revision = observed
+    seen = f"targetRevision {target_revision or '(unset)'}, status {status or '(unset)'}, " \
+           f"status.sync.revision {revision or '(unset)'}"
+    if not want:
+        return f"Application {ARGOCD_NAMESPACE}/{name}: no recorded revision to compare with ({seen})"
+    if target_revision == want and revision == want and status == SYNCED:
+        return None
+    return f"Application {ARGOCD_NAMESPACE}/{name}: want Synced at {want}, got {seen}"
 
 
 @contextmanager
@@ -651,7 +1015,14 @@ def open_target(
     Opening a target never changes the cluster.
     """
     if name == "nebari":
-        yield nebari_target(kube_context, cluster, workdir)
+        # No port-forward: every host is behind the gateway. The domain is
+        # mapped to the gateway's address in-process, as on kind-dev.
+        domain = cluster.domain()
+        undo = trust.install_dns_mapping(domain, cluster.gateway_address(), exempt_hosts=[cluster.api_host() or ""])
+        try:
+            yield nebari_target(kube_context, cluster, workdir, domain=domain)
+        finally:
+            undo()
         return
     if name != "kind-dev":
         raise ValueError(f"unknown target {name!r}")

@@ -1,5 +1,6 @@
 """Tests for llm_journeys.report. These need no cluster."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -358,3 +359,72 @@ def test_release_one_stage_known_failure_is_not_run(tmp_path, capsys):
 
     assert code == 1
     assert "| not run |" in _row(out, "F13")
+
+
+def test_lower_tier_result_does_not_count(capsys):
+    # F2's only test is marked for integration; a journey run must not count it.
+    code, out = _run(capsys, "lower_tier_f2.xml", extra=["--feature", "F2"])
+
+    assert code == 1
+    assert "| not run |" in _row(out, "F2")
+
+
+def test_lower_tier_result_does_not_count_in_feature_results():
+    assert _outcomes("lower_tier_f2.xml")["F2"] == "not run"
+    assert _outcomes("lower_tier_f2.xml")["F1"] == "passed"
+
+
+def test_lower_tier_failure_does_not_fail_the_journey_tier():
+    # A failure in a test not marked for the selected tier is not this tier's result.
+    assert _outcomes("lower_tier_f2.xml", tiers=frozenset({"integration"}))["F2"] == "passed"
+
+
+def test_result_marked_for_both_tiers_counts():
+    assert _outcomes("all_passed.xml")["F2"] == "passed"  # tiers=integration,journey
+
+
+def test_result_without_tiers_property_does_not_count():
+    # Fails closed (Q63): a feature with no tiers property cannot be shown to belong to this tier.
+    assert _outcomes("no_tiers_f2.xml")["F2"] == "not run"
+
+
+def test_keycloak_admin_retries_are_warned_and_do_not_change_the_exit(tmp_path, capsys):
+    """User decision A: every retried empty Keycloak 500 is visible in the report output."""
+    info = json.loads(RUN_INFO.read_text())
+    info["keycloak_admin_retries"] = [
+        {"method": "POST", "path": "/admin/realms/nebari/users", "time": "2026-12-02T15:37:18+00:00"},
+        {"method": "POST", "path": "/realms/master/protocol/openid-connect/token", "time": "2026-12-02T15:39:10+00:00"},
+    ]
+    run_info = tmp_path / "run-info.json"
+    run_info.write_text(json.dumps(info))
+
+    code, out = _run(capsys, "all_passed.xml", extra=["--run-info", str(run_info)])
+
+    assert code == 0
+    warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+    assert len(warnings) == 3
+    assert "2 Keycloak admin requests" in warnings[0] and "empty HTTP 500" in warnings[0]
+    assert "POST /admin/realms/nebari/users at 2026-12-02T15:37:18+00:00" in warnings[1]
+    assert "POST /realms/master/protocol/openid-connect/token" in warnings[2]
+
+
+def test_keycloak_admin_retry_outcome_is_shown(tmp_path, capsys):
+    """A retry whose answer counted as the first attempt's success says so on its line (checkpoint C3)."""
+    info = json.loads(RUN_INFO.read_text())
+    info["keycloak_admin_retries"] = [
+        {"method": "DELETE", "path": "/admin/realms/nebari/users/u-1", "time": "2026-12-02T15:37:18+00:00",
+         "outcome": "HTTP 404 after the retry: counted as the first attempt's success"},
+    ]
+    run_info = tmp_path / "run-info.json"
+    run_info.write_text(json.dumps(info))
+
+    code, out = _run(capsys, "all_passed.xml", extra=["--run-info", str(run_info)])
+
+    assert code == 0
+    assert ("Warning:   DELETE /admin/realms/nebari/users/u-1 at 2026-12-02T15:37:18+00:00 "
+            "(HTTP 404 after the retry: counted as the first attempt's success)") in out.splitlines()
+
+
+def test_no_keycloak_admin_retries_no_warning(capsys):
+    code, out = _run(capsys, "all_passed.xml")
+    assert "Keycloak admin" not in out

@@ -1,12 +1,15 @@
 """F10 (usage is recorded per user and team) and F14 (usage records cannot be forged).
 
-F10 ports dev/usage-e2e.sh:267-345: two scratch users, each in its own team
-group, send traffic through both endpoints (streams among it), every send
-is asserted 200 but a stream the client cancels, and then each user and each
-team must gain at least what was sent, with tokens, within a bounded wait.
+F10 ports dev/usage-e2e.sh:267-345: two scratch users, each in its own
+scratch team group (scratch_team), send traffic through both endpoints (streams among it), every send
+is asserted 200 but a stream the client cancels, and then, within a bounded
+wait, each user and each team must gain at least as many requests as were
+sent (test_usage_requests_per_user_and_team) and some tokens
+(test_usage_tokens_per_user_and_team, a known failure on nebari, #308). The
+two tests share one round of traffic (f10_traffic).
 As in the script (usage-e2e.sh:267-283,290), what was sent counts each
 warm-up's final 200 and the cancelled stream. "At least": a warm-up's
-rejected attempts may be metered too, and a team holds other users' usage.
+rejected attempts may be metered too.
 
 F14 ports dev/usage-forgery-check.sh. Each case sends every forged identity
 header and its own x-request-id to a model only that test uses, then reads
@@ -27,6 +30,7 @@ import json
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -41,10 +45,6 @@ USAGE_TIMEOUT = 240  # collector, OpenMeter's Kafka and sink, ClickHouse (usage-
 CUSTOMER_TIMEOUT = 120
 LOG_TIMEOUT = 60  # Envoy flushes the access log at least every 10 s
 POLL = 3.0
-
-# Teams are the groups named team-* (charts/nebari-llm-serving/files/usage-collector.yaml:144-145);
-# dev/demo-users.sh creates these two in the dev realm.
-TEAMS = ("team-a", "team-b")
 
 INVALID_API_KEY = "sk-not-a-key"  # usage-forgery-check.sh:253
 INVALID_TOKEN = "eyJhbGciOiJSUzI1NiJ9.e30.invalid"  # usage-forgery-check.sh:256
@@ -79,16 +79,44 @@ def _minute(when: datetime) -> datetime:
 # --- F10 ------------------------------------------------------------------------
 
 
-@pytest.mark.feature("F10")
-@pytest.mark.integration
-@pytest.mark.journey
-def test_usage_recorded_per_user_and_team(target, scratch_model, scratch_user, user_token, api_key, usage_source):
+@dataclass(frozen=True)
+class F10Traffic:
+    """What F10 sent: from when, and how many requests per (by, key), each user and each team."""
+
+    since: datetime
+    want: dict[tuple[str, str], int]
+
+
+@pytest.fixture(scope="module")
+def _f10_sent() -> dict:
+    """Holds the module's one F10Traffic once a test has sent it."""
+    return {}
+
+
+@pytest.fixture
+def f10_traffic(_f10_sent, target, scratch_team, scratch_model, scratch_user, user_token, api_key) -> F10Traffic:
+    """The F10 traffic, sent once per module: the first F10 test to run sends it, the other reads the same usage.
+
+    Usage is read by user and team name, which outlive the scratch users,
+    groups, keys and model the first test removes at its teardown. Traffic
+    that failed to send is not kept, so the next test sends its own.
+    """
+    if "traffic" not in _f10_sent:
+        _f10_sent["traffic"] = _send_f10_traffic(target, scratch_team, scratch_model, scratch_user, user_token,
+                                                 api_key)
+    return _f10_sent["traffic"]
+
+
+def _send_f10_traffic(target, scratch_team, scratch_model, scratch_user, user_token, api_key) -> F10Traffic:
     since = _minute(datetime.now(UTC))
     model = scratch_model(public=False, groups=[target.llm_group])
     name, served = model["metadata"]["name"], _served(model)
-    alice = scratch_user(groups=[target.llm_group, TEAMS[0]])
-    bob = scratch_user(groups=[target.llm_group, TEAMS[1]])
-    people = {alice[0]: TEAMS[0], bob[0]: TEAMS[1]}
+    # Teams are the groups named team-* (charts/nebari-llm-serving/files/usage-collector.yaml:144-145);
+    # scratch ones, so neither profile needs team groups in its realm.
+    teams = (scratch_team(), scratch_team())
+    alice = scratch_user(groups=[target.llm_group, teams[0]])
+    bob = scratch_user(groups=[target.llm_group, teams[1]])
+    people = {alice[0]: teams[0], bob[0]: teams[1]}
 
     alice_key_1 = api_key(name, user=alice, description="journey F10 notebook")
     alice_key_2 = api_key(name, user=alice, description="journey F10 batch job")
@@ -139,20 +167,44 @@ def test_usage_recorded_per_user_and_team(target, scratch_model, scratch_user, u
     for person, team in people.items():
         want[("team", team)] = want.get(("team", team), 0) + sent[person]
 
+    return F10Traffic(since, want)
+
+
+def _wait_for_usage(usage_source, traffic: F10Traffic, enough: Callable[[usage.Usage, int], bool]) -> dict:
+    """usage per (by, key) once every key is `enough` for what was sent, or after USAGE_TIMEOUT."""
+
     def read() -> dict:
-        return {(by, key): usage_source.usage(by=by, key=key, since=since) for by, key in want}
+        return {(by, key): usage_source.usage(by=by, key=key, since=traffic.since) for by, key in traffic.want}
 
     deadline = time.monotonic() + USAGE_TIMEOUT
     got = read()
-    while not all(got[k].requests >= n and got[k].tokens > 0 for k, n in want.items()):
+    while not all(enough(got[k], n) for k, n in traffic.want.items()):
         if time.monotonic() >= deadline:
             break
         time.sleep(POLL)
         got = read()
+    return got
 
-    short = {f"{by} {key}": f"{got[(by, key)]} (sent {n})" for (by, key), n in want.items()
-             if got[(by, key)].requests < n or got[(by, key)].tokens <= 0}
-    assert not short, f"usage since {since.isoformat()} after {USAGE_TIMEOUT} s"
+
+@pytest.mark.feature("F10")
+@pytest.mark.integration
+@pytest.mark.journey
+def test_usage_requests_per_user_and_team(f10_traffic, usage_source):
+    got = _wait_for_usage(usage_source, f10_traffic, lambda found, sent: found.requests >= sent)
+    short = {f"{by} {key}": f"{got[(by, key)]} (sent {n})" for (by, key), n in f10_traffic.want.items()
+             if got[(by, key)].requests < n}
+    assert not short, f"requests since {f10_traffic.since.isoformat()} after {USAGE_TIMEOUT} s"
+
+
+@pytest.mark.feature("F10")
+@pytest.mark.integration
+@pytest.mark.journey
+def test_usage_tokens_per_user_and_team(f10_traffic, usage_source):
+    # A known failure on nebari (nebari-dev/llm-serving-pack#308, features.toml).
+    got = _wait_for_usage(usage_source, f10_traffic, lambda found, sent: found.tokens > 0)
+    short = {f"{by} {key}": f"{got[(by, key)]} (sent {n})" for (by, key), n in f10_traffic.want.items()
+             if got[(by, key)].tokens <= 0}
+    assert not short, f"no tokens since {f10_traffic.since.isoformat()} after {USAGE_TIMEOUT} s"
 
 
 @pytest.mark.feature("F10")

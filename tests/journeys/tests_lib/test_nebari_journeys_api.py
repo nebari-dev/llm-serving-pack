@@ -7,12 +7,14 @@ cannot run a journey.
 """
 
 import importlib
+import dataclasses
 import inspect
 import json
 from importlib import metadata
 from pathlib import Path
 
 import pytest
+import requests
 
 HELPERS_JSON = Path(__file__).resolve().parent.parent / "results" / "helpers.json"
 INSTALL_HINT = "run tests/journeys/install-helpers.sh <tag> first"
@@ -64,10 +66,17 @@ SIGNATURES = [
     ("nebari_journeys.keycloak", "Keycloak.add_user_to_group", ["self", "user_id", "group_name"]),
     ("nebari_journeys.keycloak", "Keycloak.group_id", ["self", "name"]),
     ("nebari_journeys.keycloak", "Keycloak.users", ["self", "search"]),
-    # This row alone is checked on public parameters (PUBLIC_ONLY): the suite
-    # never passes the private _session, _token, ... fields, so a change to
-    # them is not a break.
+    # This row alone is checked on public parameters (PUBLIC_ONLY). Of the
+    # private fields the suite passes only _session
+    # (llm_journeys.keycloak_admin.with_admin_retries), pinned on its own by
+    # test_keycloak_fields_and_session_the_suite_uses and
+    # test_admin_calls_go_through_the_retry_session; _token and the others it
+    # never passes, so a change to them is not a break.
     ("nebari_journeys.keycloak", "Keycloak", ["base_url", "password", "verify", "username"]),
+    # Its admin token (llm_journeys.groups.KeycloakGroups reads it for each call).
+    ("nebari_journeys.keycloak", "Keycloak.token", ["self"]),
+    # F3 (journeys/test_keys.py::test_ui_login_and_mint_key).
+    ("nebari_journeys.ui", "login_via_keycloak", ["page", "url", "username", "password"]),
     ("nebari_journeys.keycloak", "Keycloak.for_cluster", ["cluster", "domain", "verify"]),
     ("nebari_journeys.cluster", "Cluster", ["core", "custom", "storage", "admission", "discovery"]),
     ("nebari_journeys.cluster", "Cluster.gateway_address", ["self"]),
@@ -116,3 +125,46 @@ def test_params_is_strict_except_for_the_keycloak_dataclass():
     assert _params(helper) == ["self", "user_id", "_retry"]
     assert _params(helper, public_only=True) == ["self", "user_id"]
     assert PUBLIC_ONLY == {("nebari_journeys.keycloak", "Keycloak")}
+
+
+def test_keycloak_fields_and_session_the_suite_uses():
+    """llm_journeys.groups reads base_url, verify and session; keycloak_admin replaces _session; groups names
+    scratch groups after SCRATCH_USER_PREFIX."""
+    keycloak_module = _module("nebari_journeys.keycloak")
+    fields = {f.name for f in dataclasses.fields(keycloak_module.Keycloak)}
+    missing = {"base_url", "verify", "_session"} - fields
+    assert not missing, f"Keycloak has no field(s) {sorted(missing)} in nebari_journeys {_installed_tag()}"
+    assert isinstance(inspect.getattr_static(keycloak_module.Keycloak, "session"), property), (
+        f"Keycloak.session is no longer a property in nebari_journeys {_installed_tag()}"
+    )
+    assert isinstance(getattr(keycloak_module, "SCRATCH_USER_PREFIX", None), str), (
+        f"nebari_journeys.keycloak.SCRATCH_USER_PREFIX is missing in {_installed_tag()}"
+    )
+
+
+def test_admin_calls_go_through_the_retry_session(monkeypatch):
+    """The retry (user decision A, #307) works only while the helper sends its admin token request and its admin
+    calls through self.session. A helper that stops doing so fails here, not by silently not retrying."""
+    from llm_journeys import keycloak_admin
+
+    keycloak_module = _module("nebari_journeys.keycloak")
+    sent: list[tuple[str, str]] = []
+    answers = iter([(200, b'{"access_token": "admin-token", "expires_in": 60}'), (500, b""), (204, b"")])
+
+    def fake_send(self, method, url, *args, **kwargs):
+        sent.append((method.upper(), url))
+        status, body = next(answers)
+        response = requests.Response()
+        response.status_code, response._content, response.url = status, body, url
+        return response
+
+    monkeypatch.setattr(requests.Session, "request", fake_send)
+    monkeypatch.setattr(keycloak_admin.time, "sleep", lambda seconds: None)
+    keycloak = keycloak_admin.with_admin_retries(keycloak_module.Keycloak(base_url="https://kc.test", password="pw"))
+
+    keycloak.delete_user("u1")
+
+    assert [m for m, _ in sent] == ["POST", "DELETE", "DELETE"], sent
+    assert keycloak_admin.admin_retries(keycloak) == [
+        {"method": "DELETE", "path": "/admin/realms/nebari/users/u1", "time": keycloak_admin.admin_retries(keycloak)[0]["time"]}
+    ]
