@@ -70,6 +70,38 @@ for key in chart_revision gie_revision; do
   check "$key not a string: refused" [ "$rc" -ne 0 ]
 done
 
+# --- Design Risks row 40: a record written in release:<version> mode and
+# then rewritten in working-tree mode (F13's upgrade step) holds only the
+# second run's values. kubectl here keeps the ConfigMap between calls: `get`
+# finds it once created, `replace` and `create` store the manifest whole.
+mkdir -p "$work/bin2"
+stub "$work/bin2/kubectl" "echo kubectl \"\$*\" >>'$work/calls'
+case \"\$*\" in
+  *'create -f -'* | *'replace -f -'*) cat >'$work/stored.json' ;;
+  *'get configmap'*) [ -e '$work/stored.json' ] ;;
+  *'apply -f -'*) cat >/dev/null ;;
+  *'create namespace'*) echo 'apiVersion: v1' ;;
+esac"
+rm -f "$work/stored.json"
+jq -n --arg sha "$SHA" '{mode: "release:0.2.0", nic_tag: "v0.18.0", chart_revision: "0.2.0", gie_revision: $sha,
+  deviations: ["release deviation"], skipped: ["access-log entry", "mock provider"],
+  images: {"app=mock-provider": {reference: "mock-vllm:old", id: "sha256:old", repo_digests: ["import@sha256:old"]}}}' \
+  >"$work/release.json"
+jq -n --arg sha "$SHA" '{mode: "working-tree", nic_tag: "v0.19.0", chart_revision: $sha, gie_revision: $sha,
+  deviations: ["chart from the commit"], skipped: [],
+  images: {"app=nebari-llm-serving-operator": {reference: "op:new", id: "sha256:new", repo_digests: []}}}' \
+  >"$work/upgrade.json"
+env PATH="$work/bin2:$PATH" "$writer" kind-test "$work/release.json" >"$work/out" 2>&1
+check "release record: written" bash -c "[ -s '$work/stored.json' ] && [ \"\$(jq -r .data.mode '$work/stored.json')\" = release:0.2.0 ]"
+: >"$work/calls"
+env PATH="$work/bin2:$PATH" "$writer" kind-test "$work/upgrade.json" >"$work/out" 2>&1
+check "rewrite: exit 0" [ "$?" -eq 0 ]
+check "rewrite: the existing record is replaced, not created" grep -q -- 'replace -f -' "$work/calls"
+check "rewrite: holds exactly the second run's values" \
+  eq "$(jq -cS '.data | .deviations |= fromjson | .skipped |= fromjson | .images |= fromjson' "$work/stored.json")" \
+  "$(jq -cS . "$work/upgrade.json")"
+check "rewrite: no value of the release record left" bash -c "! grep -q -e 'release:' -e '0\\.2\\.0' -e 'sha256:old' -e 'access-log' -e 'v0\\.18\\.0' '$work/stored.json'"
+
 if [ "$fails" -gt 0 ]; then
   echo "$fails check(s) failed" >&2
   exit 1

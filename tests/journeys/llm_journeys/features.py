@@ -1,8 +1,9 @@
 """features.toml: the feature list, the known failures, and the rules the
 collection hook enforces with them.
 
-features.toml has one table per feature ([F5] with title and tiers) and a
-reserved top-level key known_failures, which is not a feature.
+features.toml has one table per feature ([F5] with title, tiers and,
+optionally, release_stages) and a reserved top-level key known_failures,
+which is not a feature.
 """
 
 import tomllib
@@ -16,6 +17,7 @@ ReleaseStage = Literal["before", "after"]
 
 KNOWN_FAILURES_KEY = "known_failures"
 _TIERS = frozenset(get_args(Tier))
+_STAGES: tuple[ReleaseStage, ...] = get_args(ReleaseStage)  # ("before", "after"), in run order
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,9 @@ class Feature:
     id: str  # "F5"
     title: str
     tiers: tuple[Tier, ...]
+    # The stages of a release run the feature has tests in (Q96): ("before", "after")
+    # when the key is absent and tiers include "release"; () when tiers lack "release".
+    release_stages: tuple[ReleaseStage, ...]
 
 
 def _read(path: Path) -> dict:
@@ -47,8 +52,24 @@ def load_features(path: Path) -> dict[str, Feature]:
         unknown = [t for t in tiers if t not in _TIERS]
         if unknown:
             raise ValueError(f"{path}: {key} has unknown tiers {unknown}; allowed: {sorted(_TIERS)}")
-        features[key] = Feature(id=key, title=table["title"], tiers=tiers)
+        features[key] = Feature(
+            id=key, title=table["title"], tiers=tiers, release_stages=_release_stages(path, key, table, tiers)
+        )
     return features
+
+
+def _release_stages(path: Path, key: str, table: dict, tiers: tuple[Tier, ...]) -> tuple[ReleaseStage, ...]:
+    if "release_stages" not in table:
+        return _STAGES if "release" in tiers else ()
+    if "release" not in tiers:
+        raise ValueError(f"{path}: {key} has release_stages, but its tiers {list(tiers)} lack the release tier")
+    stages = tuple(table["release_stages"])
+    if not stages:
+        raise ValueError(f"{path}: {key} has an empty release_stages; leave the key out for both stages")
+    unknown = [s for s in stages if s not in _STAGES]
+    if unknown:
+        raise ValueError(f"{path}: {key} has unknown release_stages {unknown}; allowed: {list(_STAGES)}")
+    return stages
 
 
 def load_known_failures(path: Path) -> list[KnownFailure]:
@@ -103,18 +124,37 @@ def tiers_for(target: Literal["kind-dev", "nebari"], stage: ReleaseStage | None)
 
 
 def coverage_gaps(
-    features: Mapping[str, Feature], collected: Iterable[tuple[str, frozenset[Tier]]]
+    features: Mapping[str, Feature],
+    collected: Iterable[tuple[str, frozenset[Tier], frozenset[ReleaseStage]]],
 ) -> list[str]:
-    """One message per feature tier that has no collected test.
+    """One message per feature tier that has no collected test, and per stray stage.
 
-    collected holds (feature ID, tiers from the tier markers) per test.
+    collected holds (feature ID, tiers from the tier markers, stages from the
+    release markers) per test. In the release tier a feature needs a test for
+    each stage in its release_stages (Q96); a test marked for a stage its
+    feature does not list is reported too.
     """
     covered: set[tuple[str, str]] = set()
-    for feature_id, tiers in collected:
+    staged: set[tuple[str, str]] = set()
+    for feature_id, tiers, stages in collected:
         covered.update((feature_id, tier) for tier in tiers)
-    return [
-        f"{feature_id} ({feature.title}) has no test in tier {tier}"
-        for feature_id, feature in features.items()
-        for tier in feature.tiers
-        if (feature_id, tier) not in covered
-    ]
+        staged.update((feature_id, stage) for stage in stages)
+    gaps: list[str] = []
+    for feature_id, feature in features.items():
+        for tier in feature.tiers:
+            if tier == "release":
+                gaps += [
+                    f"{feature_id} ({feature.title}) has no test in tier release for stage {stage}"
+                    for stage in feature.release_stages
+                    if (feature_id, stage) not in staged
+                ]
+            elif (feature_id, tier) not in covered:
+                gaps.append(f"{feature_id} ({feature.title}) has no test in tier {tier}")
+        for stage in _STAGES:
+            if (feature_id, stage) in staged and stage not in feature.release_stages:
+                listed = ", ".join(feature.release_stages) or "none"
+                gaps.append(
+                    f'{feature_id} ({feature.title}) has a test marked release("{stage}"), '
+                    f"a stage its release_stages ({listed}) does not list"
+                )
+    return gaps

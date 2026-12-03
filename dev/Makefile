@@ -211,7 +211,11 @@ nebari-down: ## Destroy the nebari profile's NIC cluster (nic destroy at the tag
 # targets of their own: the phase 2 workflow runs nebari-pack-before, then the
 # sub-action in place of nebari-pack-apply, then nebari-pack-after. Each step
 # reads .nebari/run.env first. See nic/nebari-pack.sh. PACK_RELEASE=<version>
-# (the F13 starting point) is refused until Slice 13 builds it.
+# (the F13 starting point) installs the published chart at <version>: every
+# step first runs nic/pack-release-gate.sh, which refuses unless the tag
+# nebari-llm-serving-<version> has a versions.env whose AI_GATEWAY_VERSION and
+# GIE_VERSION match the working tree's, and nebari-pack-before also refuses a
+# cluster that is not fresh.
 PACK_RELEASE ?=
 
 nebari-pack: ## Install the pack on the nebari profile's NIC cluster at the commit (pushed to GitHub, chart and install files clean): before, apply, after

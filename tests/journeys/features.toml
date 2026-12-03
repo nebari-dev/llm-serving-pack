@@ -1,6 +1,10 @@
 # Features the journey suite proves. The committed copy of the spec's
 # Features table. IDs are stable and are never reused.
 #
+# release_stages (optional, on a feature in the release tier): the stages
+# of a release run the feature has tests in, from before and after. Absent
+# means both stages.
+#
 # known_failures: one entry per test node ID (relative to tests/journeys/),
 # with a required issue, a since date, and optional targets (default: every
 # target the test runs on). A listed test still runs. Each entry is a
@@ -34,7 +38,8 @@ targets = ["nebari"]
 
 [F1]
 title = "Install converges (all pack Argo Applications Healthy and Synced)"
-tiers = ["journey"]
+tiers = ["journey", "release"]
+release_stages = ["after"]  # Q96: F1 is checked after the upgrade, never before it
 
 [F2]
 title = "An LLMModel (mock vLLM) reaches Ready with both endpoint conditions True"

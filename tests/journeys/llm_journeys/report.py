@@ -70,6 +70,7 @@ class FeatureResult:
     known_passing_tests: tuple[str, ...]  # listed for this target and passing (Q63)
     issues: tuple[str, ...]
     messages: tuple[str, ...] = ()  # one per failing_tests entry, aligned with it (Q69)
+    missing_stages: tuple[ReleaseStage, ...] = ()  # release tier: stages in release_stages with no result (Q96)
 
 
 def _case_outcome(case: ET.Element) -> str:
@@ -172,21 +173,26 @@ def feature_results(
         known_passing = tuple(t for t, ok in passed_by_test.items() if ok and t in listed)
         issues = tuple(dict.fromkeys(listed[t].issue for t in known_failing))
 
-        missing_stage = False
+        # In the release tier every stage in the feature's release_stages needs a
+        # result (Q59, Q96): F13 both, F1 only after.
+        missing_stages: tuple[ReleaseStage, ...] = ()
         if "release" in tiers and "release" in feature.tiers:
-            missing_stage = not _STAGES <= {r.stage for r in mine}
+            seen = {r.stage for r in mine}
+            missing_stages = tuple(s for s in feature.release_stages if s not in seen)
 
         outcome: Outcome
         if failing:
             outcome = "failed"
-        elif not mine or missing_stage:  # before known failures: one stage alone never exits 0
+        elif not mine or missing_stages:  # before known failures: one stage alone never exits 0
             outcome = "not run"
         elif known_failing:
             outcome = "known failure"
         else:
             outcome = "passed"
         messages = tuple(message_by_test.get(t, "") for t in failing)
-        out.append(FeatureResult(feature, outcome, failing, known_failing, known_passing, issues, messages))
+        out.append(
+            FeatureResult(feature, outcome, failing, known_failing, known_passing, issues, messages, missing_stages)
+        )
     return out
 
 
@@ -225,8 +231,8 @@ def _notes(result: FeatureResult) -> str:
             "listed in known_failures but passed, remove the entry: " + ", ".join(result.known_passing_tests)
         )
     if result.outcome == "not run":
-        if "release" in result.feature.tiers:
-            notes.append("needs a result from both the before and the after stage")
+        if result.missing_stages:
+            notes.append("no result from the " + " and the ".join(result.missing_stages) + " stage")
         else:
             notes.append("no result in this run")
     return "; ".join(notes)

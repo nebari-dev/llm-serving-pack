@@ -3,7 +3,7 @@
 # them into the NIC kind cluster and record what the node holds (spec
 # "Images"; Q78, Q80, Q81, Q89).
 #
-#   dev/nic/build-images.sh <repo-root> <tag> <kind-cluster> <out-json>
+#   dev/nic/build-images.sh <repo-root> <tag> <kind-cluster> <out-json> [mock-vllm]
 #
 # The five first-party images the pack chart runs are built under the chart's
 # default repositories (ghcr.io/nebari-dev/llm-serving-pack/<name>:<tag>), so
@@ -21,13 +21,18 @@
 # node (`status.id`, `status.repoDigests`). Docker's own image ID is never
 # read: it never appears on the node (Q89). A node that reports another id
 # than the first node is refused.
+#
+# With the fifth argument `mock-vllm` (PACK_RELEASE mode, Q79) only mock-vllm
+# is built, loaded and recorded: the release chart runs its own pinned images,
+# and the test's models still run the mock.
 set -euo pipefail
 
 me="build-images.sh"
-if [ $# -ne 4 ]; then
-  echo "usage: $me <repo-root> <tag> <kind-cluster> <out-json>" >&2
+if [ $# -ne 4 ] && ! { [ $# -eq 5 ] && [ "$5" = mock-vllm ]; }; then
+  echo "usage: $me <repo-root> <tag> <kind-cluster> <out-json> [mock-vllm]" >&2
   exit 2
 fi
+only="${5:-}"
 root="$(cd "$1" && pwd)"
 tag="$2"
 cluster="$3"
@@ -53,6 +58,9 @@ images=(
   "app.kubernetes.io/instance=$release,app.kubernetes.io/component in (bootstrap,ensure-secret)|$ghcr/openmeter-setup:$tag|openmeter-setup/Dockerfile|"
   "app=mock-provider|mock-vllm:$tag|dev/mock-vllm/Dockerfile|dev/mock-vllm"
 )
+if [ "$only" = mock-vllm ]; then
+  images=("${images[@]: -1}")
+fi
 
 refs=()
 for entry in "${images[@]}"; do

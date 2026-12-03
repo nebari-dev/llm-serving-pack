@@ -482,7 +482,9 @@ target of its own (CI runs the first and the last around `add-software-pack`):
 
 Every step reads `dev/.nebari/run.env` first and stops, naming it and
 `dev/nic/write-run-env.sh`, when it is missing (run `make nebari-up`).
-`PACK_RELEASE=<version>` is not built yet and is refused.
+`PACK_RELEASE=<version>` installs a published release instead, as the
+starting point of the upgrade test (see "Test an upgrade from the previous
+release (F13)" below).
 
 The source check (`dev/nic/check-source.sh`) is the first thing it does,
 before anything is built or applied. It refuses, naming each finding, when
@@ -502,7 +504,7 @@ controller once more.
 ### Run the journey tier on it (`make nebari-test`)
 
 ```bash
-make nebari-test FEATURES=F1,F2,F3,F4,F5,F6,F7,F9,F10,F12,F14
+make nebari-test
 ```
 
 runs the journey suite's `journey` tier against the cluster of
@@ -511,10 +513,9 @@ Chromium where a test needs a user's token. It reads `dev/.nebari/run.env`
 first (and stops, naming it and `dev/nic/write-run-env.sh`, when it or a key
 is missing), then installs the `nebari_journeys` helpers at `NIC_TAG`, runs
 the suite's own unit tests (`pytest tests_lib`), and runs the tier through
-`run-suite.sh` with `--kube-context=kind-<project>`. `FEATURES` narrows it;
-without it every journey feature runs, and the collection fails while a
-feature (F13 today) has no test in the tier. It holds the same run lock as
-`make integration-test`, so one suite run at a time per checkout.
+`run-suite.sh` with `--kube-context=kind-<project>`. `FEATURES` narrows it
+(`FEATURES=F1,F3`); without it every journey feature runs. It holds the same
+run lock as `make integration-test`, so one suite run at a time per checkout.
 
 A test listed in `known_failures` that passes is a warning in the report, not
 a failure: remove its entry. The run writes `tests/journeys/results/`: the
@@ -523,6 +524,91 @@ pack's objects, the Applications and the provisioning record), and Playwright
 traces of failed browser tests under `playwright/`. A trace of a failed login
 holds the scratch user's password and any key minted in the page; both are
 deleted with the run's scratch objects, but keep the traces to yourself.
+
+### Test an upgrade from the previous release (F13)
+
+F13 checks that an install of the previous published release keeps working
+after an upgrade to your commit: a key made on the release still answers
+after the upgrade. It is two suite runs around the upgrade, joined by a state
+file.
+
+**Known gap: there is no release to start from yet.** F13 starts only from a
+release that installs the same gateway pins as your working tree: the
+release's own `versions.env`, read from its tag `nebari-llm-serving-<version>`,
+must have the same `AI_GATEWAY_VERSION` and `GIE_VERSION` (`GATEWAY_API_VERSION`
+and `ENVOY_GATEWAY_VERSION` are not compared: NIC supplies those). Releases up
+to and including 0.1.4, the latest today, have no `versions.env`, so
+`make nebari-pack PACK_RELEASE=0.1.4` is refused with
+`nebari-llm-serving-0.1.4 has no versions.env (Q82)`. Until a release is cut
+from `versions.env`, F13 cannot run; its tests, the gate and the two-stage
+flow are covered by unit and script tests only.
+
+Once such a release exists (say `0.2.0`), from the repository root on a
+fresh cluster: `PACK_RELEASE` refuses a cluster that already has the pack
+Application, or a provisioning record from a working-tree install, naming
+the cause; run `make -C dev nebari-down nebari-up` first.
+
+```bash
+# 0. A fresh NIC cluster.
+make -C dev nebari-down nebari-up
+
+# 1. Install the release (the published chart, its own images).
+make -C dev nebari-pack PACK_RELEASE=0.2.0
+
+# 2. The before stage: a scratch user, model and key on the release.
+. dev/nic/load-run-env.sh dev/.nebari
+cd tests/journeys
+PYTHONNOUSERSITE=1 pixi run --locked ./install-helpers.sh "$NIC_TAG"
+PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
+  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
+  --release-stage=before --state results/f13-state.json
+cd ../..
+
+# 3. The upgrade: a plain nebari-pack moves the same Application to your commit.
+make -C dev nebari-pack
+
+# 4. The after stage: the old key still works, F1 checks the upgraded install.
+cd tests/journeys
+PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
+  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
+  --release-stage=after --state results/f13-state.json
+```
+
+What `PACK_RELEASE=<version>` does differently: it first runs
+`dev/nic/pack-release-gate.sh`, which refuses a release with no
+`versions.env` or with different `AI_GATEWAY_VERSION` or `GIE_VERSION`,
+naming each difference. The source check still runs. The pack Application
+is the one `installation.md` 8.1 shows, the OCI chart
+`quay.io/nebari/charts` `nebari-llm-serving` at the version, with the values
+in `tests/journeys/install/values-release.yaml` (only keys that release
+knows) and the release chart's own images; only `mock-vllm` is built, for the
+test's model. The access-log step and the mock provider are skipped, and the
+provisioning record says `release:<version>` and lists what was skipped. The
+Application keeps its name, so step 3 replaces its source with the Git path
+at your commit in place, adds what the release skipped, and rewrites the
+record for the commit.
+
+Each stage keeps its own results under `tests/journeys/results/<stage>/`:
+`junit.xml`, `run-info.json` and `diagnostics/`. A stage run removes only its
+own directory, so the after stage leaves the before stage's evidence in
+place. The after stage's report merges both JUnit files, and F13 passes only
+with a passed result from each stage; F1 is judged from the after stage
+alone. The report of the before stage reads only its own file, so it lists
+F13 and F1 as `not run`; the before stage's exit status is therefore
+pytest's (0 when `test_upgrade_before` passed), and the after stage's is the
+merged report's. To build the merged report by hand:
+
+```bash
+cd tests/journeys
+PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.report --tier release \
+  --junit results/before/junit.xml --junit results/after/junit.xml \
+  --features features.toml --pins ../../versions.env --run-info results/after/run-info.json
+```
+
+The report shows the NIC tag of both runs. Keep `--state` outside
+`results/before/` and `results/after/`: each stage removes its own directory
+before it starts. The after test deletes the key, the model, the scratch user
+and the state file when it ends (`--keep` leaves them).
 
 ## 14. Tail logs
 

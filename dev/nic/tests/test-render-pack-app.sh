@@ -157,6 +157,83 @@ check "two arguments: usage error (exit 2)" [ "$?" -eq 2 ]
 "$render" "" "$domain" "$tag" "$out" >/dev/null 2>&1
 check "refused re-render leaves no stale file" bash -c "[ ! -e '$pack' ] && [ ! -e '$gie' ]"
 
+# --- PACK_RELEASE mode (Q79, Q93, Q95): a fifth argument, the release
+# version, makes the pack file the release-mode Application (the published OCI
+# chart at that version, as installation.md 8.1) with the minimal release
+# values; the GIE file is still at the commit.
+version="0.2.0"
+rel="$work/rel"
+"$render" "$sha" "$domain" "$tag" "$rel" "$version" >"$work/log" 2>&1
+rc=$?
+check "release: exit 0" [ "$rc" -eq 0 ] || sed 's/^/     out: /' "$work/log" >&2
+rpack="$rel/pack-application.yaml"
+rgie="$rel/gie-crds-application.yaml"
+check "release: both files, nothing else" eq "$(ls "$rel" 2>/dev/null | tr '\n' ' ')" "gie-crds-application.yaml pack-application.yaml "
+check "release: pack exactly one document" eq "$(yq ea '[.] | length' "$rpack")" "1"
+check "release: pack kind Application" eq "$(yq '.kind' "$rpack")" "Application"
+check "release: pack one spec.source, no spec.sources" eq "$(yq '.spec.source | type' "$rpack")/$(yq '.spec | has("sources")' "$rpack")" "!!map/false"
+check "release: OCI repository as installation.md 8.1" eq "$(yq '.spec.source.repoURL' "$rpack")" "quay.io/nebari/charts"
+check "release: chart nebari-llm-serving" eq "$(yq '.spec.source.chart' "$rpack")" "nebari-llm-serving"
+check "release: targetRevision is the release version" eq "$(yq '.spec.source.targetRevision' "$rpack")" "$version"
+check "release: no Git path" eq "$(yq '.spec.source | has("path")' "$rpack")" "false"
+check "release: no placeholder left" bash -c "! grep -q '%%' '$rpack'"
+check "release: rendered header names both inputs" \
+  bash -c "head -n1 '$rpack' | grep -qF 'from tests/journeys/install/pack-application-release.yaml and values-release.yaml'"
+for expr in .metadata .spec.project .spec.destination .spec.syncPolicy .spec.source.helm.releaseName; do
+  check "release: pack $expr as installation.md 8.1 (same Application name, Q93)" same_as_doc "$rpack" "$work/doc-pack.yaml" "$expr"
+done
+check "release: same Application name as the working-tree pack file" \
+  eq "$(yq '.metadata.name' "$rpack")" "$(yq '.metadata.name' "$work/out2/pack-application.yaml")"
+yq '.spec.source.helm.values' "$rpack" >"$work/rvalues.yaml"
+rv() { yq "$1" "$work/rvalues.yaml"; }
+check "release values: baseDomain" eq "$(rv '.platform.baseDomain')" "$domain"
+check "release values: clusterIssuer nebari-ca-issuer (deviation 3)" eq "$(rv '.platform.tls.clusterIssuer')" "nebari-ca-issuer"
+check "release values: storage class standard (deviation 4)" eq "$(rv '.defaults.storage.storageClassName')" "standard"
+check "release values: OIDC issuer" eq "$(rv '.auth.oidc.issuerURL')" "https://keycloak.$domain/realms/nebari"
+check "release values: frontend Keycloak URL" eq "$(rv '.frontend.keycloak.url')" "https://keycloak.$domain"
+check "release values: key-manager host" eq "$(rv '.keyManager.nebariApp.hostname')" "llm-keys.$domain"
+check "release values: key-manager JWKS from the in-cluster Keycloak" eq "$(rv '.keyManager.keycloak.url')" "$kc"
+check "release values: no image override (the release chart's pinned images, Q79)" \
+  eq "$(rv '[.. | select(type == "!!map" and has("image"))] | length')" "0"
+check "release values: the image tag appears nowhere" bash -c "! grep -qF -- '$tag' '$rpack'"
+check "release values: no usage or OpenMeter (a feature the release may lack, Q79)" \
+  eq "$(rv 'has("usage") or has("openmeter")')" "false"
+check "release values: no webhook issuer (0.1.4 has no such key)" eq "$(rv '.operator | has("webhook")')" "false"
+check "release values: no in-cluster JWKS URL keys 0.1.4 lacks" \
+  eq "$(rv '(.auth.oidc | has("jwksURL"))')" "false"
+# Only keys the chart knows: every leaf path of the release values is a path
+# of the chart's values.yaml at this commit (the keys the next release ships).
+chart_paths="$(yq -o json '.' "$repo/charts/nebari-llm-serving/values.yaml" |
+  jq -r 'paths | map(tostring) | join(".")' | sort -u)"
+unknown="$(yq -o json '.' "$work/rvalues.yaml" | jq -r 'paths(scalars) | map(tostring) | join(".")' |
+  sort -u | comm -23 - <(printf '%s\n' "$chart_paths"))"
+check "release values: every key is a chart value" eq "$unknown" ""
+check "release: GIE file at the commit, not the release" eq "$(yq '.spec.source.targetRevision' "$rgie")" "$sha"
+check "release: GIE file the same as the working-tree render" cmp -s "$rgie" "$work/out2/gie-crds-application.yaml"
+if helm template nebari-llm-serving "$repo/charts/nebari-llm-serving" \
+  --namespace "$(yq '.spec.destination.namespace' "$rpack")" -f "$work/rvalues.yaml" >/dev/null 2>"$work/helm.err"; then
+  pass "release: the chart at this commit renders with the release values"
+else
+  fail "release: the chart at this commit renders with the release values: $(cat "$work/helm.err")"
+fi
+"$render" "$sha" "$domain" "$tag" "$work/rel2" "$version" >/dev/null 2>&1
+check "release: same inputs, same bytes" cmp -s "$rpack" "$work/rel2/pack-application.yaml"
+refused_release() { # refused_release NAME VERSION
+  local d="$work/refused-rel-$RANDOM"
+  "$render" "$sha" "$domain" "$tag" "$d" "$2" >"$work/log" 2>&1
+  local r=$?
+  check "$1: refused (exit 1)" [ "$r" -eq 1 ]
+  check "$1: nothing written" bash -c "[ ! -e '$d/pack-application.yaml' ] && [ ! -e '$d/gie-crds-application.yaml' ]"
+}
+refused_release "release version with a v prefix" "v0.2.0"
+refused_release "release version with a slash" "0.2/0"
+refused_release "release version a branch name" "main"
+"$render" "$sha" "$domain" "$tag" "$work/six" "$version" extra >/dev/null 2>&1
+check "six arguments: usage error (exit 2)" [ "$?" -eq 2 ]
+# A refused release render removes what an earlier render left.
+"$render" "$sha" "$domain" "$tag" "$rel" "v0.2.0" >/dev/null 2>&1
+check "refused release re-render leaves no stale file" bash -c "[ ! -e '$rpack' ] && [ ! -e '$rgie' ]"
+
 # --- nothing is written under tests/journeys/install
 check "tests/journeys/install unchanged" eq "$(snapshot)" "$before"
 

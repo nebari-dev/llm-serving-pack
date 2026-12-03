@@ -10,7 +10,8 @@ take the session lease (R6-F9), run preflight once under it and sweep what
 crashed runs left behind. Per-test objects are made by factories (scratch_user,
 scratch_model, api_key) and removed at teardown unless --keep is given.
 pytest_sessionfinish writes results/run-info.json, also when the target
-could not be opened.
+could not be opened; a --release-stage run writes results/<stage>/run-info.json,
+so the after stage keeps the before stage's (R12-F3).
 """
 
 import json
@@ -101,13 +102,18 @@ def _read_markers(item: pytest.Item, node_id: str, features) -> tuple[dict | Non
             problems.append(f'{node_id}: the release marker takes one stage, release("before") or release("after")')
         else:
             stage = next(iter(stages))
+            if feature is not None and stage not in features[feature].release_stages:
+                listed = ", ".join(features[feature].release_stages) or "none"
+                problems.append(
+                    f'{node_id}: marked release("{stage}"), a stage {feature}\'s release_stages ({listed}) does not list'
+                )
 
     if problems:
         return None, problems
     return {"node_id": node_id, "feature": feature, "tiers": frozenset(tiers), "stage": stage}, []
 
 
-def _feature_filter(config: pytest.Config, features, selected_tiers) -> frozenset[str] | None:
+def _feature_filter(config: pytest.Config, features, selected_tiers, stage=None) -> frozenset[str] | None:
     raw = config.getoption("--feature")
     if raw is None:
         return None
@@ -122,6 +128,11 @@ def _feature_filter(config: pytest.Config, features, selected_tiers) -> frozense
                 f"--feature {feature_id} is not in the {' or '.join(sorted(selected_tiers))} tier "
                 f"this run selects; its tiers are {', '.join(features[feature_id].tiers)}"
             )
+        if stage is not None and stage not in features[feature_id].release_stages:
+            raise pytest.UsageError(
+                f"--feature {feature_id} is not in the {stage} stage this run selects; "
+                f"its release_stages are {', '.join(features[feature_id].release_stages) or 'none'}"
+            )
     return wanted
 
 
@@ -133,7 +144,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
     features = load_features(FEATURES_TOML)
     selected_tiers = tiers_for(target, stage) if target is not None else None
-    only = _feature_filter(config, features, selected_tiers)
+    only = _feature_filter(config, features, selected_tiers, stage)
 
     suite = [item for item in items if Path(item.path).resolve().is_relative_to(JOURNEYS_DIR)]
 
@@ -153,7 +164,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     }
     problems = known_failure_problems(load_known_failures(FEATURES_TOML), collected_targets)
     if only is None and stage is None:  # unfiltered runs only
-        problems += coverage_gaps(features, ((found["feature"], found["tiers"]) for found in info.values()))
+        problems += coverage_gaps(
+            features,
+            ((found["feature"], found["tiers"], frozenset({found["stage"]} - {None})) for found in info.values()),
+        )
     if problems:
         pytest.exit("collection failed:\n  " + "\n  ".join(problems), returncode=pytest.ExitCode.INTERRUPTED)
 
@@ -181,8 +195,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         item.user_properties.append(("nodeid", found["node_id"]))
         item.user_properties.append(("feature", found["feature"]))
         item.user_properties.append(("tiers", ",".join(sorted(found["tiers"]))))
-        if found["stage"] is not None:
-            item.user_properties.append(("stage", found["stage"]))
+        # Only a --release-stage run is a stage: a journey run of a test also
+        # marked release("after") (F1, Q96) is not an after-stage result.
+        if stage is not None:
+            item.user_properties.append(("stage", stage))
 
 
 # Session fixtures.
@@ -230,6 +246,12 @@ def _component_versions(apps) -> dict[str, str | None]:
 def target(request, cluster, tmp_path_factory):
     """The Target, held under the session lease for the whole run, preflight-checked once under it."""
     config = request.config
+    # The before run's NIC tag (Q91), read before any test runs: test_upgrade_after
+    # deletes the state file. A missing or malformed file fails the session here,
+    # naming the path: it is the after stage's prerequisite.
+    if config.getoption("--release-stage") == "after":
+        before_nic_tag = read_state(Path(config.getoption("--state"))).nic_tag
+        config.stash.setdefault(RUN_INFO_KEY, {})["before_nic_tag"] = before_nic_tag
     with open_target(
         config.getoption("--target"),
         config.getoption("--kube-context"),
@@ -528,16 +550,6 @@ def _helper() -> dict | None:
         return None
 
 
-def _before_nic_tag(config: pytest.Config) -> str | None:
-    if config.getoption("--release-stage") != "after" or config.getoption("--state") is None:
-        return None
-    try:
-        return read_state(Path(config.getoption("--state"))).nic_tag
-    except (OSError, ValueError) as error:
-        log.warning("run-info.json: no before_nic_tag: %s", error)
-        return None
-
-
 def pytest_sessionfinish(session: pytest.Session, exitstatus) -> None:
     config = session.config
     name = config.getoption("--target")
@@ -557,12 +569,14 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus) -> None:
         "nic_tag": learned.get("nic_tag"),
         "chart_revision": learned.get("chart_revision"),
         "gie_revision": learned.get("gie_revision"),
-        "before_nic_tag": _before_nic_tag(config),
+        "before_nic_tag": learned.get("before_nic_tag"),
         "helper": _helper(),
         "components": learned.get("components"),
         "deviations": deviations,
         "keycloak_admin_retries": list(learned.get("keycloak_admin_retries", ())),
         "error": learned.get("error"),
     }
-    RESULTS_DIR.mkdir(exist_ok=True)
-    RUN_INFO.write_text(json.dumps(run_info, indent=2) + "\n")
+    stage = config.getoption("--release-stage")
+    path = RUN_INFO if stage is None else RESULTS_DIR / stage / RUN_INFO.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(run_info, indent=2) + "\n")
