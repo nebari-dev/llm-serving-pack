@@ -488,7 +488,8 @@ The source check (`dev/nic/check-source.sh`) is the first thing it does,
 before anything is built or applied. It refuses, naming each finding, when
 `HEAD` is not fetchable by its SHA from the repository the pack Application
 names (`https://github.com/nebari-dev/llm-serving-pack.git`; a commit on a
-fork counts only once a pull request from it is open there), or when the
+fork counts once a pull request from it has been opened there, and still
+counts after that pull request is closed), or when the
 working tree differs from `HEAD` under `charts/nebari-llm-serving` or
 `tests/journeys/install` (an untracked file there counts). Changes elsewhere,
 edits and new untracked files alike, are allowed: they are built into the

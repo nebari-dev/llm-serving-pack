@@ -12,10 +12,11 @@
 #     differs from <sha> (an edit, staged or not, a deletion, or an untracked
 #     file; ignored files do not count, so the run directory dev/.nebari/ never
 #     does);
-#   - <sha> cannot be fetched by its SHA from <repo-url>. A fork commit with no
-#     pull request open on <repo-url> is not served and is refused; once a pull
-#     request from it is open, GitHub serves it through refs/pull/<n>/head and
-#     it passes (user decision after DR35, 2026-12-01).
+#   - <sha> cannot be fetched by its SHA from <repo-url>. A fork commit that
+#     has never been in a pull request on <repo-url> is not served and is
+#     refused; a commit from a pull request, open or closed, is served by
+#     GitHub through refs/pull/<n>/head and passes (user decision after DR35,
+#     2026-12-01).
 # A dirty tree anywhere else passes. Exit 0 when it passes, 1 when it refuses,
 # 2 for a usage error.
 #
@@ -71,7 +72,7 @@ else
       git -C "$probe" -c credential.helper= fetch --quiet --no-tags --no-write-fetch-head \
         --depth=1 --filter=tree:0 "$url" "$sha" 2>&1
   )"; then
-    finding "commit $sha cannot be fetched from $url (not pushed there; a fork commit is served only once a pull request from it is open there); push it to $url, or open the pull request, first. git said: $(grep -v '^warning:' <<<"$fetch_err" | tail -n 1)"
+    finding "commit $sha cannot be fetched from $url (not pushed there; a fork commit is served only once a pull request from it has been opened there, open or closed); push it to $url, or open the pull request, first. git said: $(grep -v '^warning:' <<<"$fetch_err" | tail -n 1)"
   fi
 fi
 
