@@ -1,6 +1,6 @@
 module github.com/nebari-dev/nebari-llm-serving-pack/shared
 
-go 1.25.8
+go 1.26.10
 
 require (
 	github.com/golang-jwt/jwt/v5 v5.3.1
