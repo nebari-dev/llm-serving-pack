@@ -42,6 +42,10 @@ spec:
                   name: {{ .Values.auth.oidc.existingSecret | default (printf "%s-oidc-client" (include "nebari-llm-serving.keyManagerNebariAppName" .)) }}
                   key: issuer-url
             {{- end }}
+            {{- if .Values.auth.oidc.jwksURL }}
+            - name: LLM_OIDC_JWKS_URL
+              value: {{ .Values.auth.oidc.jwksURL | quote }}
+            {{- end }}
             - name: LLM_OIDC_GROUPS_CLAIM
               value: {{ .Values.auth.oidc.groupsClaim | quote }}
             - name: LLM_OIDC_GROUPS_CLAIM_FORM

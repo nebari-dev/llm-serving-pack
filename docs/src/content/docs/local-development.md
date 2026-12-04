@@ -22,7 +22,7 @@ Install the following tools before proceeding:
 - [kubectl](https://kubernetes.io/docs/tasks/tools/)
 - [helm](https://helm.sh/docs/intro/install/) v3.12+
 - [Docker](https://docs.docker.com/get-docker/) (or compatible container runtime)
-- [Go](https://go.dev/doc/install) 1.25+ (the key manager requires 1.25; the operator requires 1.24 - each builds with the version pinned in its own `go.mod`)
+- [Go](https://go.dev/doc/install) 1.26.10+ (the key manager, the `shared` module, the usage console and openmeter-setup require 1.26.10; the operator requires 1.24.5 - each builds with the version pinned in its own `go.mod`)
 
 ## 1. Clone the repo
 
@@ -304,10 +304,46 @@ curl --resolve llm.local:48443:127.0.0.1 --cacert /tmp/llm-ca.crt https://llm.lo
 and the usage console (and removes them if they are installed). It exists for
 benchmarking: usage metering is not served then.
 
+**Running the suite.** `make integration-test` (`FEATURES=F4,F8` narrows it)
+runs the integration tier on this profile and prints a report by feature. JUnit
+and `run-info.json` land in `tests/journeys/results/`. Every run also writes
+`tests/journeys/results/diagnostics/` after pytest and before the report,
+whatever the tests did: the logs, current and previous container, of the
+operator, key manager, usage console, usage collector, `envoy-gateway`,
+`ai-gateway-controller` and gateway proxy pods (`logs/<component>/`), the
+cluster events, the LLMModel, PassthroughModel, SecurityPolicy, HTTPRoute and
+Argo CD Application objects (`objects/`), and the provisioning record. No
+Secret is read. It collects only from a context the suite itself accepts (a
+`kind-*` context with a loopback API server); for any other it writes
+`not-collected.txt` saying why. `index.txt` lists each item as `ok`, `absent`, `failed` or
+`timeout`. A run removes the directory first, so what you find there is from
+the last run. Collecting never changes the run's exit code, and each `kubectl`
+call is stopped after 10 seconds (`COLLECT_DIAGNOSTICS_TIMEOUT`), so a broken
+cluster still gets its report. To collect by hand:
+
+```bash
+../tests/journeys/collect-diagnostics.sh kind-llm-serving-test /tmp/diagnostics
+```
+
+**The feature targets.** `make test-auth` (F4), `make test-model-scope` (F8),
+`make usage-e2e` (F10 and F12) and `make usage-forgery-check` (F14) run their
+features through the same suite run and report. Each first runs
+`make profile-check`, and `make integration-up` when the profile is not up, so
+they also work from a cluster in dev mode. They switch the
+cluster to the integration profile and leave it there: they no longer put dev
+mode back when they finish. `make deploy` switches back (below).
+
+One suite run at a time per checkout: a second `make integration-test` or
+feature target started while one is running stops at once with
+`another journey run in this checkout holds ...`, before it touches the helper
+package, the cluster or `results/`. The lock goes away when the first run ends,
+however it ends.
+
 **Switching back to dev mode.** The profile replaces the dev-mode key manager
-that `run-dev` relies on. `make deploy` applies the base manifests again, which
-puts the operator and key manager back in dev mode (`LLM_DEV_MODE=true`).
-`make deploy-keycloak` removes the Keycloak issuer pin.
+that `run-dev` relies on, and the four feature targets leave the cluster on
+it. `make deploy` applies the base manifests again, which puts the operator and
+key manager back in dev mode (`LLM_DEV_MODE=true`). `make deploy-keycloak`
+removes the Keycloak issuer pin.
 
 ## 12. Real-auth mode for the SPA login (`make spa-real-auth`)
 
@@ -329,9 +365,255 @@ mode, trusting the issuer `http://localhost:8180` that
 `make integration-up`, the rest of that profile stays (the operator on the
 shared Gateway with usage metering, the access log, the ClientTrafficPolicy,
 the usage collector and the mock provider), and `make integration-up` switches
-the two back. `make deploy` returns the key manager to dev mode. `make test-auth KEEP_AUTH=1` still works for now.
+the two back. `make deploy` returns the key manager to dev mode. `make test-auth`
+does not leave this mode behind: it runs the suite on the integration profile,
+and with `KEEP_AUTH` set it prints a pointer to `make spa-real-auth` and exits
+non-zero.
 
-## 13. Tail logs
+## 13. A local NIC cluster (`make nebari-up`)
+
+The journey suite's `nebari` profile runs on a local Nebari cluster made by
+NIC (nebari-infrastructure-core), not on the dev kind cluster. It needs the
+`nic` prerequisites (Docker), `gh` (logged in), `yq` (mikefarah v4) and `kind`.
+
+```bash
+make nebari-up
+```
+
+- resolves the NIC release tag once: the latest release, or `NIC_VERSION=<tag>`
+  when set (an emergency pin; the run records it as a deviation)
+- downloads that release's `nic` binary with `gh release download` into
+  `dev/.nebari/nic/<tag>/`, after checking the tarball against the release's
+  `checksums.txt`
+- runs `nic deploy -f dev/nic/nic-config.yaml`: NIC's local kind provider and local
+  repository provider, project `llm-nebari`, domain `nebari.local`. The same
+  file is the config CI hands to `deploy-nebari-action`, so both make the same
+  cluster: kind cluster `llm-nebari`, kube context `kind-llm-nebari`, GitOps repo
+  `~/.nic/gitops/llm-nebari`, the gateway on `127.0.0.1:80` and `:443`
+- waits for NIC to converge, as `deploy-nebari-action` does in CI: every
+  10 s it reads NIC's Argo CD Applications, and it returns once `nebari-root`
+  is Synced and every Application is Healthy for 3 polls in a row. It waits
+  up to `NIC_WAIT_TIMEOUT` seconds (default 1200) and prints how long it took;
+  at the timeout it fails, naming each Application that has not converged
+  with its sync and health. Applications that are Healthy but OutOfSync
+  (`gateway-config` and `httproutes` on NIC v0.19.0) do not hold it up; it
+  names them
+- writes `dev/.nebari/run.env`, the record every later `nebari` step reads:
+  `NIC_TAG`, `NIC_DOMAIN`, `NIC_PROJECT` and `NIC_VERSION_OVERRIDE` (the pin,
+  empty without one)
+
+It stops first when something already listens on `127.0.0.1:80` or
+`127.0.0.1:443` (only that address counts: a VPN listening on its own
+interface does not), unless the kind cluster `llm-nebari` already exists, in
+which case `nic deploy` reuses it. A second `make nebari-up` at the same NIC
+tag is safe.
+
+`nic deploy` writes NIC's own manifests only into a GitOps repo it has not
+bootstrapped yet, so a kept repo would keep the old tag's platform. For that
+reason `make nebari-up` also stops, before it deploys anything, when
+`~/.nic/gitops/llm-nebari` exists but the cluster does not (remove the
+directory for a clean start), and when the cluster exists and `run.env` records
+another NIC tag than the one just resolved (run `make nebari-down` and remove
+the directory first). It removes `run.env` before `nic deploy` and writes it
+only after the wait, so a failed deploy or a cluster that did not converge
+leaves none behind. Running `make nebari-up` again on that cluster deploys and
+waits again.
+
+`dev/.nebari/` is git-ignored. `nic deploy`, like `kind create cluster`, adds
+the context `kind-llm-nebari` to the kubeconfig in use and makes it current. To
+keep it out of your default kubeconfig, run with `KUBECONFIG=<file>` and use
+the same file for the later targets.
+
+```bash
+make nebari-down
+```
+
+destroys the cluster (`nic destroy --auto-approve`, with the `nic` of the tag
+in `run.env`) and removes `run.env`. It refuses when `run.env` names another
+project than `dev/nic/nic-config.yaml`. NIC leaves `~/.nic/gitops/llm-nebari`
+in place; the target prints its path and the `rm -rf` that removes it, which
+the next `make nebari-up` needs.
+
+Without `run.env` (a `nic deploy` or a wait that failed) `make nebari-down`
+has no NIC tag to destroy with and refuses. Remove that cluster by hand, as its
+message says:
+
+```bash
+kind delete cluster --name llm-nebari
+rm -rf ~/.nic/gitops/llm-nebari
+```
+
+### Install the pack on it (`make nebari-pack`)
+
+```bash
+make nebari-pack
+```
+
+installs the pack the way `deploy-nebari-action`'s `add-software-pack` does:
+Argo CD pulls the chart from the pack's GitHub repository at your `HEAD`
+commit, so that commit must be on GitHub first. Besides the tools above it
+needs `jq` and `openssl`. It runs three steps, each a
+target of its own (CI runs the first and the last around `add-software-pack`):
+
+- `make nebari-pack-before`: removes the rendered files of an earlier run
+  (so a refused run leaves nothing for `make nebari-pack-apply` to apply),
+  the source check (below), then renders the pack
+  Application and the GIE CRDs Application at `HEAD` into `dev/.nebari/`;
+  applies the AI Gateway Applications (`examples/envoy-ai-gateway.yaml`) and
+  the GIE CRDs Application; commits the envoy-gateway values overlay and the
+  access-log entry to `~/.nic/gitops/llm-nebari` (only when they changed,
+  unsigned, as `llm-serving-pack journeys <journeys@nebari.invalid>`, so no
+  git identity of yours is needed),
+  refreshes each and waits until the cluster holds it; makes sure the
+  Keycloak group `llm` exists; builds the operator, key-manager, frontend,
+  usage-console, openmeter-setup and mock-vllm images from the working tree,
+  tagged `<sha>`, or `<sha>-dirty-<hash>` when the working tree has any
+  change (a tracked edit or an untracked file that is not git-ignored), and
+  loads them into the kind cluster; writes the provisioning record
+  (ConfigMap `llm-journeys/provision`); prints the deviations from
+  `installation.md` it recorded
+- `make nebari-pack-apply`: applies the rendered pack Application with a sync
+  request, as `add-software-pack` does; it does not wait
+- `make nebari-pack-after`: once the pack's namespace and operator are up,
+  deploys the mock provider and its PassthroughModel; then waits (up to
+  `NEBARI_PACK_WAIT_TIMEOUT`, 600 s) for the Applications to be Synced and
+  Healthy with no sync still running or requested, and the pack and GIE CRDs
+  Applications synced at the rendered commit (on a second run at a new
+  commit, Argo CD reports the old commit as Synced for a while), and prints
+  their state and the deviations. It exits 0 even when they have not converged:
+  the journey suite's F1 reports that
+
+Every step reads `dev/.nebari/run.env` first and stops, naming it and
+`dev/nic/write-run-env.sh`, when it is missing (run `make nebari-up`).
+`PACK_RELEASE=<version>` installs a published release instead, as the
+starting point of the upgrade test (see "Test an upgrade from the previous
+release (F13)" below).
+
+The source check (`dev/nic/check-source.sh`) is the first thing it does,
+before anything is built or applied. It refuses, naming each finding, when
+`HEAD` is not fetchable by its SHA from the repository the pack Application
+names (`https://github.com/nebari-dev/llm-serving-pack.git`; a commit on a
+fork counts once a pull request from it has been opened there, and still
+counts after that pull request is closed), or when the
+working tree differs from `HEAD` under `charts/nebari-llm-serving` or
+`tests/journeys/install` (an untracked file there counts). Changes elsewhere,
+edits and new untracked files alike, are allowed: they are built into the
+images and make the image tag `<sha>-dirty-<hash>`. To test a change to the chart or the
+install files, commit and push it. The rendered files in `dev/.nebari/` are
+git-ignored and never make the tree dirty, so a second `make nebari-pack`
+runs; it makes no new GitOps commit and restarts the Envoy Gateway
+controller once more.
+
+### Run the journey tier on it (`make nebari-test`)
+
+```bash
+make nebari-test
+```
+
+runs the journey suite's `journey` tier against the cluster of
+`make nebari-up` and `make nebari-pack`, through the real Keycloak login in
+Chromium where a test needs a user's token. It reads `dev/.nebari/run.env`
+first (and stops, naming it and `dev/nic/write-run-env.sh`, when it or a key
+is missing), then installs the `nebari_journeys` helpers at `NIC_TAG`, runs
+the suite's own unit tests (`pytest tests_lib`), and runs the tier through
+`run-suite.sh` with `--kube-context=kind-<project>`. `FEATURES` narrows it
+(`FEATURES=F1,F3`); without it every journey feature runs. It holds the same
+run lock as `make integration-test`, so one suite run at a time per checkout.
+
+A test listed in `known_failures` that passes is a warning in the report, not
+a failure: remove its entry. The run writes `tests/journeys/results/`: the
+JUnit file, `run-info.json`, the report, `diagnostics/` (pod logs, events, the
+pack's objects, the Applications and the provisioning record), and Playwright
+traces of failed browser tests under `playwright/`. A trace of a failed login
+holds the scratch user's password and any key minted in the page; both are
+deleted with the run's scratch objects, but keep the traces to yourself.
+
+### Test an upgrade from the previous release (F13)
+
+F13 checks that an install of the previous published release keeps working
+after an upgrade to your commit: a key made on the release still answers
+after the upgrade. It is two suite runs around the upgrade, joined by a state
+file.
+
+**Known gap: there is no release to start from yet.** F13 starts only from a
+release that installs the same gateway pins as your working tree: the
+release's own `versions.env`, read from its tag `nebari-llm-serving-<version>`,
+must have the same `AI_GATEWAY_VERSION` and `GIE_VERSION` (`GATEWAY_API_VERSION`
+and `ENVOY_GATEWAY_VERSION` are not compared: NIC supplies those). Releases up
+to and including 0.1.4, the latest today, have no `versions.env`, so
+`make nebari-pack PACK_RELEASE=0.1.4` is refused with
+`nebari-llm-serving-0.1.4 has no versions.env (Q82)`. Until a release is cut
+from `versions.env`, F13 cannot run; its tests, the gate and the two-stage
+flow are covered by unit and script tests only.
+
+Once such a release exists (say `0.2.0`), from the repository root on a
+fresh cluster: `PACK_RELEASE` refuses a cluster that already has the pack
+Application, or a provisioning record from a working-tree install, naming
+the cause; run `make -C dev nebari-down nebari-up` first.
+
+```bash
+# 0. A fresh NIC cluster.
+make -C dev nebari-down nebari-up
+
+# 1. Install the release (the published chart, its own images).
+make -C dev nebari-pack PACK_RELEASE=0.2.0
+
+# 2. The before stage: a scratch user, model and key on the release.
+. dev/nic/load-run-env.sh dev/.nebari
+cd tests/journeys
+PYTHONNOUSERSITE=1 pixi run --locked ./install-helpers.sh "$NIC_TAG"
+PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
+  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
+  --release-stage=before --state results/f13-state.json
+cd ../..
+
+# 3. The upgrade: a plain nebari-pack moves the same Application to your commit.
+make -C dev nebari-pack
+
+# 4. The after stage: the old key still works, F1 checks the upgraded install.
+cd tests/journeys
+PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
+  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
+  --release-stage=after --state results/f13-state.json
+```
+
+What `PACK_RELEASE=<version>` does differently: it first runs
+`dev/nic/pack-release-gate.sh`, which refuses a release with no
+`versions.env` or with different `AI_GATEWAY_VERSION` or `GIE_VERSION`,
+naming each difference. The source check still runs. The pack Application
+is the one `installation.md` 8.1 shows, the OCI chart
+`quay.io/nebari/charts` `nebari-llm-serving` at the version, with the values
+in `tests/journeys/install/values-release.yaml` (only keys that release
+knows) and the release chart's own images; only `mock-vllm` is built, for the
+test's model. The access-log step and the mock provider are skipped, and the
+provisioning record says `release:<version>` and lists what was skipped. The
+Application keeps its name, so step 3 replaces its source with the Git path
+at your commit in place, adds what the release skipped, and rewrites the
+record for the commit.
+
+Each stage keeps its own results under `tests/journeys/results/<stage>/`:
+`junit.xml`, `run-info.json` and `diagnostics/`. A stage run removes only its
+own directory, so the after stage leaves the before stage's evidence in
+place. The after stage's report merges both JUnit files, and F13 passes only
+with a passed result from each stage; F1 is judged from the after stage
+alone. The report of the before stage reads only its own file, so it lists
+F13 and F1 as `not run`; the before stage's exit status is therefore
+pytest's (0 when `test_upgrade_before` passed), and the after stage's is the
+merged report's. To build the merged report by hand:
+
+```bash
+cd tests/journeys
+PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.report --tier release \
+  --junit results/before/junit.xml --junit results/after/junit.xml \
+  --features features.toml --pins ../../versions.env --run-info results/after/run-info.json
+```
+
+The report shows the NIC tag of both runs. Keep `--state` outside
+`results/before/` and `results/after/`: each stage removes its own directory
+before it starts. The after test deletes the key, the model, the scratch user
+and the state file when it ends (`--keep` leaves them).
+
+## 14. Tail logs
 
 You can tail logs from either component while working:
 
@@ -340,7 +622,7 @@ make logs-operator
 make logs-key-manager
 ```
 
-## 14. Run unit tests
+## 15. Run unit tests
 
 Run the operator and key manager tests directly without a cluster:
 
@@ -349,7 +631,7 @@ cd operator && make test
 cd key-manager && go test ./...
 ```
 
-## 15. Cleanup
+## 16. Cleanup
 
 When you are done, delete the kind cluster:
 

@@ -50,7 +50,8 @@ const (
 	// separate from the endpoint conditions because it comes from a different
 	// CRD bundle: a cluster can have the AI Gateway CRDs and not the Inference
 	// Extension's, and the llm-d End-Point Picker crashloops without
-	// InferencePool while routing looks fine.
+	// InferencePool while routing looks fine. After a successful apply it stays
+	// Unknown until the picker Deployment has a ready replica (#283).
 	CondInferencePoolReady = "InferencePoolReady"
 )
 
@@ -65,6 +66,14 @@ const (
 	routePendingRequeue          = 5 * time.Second
 	routeStatusUnreadableRequeue = 15 * time.Second
 	// RouteNotAccepted reuses applyFailedRequeue (1 min); it gets no constant.
+
+	// EndpointPickerPending is Unknown: the InferencePool applied but its
+	// endpoint picker has no ready replica yet. It holds a Ready LLMModel at
+	// Starting and does not count as a failure. The LLMModel owns the picker
+	// Deployment, so its readiness already triggers a reconcile; the requeue is
+	// a fallback at the 15 s a Starting model waits in step 10.
+	reasonEndpointPickerPending  = "EndpointPickerPending"
+	endpointPickerPendingRequeue = 15 * time.Second
 
 	// applyFailedRequeue is how long to wait before retrying a gateway apply
 	// that failed for a reason other than a missing CRD.
@@ -137,6 +146,8 @@ func gatewayRequeue(conds []metav1.Condition) time.Duration {
 		switch c.Reason {
 		case reasonRoutePending:
 			ds = append(ds, routePendingRequeue)
+		case reasonEndpointPickerPending:
+			ds = append(ds, endpointPickerPendingRequeue)
 		case reasonGatewayCRDUnavailable:
 			ds = append(ds, gatewayCRDRequeue)
 		case reasonRouteStatusUnreadable:
@@ -168,6 +179,23 @@ func shortestRequeue(ds ...time.Duration) time.Duration {
 func phaseWithGatewayFailure(phase llmv1alpha1.LLMModelPhase, conds []metav1.Condition) llmv1alpha1.LLMModelPhase {
 	if phase == llmv1alpha1.PhaseReady && hasGatewayFailure(conds) {
 		return llmv1alpha1.PhaseDegraded
+	}
+	return phase
+}
+
+// phaseWithEndpointPickerPending holds a Ready model at Starting while its
+// endpoint picker has no ready replica. The pods serve, but Envoy's ext_proc
+// call to the picker fails closed, so every request to the model gets a 500
+// until the picker answers (#283). Run it after the failure rules: a model
+// they already moved out of Ready keeps the phase they chose.
+func phaseWithEndpointPickerPending(phase llmv1alpha1.LLMModelPhase, conds []metav1.Condition) llmv1alpha1.LLMModelPhase {
+	if phase != llmv1alpha1.PhaseReady {
+		return phase
+	}
+	for _, c := range conds {
+		if c.Type == CondInferencePoolReady && c.Reason == reasonEndpointPickerPending {
+			return llmv1alpha1.PhaseStarting
+		}
 	}
 	return phase
 }

@@ -132,7 +132,7 @@ python3 -I - "$WORK/images.json" ${SKIPPED[@]+"${SKIPPED[@]}"} > "$WORK/record.j
 import json, sys
 with open(sys.argv[1]) as f:
     images = json.load(f)
-print(json.dumps({"mode": "working-tree", "nic_tag": "", "deviations": [],
+print(json.dumps({"mode": "working-tree", "nic_tag": "", "chart_revision": "", "gie_revision": "", "deviations": [],
                   "skipped": sys.argv[2:], "images": images}))
 PY
 ./write-provision-record.sh "$CONTEXT" "$WORK/record.json"
@@ -207,8 +207,8 @@ restart_if_stale "$NS" mock-provider app=mock-provider
 # --- 5. gateway: access log, ClientTrafficPolicy, usage collector ------------------
 step "configuring the gateway: access log (manifests/access-log) and ClientTrafficPolicy"
 # Written whole (create, or replace when present) rather than applied, so no
-# field outside the published example survives, such as the trust-store patch
-# usage-e2e.sh makes with `kubectl patch`.
+# field outside the published example survives (the mock provider is trusted
+# through the PassthroughModel's caConfigMapName, not an EnvoyProxy patch).
 kubectl kustomize --load-restrictor=LoadRestrictionsNone manifests/access-log > "$WORK/envoyproxy.yaml"
 if $KUBECTL -n "$GW_NS" get envoyproxy nebari-gateway-proxy >/dev/null 2>&1; then
   $KUBECTL replace -f "$WORK/envoyproxy.yaml" >/dev/null

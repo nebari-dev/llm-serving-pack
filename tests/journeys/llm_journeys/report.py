@@ -11,7 +11,9 @@ returned (Q71).
 
 Each JUnit <testcase> carries the properties the collection hook writes:
 nodeid, feature, tiers and, on release tests, stage. A testcase without a
-feature property is not a journey test and is ignored.
+feature property is not a journey test and is ignored. A result counts only
+for a --tier its test is marked for (the comma-separated tiers property); one
+with no tiers property counts for no tier, so its feature is "not run".
 
 run-info.json keys read here: target (required), kube_context, nic_tag,
 before_nic_tag (after a release run), helper {tag, commit}, components
@@ -54,6 +56,7 @@ class TestResult:
     node_id: str  # from the nodeid property; what known_failures matches on
     feature: str
     stage: ReleaseStage | None  # set on release tests (Q59)
+    tiers: frozenset[Tier]  # the tiers the test is marked for; empty when the property is absent
     outcome: Literal["passed", "failed", "error", "skipped"]
     message: str = ""  # first line of the <failure> or <error>, bounded (Q69)
 
@@ -67,6 +70,7 @@ class FeatureResult:
     known_passing_tests: tuple[str, ...]  # listed for this target and passing (Q63)
     issues: tuple[str, ...]
     messages: tuple[str, ...] = ()  # one per failing_tests entry, aligned with it (Q69)
+    missing_stages: tuple[ReleaseStage, ...] = ()  # release tier: stages in release_stages with no result (Q96)
 
 
 def _case_outcome(case: ET.Element) -> str:
@@ -102,11 +106,16 @@ def read_junit(paths: Sequence[Path]) -> list[TestResult]:
             stage = props.get("stage")
             if stage is not None and stage not in _STAGES:
                 raise ValueError(f"{where} has stage {stage!r}; expected one of {sorted(_STAGES)}")
+            tiers = frozenset(t for t in (props.get("tiers") or "").split(",") if t)
+            unknown = tiers - set(_TIERS)
+            if unknown:
+                raise ValueError(f"{where} has tiers {sorted(unknown)}; expected values from {sorted(_TIERS)}")
             results.append(
                 TestResult(
                     node_id=props["nodeid"],
                     feature=props["feature"],
                     stage=stage,
+                    tiers=tiers,
                     outcome=_case_outcome(case),
                     message=_case_message(case),
                 )
@@ -148,7 +157,9 @@ def feature_results(
     for feature_id, feature in features.items():
         if not tiers & set(feature.tiers) or (only is not None and feature_id not in only):
             continue
-        mine = [r for r in results if r.feature == feature_id]
+        # Only results from tests marked for a selected tier count; a testcase with
+        # no tiers property matches no tier, so it counts for none (Q63).
+        mine = [r for r in results if r.feature == feature_id and r.tiers & tiers]
         # node ID -> did every result for it pass, in first-seen order
         passed_by_test: dict[str, bool] = {}
         message_by_test: dict[str, str] = {}  # the first non-empty message per test
@@ -162,21 +173,26 @@ def feature_results(
         known_passing = tuple(t for t, ok in passed_by_test.items() if ok and t in listed)
         issues = tuple(dict.fromkeys(listed[t].issue for t in known_failing))
 
-        missing_stage = False
+        # In the release tier every stage in the feature's release_stages needs a
+        # result (Q59, Q96): F13 both, F1 only after.
+        missing_stages: tuple[ReleaseStage, ...] = ()
         if "release" in tiers and "release" in feature.tiers:
-            missing_stage = not _STAGES <= {r.stage for r in mine}
+            seen = {r.stage for r in mine}
+            missing_stages = tuple(s for s in feature.release_stages if s not in seen)
 
         outcome: Outcome
         if failing:
             outcome = "failed"
-        elif not mine or missing_stage:  # before known failures: one stage alone never exits 0
+        elif not mine or missing_stages:  # before known failures: one stage alone never exits 0
             outcome = "not run"
         elif known_failing:
             outcome = "known failure"
         else:
             outcome = "passed"
         messages = tuple(message_by_test.get(t, "") for t in failing)
-        out.append(FeatureResult(feature, outcome, failing, known_failing, known_passing, issues, messages))
+        out.append(
+            FeatureResult(feature, outcome, failing, known_failing, known_passing, issues, messages, missing_stages)
+        )
     return out
 
 
@@ -215,8 +231,8 @@ def _notes(result: FeatureResult) -> str:
             "listed in known_failures but passed, remove the entry: " + ", ".join(result.known_passing_tests)
         )
     if result.outcome == "not run":
-        if "release" in result.feature.tiers:
-            notes.append("needs a result from both the before and the after stage")
+        if result.missing_stages:
+            notes.append("no result from the " + " and the ".join(result.missing_stages) + " stage")
         else:
             notes.append("no result in this run")
     return "; ".join(notes)
@@ -251,6 +267,22 @@ def render_markdown(results: Sequence[FeatureResult], pins: Mapping[str, str], r
     deviations = run_info.get("deviations") or []
     lines += [f"- {d}" for d in deviations] or ["- none"]  # type: ignore[union-attr]
     return "\n".join(lines) + "\n"
+
+
+def _retry_warnings(retries: object) -> str:
+    """Warning lines for the Keycloak admin requests the suite retried after an empty HTTP 500 (user decision A)."""
+    if not isinstance(retries, list) or not retries:
+        return ""
+    text = (
+        f"Warning: {len(retries)} Keycloak admin {'request was' if len(retries) == 1 else 'requests were'} "
+        "retried after an empty HTTP 500 "
+        "(nebari-dev/llm-serving-pack#307; the run's status is unchanged):\n"
+    )
+    for retry in retries:
+        if isinstance(retry, Mapping):
+            outcome = f" ({retry['outcome']})" if retry.get("outcome") else ""
+            text += f"Warning:   {retry.get('method')} {retry.get('path')} at {retry.get('time')}{outcome}\n"
+    return text
 
 
 class _UsageError(Exception):
@@ -312,6 +344,7 @@ def main(argv: Sequence[str]) -> int:
         for r in reported:
             for test in r.known_passing_tests:
                 text += f"Warning: {test} is listed in known_failures but passed; remove its entry.\n"
+    text += _retry_warnings(run_info.get("keycloak_admin_retries"))
     if args.out is not None:
         args.out.write_text(text)
     else:

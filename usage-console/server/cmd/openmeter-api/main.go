@@ -28,12 +28,13 @@ func main() {
 	consoleDir := flag.String("console-dir", "", "the built console (console/dist) to serve; empty serves the API only")
 	issuer := flag.String("oidc-issuer-url", os.Getenv("OIDC_ISSUER_URL"), "the issuer of the access tokens the gateway forwards ($OIDC_ISSUER_URL); required unless -dev")
 	discovery := flag.String("oidc-discovery-url", os.Getenv("OIDC_DISCOVERY_URL"), "where to read the issuer's discovery document and keys, if not the issuer URL ($OIDC_DISCOVERY_URL)")
+	keys := flag.String("oidc-keys-url", os.Getenv("OIDC_KEYS_URL"), "the issuer's JWKS URL, when it is not the one the discovery document names, such as an in-cluster Keycloak address ($OIDC_KEYS_URL); set, the discovery document is not read")
 	clientID := flag.String("oidc-client-id", os.Getenv("OIDC_CLIENT_ID"), "the client the tokens must be issued to ($OIDC_CLIENT_ID); required with -oidc-issuer-url")
 	groups := flag.String("oidc-groups", os.Getenv("OIDC_GROUPS"), "comma-separated Keycloak groups whose members may use the console ($OIDC_GROUPS); empty: every signed-in person")
 	dev := flag.Bool("dev", os.Getenv("CONSOLE_DEV_MODE") == "true", "no sign-in: every caller is the same viewer ($CONSOLE_DEV_MODE=true); for a dev cluster only")
 	flag.Parse()
 
-	identity, stopIdentity, err := newIdentity(*issuer, *discovery, *clientID, *groups, *dev)
+	identity, stopIdentity, err := newIdentity(*issuer, *discovery, *keys, *clientID, *groups, *dev)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -66,7 +67,9 @@ func main() {
 // newIdentity is how the console checks who is calling. The console shows
 // everyone's usage, so it refuses to start without sign-in unless dev is set,
 // and refuses an issuer without a client ID (any client in the realm would do).
-func newIdentity(issuer, discovery, clientID, groups string, dev bool) (openmeter.Identity, func(), error) {
+// keys, when set, is the JWKS URL the keys are fetched from, and the
+// discovery document is not read; empty, discovery names it.
+func newIdentity(issuer, discovery, keys, clientID, groups string, dev bool) (openmeter.Identity, func(), error) {
 	switch {
 	case dev && issuer != "":
 		return nil, nil, errors.New("set either -dev ($CONSOLE_DEV_MODE) or -oidc-issuer-url ($OIDC_ISSUER_URL), not both")
@@ -78,11 +81,11 @@ func newIdentity(issuer, discovery, clientID, groups string, dev bool) (openmete
 	case clientID == "":
 		return nil, nil, errors.New("-oidc-client-id ($OIDC_CLIENT_ID) is required with -oidc-issuer-url")
 	}
-	keys := discovery
-	if keys == "" {
-		keys = issuer
+	discoveryURL := discovery
+	if discoveryURL == "" {
+		discoveryURL = issuer
 	}
-	v := oidc.New(oidc.Config{DiscoveryURL: keys, Issuer: issuer, ClientID: clientID, AcceptAudience: true})
+	v := oidc.New(oidc.Config{KeysURL: keys, DiscoveryURL: discoveryURL, Issuer: issuer, ClientID: clientID, AcceptAudience: true})
 	var required []string
 	for _, g := range strings.Split(groups, ",") {
 		if g = strings.TrimSpace(g); g != "" {

@@ -17,6 +17,11 @@ SUITE = Path(__file__).resolve().parent.parent
 
 API_KEY = "sk-leakcheck-apikey-7d1e9c"
 PASSWORD = "pw-leakcheck-password-3b8f"
+# A JWT without an iss claim; its signature part is the marker searched for.
+TOKEN = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiAiYWxpY2UifQ.sig-leakcheck-token-5a1c"
+# The Keycloak admin password and the admin bearer token a fake Keycloak issues.
+ADMIN_PASSWORD = "pw-leakcheck-admin-9f2c"
+ADMIN_BEARER = "bearer-leakcheck-admin-4e7a"
 
 INNER = textwrap.dedent(
     f'''
@@ -27,16 +32,21 @@ INNER = textwrap.dedent(
     import pytest
     import urllib3
 
-    from journeys import test_access
-    from llm_journeys import gateway, models
+    from nebari_journeys.keycloak import Keycloak
+
+    from journeys import test_access, test_keys
+    from llm_journeys import gateway, keycloak_admin, models
     from llm_journeys.keys import ApiKey
     from llm_journeys.target import Endpoint
-    from llm_journeys.tokens import PasswordGrant
-    from tests_lib.fakes import fake_cluster, http_fake, make_target
+    from llm_journeys.tokens import BrowserLogin, PasswordGrant
+    from tests_lib.fakes import FakeBrowserContext, FakeIdentityProvider, fake_cluster, http_fake, make_target
 
     # Module level, so no test's source listing shows them.
     API_KEY = {API_KEY!r}
     PASSWORD = {PASSWORD!r}
+    TOKEN = {TOKEN!r}
+    ADMIN_PASSWORD = {ADMIN_PASSWORD!r}
+    ADMIN_BEARER = {ADMIN_BEARER!r}
 
 
     def test_converged_fails_after_a_successful_wait(monkeypatch):
@@ -78,6 +88,39 @@ INNER = textwrap.dedent(
     def test_inject_api_key_transport_error():
         target = make_target(cluster=fake_cluster(core=DroppingCore()))
         models.inject_api_key(target, "journey-x", "client-a", lambda: API_KEY)
+
+
+    def test_browser_login_refused():
+        idp = FakeIdentityProvider("https://llm-keys.nebari.test", {{"alice": "another-password"}})
+        login = BrowserLogin(Endpoint("https://llm-keys.nebari.test", True), lambda: FakeBrowserContext(idp))
+        login.token("alice", PASSWORD)
+
+
+    def test_ui_token_without_the_issuer():
+        test_keys._assert_issuer(lambda: TOKEN, "https://keycloak.nebari.test/realms/nebari")
+
+
+    def empty_500s(token_too):
+        """A Keycloak answering an empty 500 to everything (and, unless token_too, a token first)."""
+        def respond(request):
+            if not token_too and request.path.startswith("/realms/master/"):
+                return 200, {{"access_token": ADMIN_BEARER, "expires_in": 60}}
+            return 500, ""
+        return respond
+
+
+    def test_keycloak_admin_token_retries_exhausted(monkeypatch):
+        monkeypatch.setattr(keycloak_admin.time, "sleep", lambda seconds: None)
+        with http_fake(empty_500s(token_too=True)) as (base_url, _):
+            keycloak_admin.with_admin_retries(Keycloak(base_url=base_url, password=ADMIN_PASSWORD)).realm()
+
+
+    def test_keycloak_create_user_retries_exhausted(monkeypatch):
+        monkeypatch.setattr(keycloak_admin.time, "sleep", lambda seconds: None)
+        with http_fake(empty_500s(token_too=False)) as (base_url, _):
+            keycloak_admin.with_admin_retries(Keycloak(base_url=base_url, password=ADMIN_PASSWORD)).create_user(
+                "journey-leakcheck", PASSWORD
+            )
     '''
 )
 
@@ -93,11 +136,15 @@ def test_failures_never_print_a_secret(pytester, monkeypatch, tmp_path, tb):
 
     output = result.stdout.str() + result.stderr.str()
     report = junit.read_text()
-    for secret in (API_KEY, PASSWORD):
+    for secret in (API_KEY, PASSWORD, TOKEN.rsplit(".", 1)[1], ADMIN_PASSWORD, ADMIN_BEARER):
         assert secret not in output, f"a secret is on the output of: pytest test_inner.py {' '.join(args)}"
         assert secret not in report, "a secret is in the JUnit file"
     # The failures are the expected ones, not import errors.
-    result.assert_outcomes(failed=4)
+    result.assert_outcomes(failed=8)
     for expected in ("an API key on the external endpoint", "returned HTTP 401 (invalid_grant)",
-                     "password grant for alice at", "Secret llm-operator-system/journey-x-api-keys"):
+                     "password grant for alice at", "Secret llm-operator-system/journey-x-api-keys",
+                     "browser login for alice at https://llm-keys.nebari.test/ did not reach",
+                     "the token's iss None is not https://keycloak.nebari.test/realms/nebari",
+                     "Keycloak POST /realms/master/protocol/openid-connect/token: HTTP 500 with an empty body",
+                     "Keycloak POST /admin/realms/nebari/users: HTTP 500 with an empty body"):
         assert expected in output, output

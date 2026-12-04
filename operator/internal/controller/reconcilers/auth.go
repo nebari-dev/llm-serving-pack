@@ -245,14 +245,21 @@ func buildInternalSecurityPolicy(model *llmv1alpha1.LLMModel, cfg *config.Operat
 // the access policy is not public. Shared between the LLMModel and
 // PassthroughModel reconcilers.
 func buildJWTSecurityPolicy(name, namespace string, labels map[string]interface{}, routeName string, cfg *config.OperatorConfig, public bool, groups []string) *unstructured.Unstructured {
+	// Keycloak-specific JWKS path. The rest of the pack assumes Keycloak
+	// (issuer URL convention, group-membership mapper, etc.) and Keycloak
+	// does not serve JWKS at /.well-known/jwks.json. See issue #61.
+	// LLM_OIDC_JWKS_URL replaces it with a complete URI, such as the
+	// in-cluster Keycloak, when pods do not trust the issuer's certificate;
+	// the issuer tokens are checked against stays the same.
+	jwksURI := cfg.OIDCIssuerURL + "/protocol/openid-connect/certs"
+	if cfg.OIDCJWKSURL != "" {
+		jwksURI = cfg.OIDCJWKSURL
+	}
 	provider := map[string]interface{}{
 		"name":   "oidc",
 		"issuer": cfg.OIDCIssuerURL,
-		// Keycloak-specific JWKS path. The rest of the pack assumes Keycloak
-		// (issuer URL convention, group-membership mapper, etc.) and Keycloak
-		// does not serve JWKS at /.well-known/jwks.json. See issue #61.
 		"remoteJWKS": map[string]interface{}{
-			"uri": cfg.OIDCIssuerURL + "/protocol/openid-connect/certs",
+			"uri": jwksURI,
 		},
 	}
 

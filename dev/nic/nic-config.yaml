@@ -1,0 +1,27 @@
+# NIC config of the journey suite's `nebari` profile: one config for both entry
+# points (Q94). Locally `make -C dev nebari-up` runs `nic deploy -f` on it; in CI
+# (phase 2) it is the `config` input of nebari-dev/deploy-nebari-action, taken
+# unchanged. dev/nic/write-run-env.sh reads `project_name` and `domain` from it
+# into dev/.nebari/run.env.
+#
+# What follows from it by NIC's rules (v0.19.0): kind cluster `llm-nebari`, kube
+# context `kind-llm-nebari` (pkg/providers/cluster/local/kind.go:59), GitOps repo
+# ~/.nic/gitops/llm-nebari (pkg/config/config.go:263), the gateway on
+# 127.0.0.1:80 and :443 (the local provider's defaults; `http_port` and
+# `https_port` under cluster.local change them, at cluster creation only).
+# Based on examples/local-config.yaml at v0.19.0.
+project_name: llm-nebari
+domain: nebari.local
+certificate:
+  type: selfsigned
+cluster:
+  local:
+    node_selectors:
+      general:
+        kubernetes.io/os: linux
+      user:
+        kubernetes.io/os: linux
+      worker:
+        kubernetes.io/os: linux
+repository:
+  local: {}

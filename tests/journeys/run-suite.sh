@@ -12,6 +12,33 @@
 # 4 usage error, 5 no tests collected), with the report still run for its
 # output. --feature goes to both pytest and the report. The pins file is
 # --pins, else $PINS_FILE, else versions.env at the repo root.
+#
+# Diagnostics (Q105, Q106): results/diagnostics/ is removed before pytest
+# starts, and collect-diagnostics.sh writes it after pytest and before the
+# report, whatever pytest returned, with the kube context pytest was given:
+# the --kube-context=CTX (or --kube-context CTX) among the pytest args. Its
+# exit code is not used, so it never changes the run's status. With no
+# --kube-context in the pytest args nothing is collected (no current context
+# is ever used), and pytest itself fails the run for the missing option.
+# Before collecting, the context goes through the suite's own guard,
+# llm_journeys.target.require_local_kind_context (kind-* with a loopback API
+# server and no proxy, Q47); a context it refuses, or a guard that cannot
+# run, means nothing is collected and results/diagnostics/not-collected.txt
+# says why. The run's status is unchanged either way.
+#
+# Release stages (R12-F3): with --release-stage=STAGE (or --release-stage
+# STAGE) among the pytest args, the run's results go under results/STAGE/
+# instead: results/STAGE/junit.xml, results/STAGE/run-info.json (written there
+# by the suite's pytest_sessionfinish) and results/STAGE/diagnostics/.
+# results/STAGE/ is removed before pytest starts and the other stage's
+# directory is left alone, so the after stage keeps the before stage's
+# evidence. The report of an after stage merges both JUnit files
+# (--junit results/before/junit.xml --junit results/after/junit.xml, the
+# before one only when it exists) with the after run's run-info.json, and its
+# status follows the rule above (Q59, Q71). The report of a before stage reads
+# its own file only, so F13 and F1 read "not run" there until the after stage;
+# a before stage's status is therefore pytest's exit code, with the report
+# still run and printed (user decision 2026-12-03).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,19 +68,73 @@ case "$tier" in
   *) usage ;;
 esac
 
-cd "$here"
-mkdir -p results
+kube_context=""
+stage=""
+prev=""
+for arg in "$@"; do
+  case "$arg" in
+    --kube-context=*) kube_context="${arg#--kube-context=}" ;;
+    --release-stage=*) stage="${arg#--release-stage=}" ;;
+    *)
+      [ "$prev" != "--kube-context" ] || kube_context="$arg"
+      [ "$prev" != "--release-stage" ] || stage="$arg"
+      ;;
+  esac
+  prev="$arg"
+done
+case "$stage" in
+  "") out=results ;;
+  before | after) out="results/$stage" ;;
+  *) echo "run-suite.sh: --release-stage $stage: expected before or after" >&2; usage ;;
+esac
 
-pytest_args=(--junitxml=results/junit.xml)
+cd "$here"
+if [ -n "$stage" ]; then
+  rm -rf "$out"
+else
+  rm -rf "$out/diagnostics"
+fi
+mkdir -p "$out"
+
+pytest_args=("--junitxml=$out/junit.xml")
 [ -z "$feature" ] || pytest_args+=("--feature=$feature")
 pytest_code=0
 pytest "${pytest_args[@]}" "$@" || pytest_code=$?
 
-report_args=(
-  --junit results/junit.xml
+guard_py='import sys
+from llm_journeys.target import UnsafeContext, require_local_kind_context
+try:
+    require_local_kind_context(sys.argv[1])
+except UnsafeContext as error:
+    sys.exit(str(error))'
+if [ -n "$kube_context" ]; then
+  guard_code=0
+  guard_out="$(python -c "$guard_py" "$kube_context" 2>&1)" || guard_code=$?
+  if [ "$guard_code" = 0 ]; then
+    collect_code=0
+    "$here/collect-diagnostics.sh" "$kube_context" "$out/diagnostics" || collect_code=$?
+    [ "$collect_code" = 0 ] ||
+      echo "run-suite.sh: collect-diagnostics.sh exited $collect_code; see $out/diagnostics/index.txt (the run's status is unchanged)" >&2
+  else
+    mkdir -p "$out/diagnostics"
+    {
+      echo "diagnostics not collected: the suite's context guard did not accept kube context $kube_context (exit $guard_code):"
+      printf '%s\n' "$guard_out"
+    } >"$out/diagnostics/not-collected.txt"
+    echo "run-suite.sh: diagnostics not collected for kube context $kube_context: $(printf '%s\n' "$guard_out" | tail -n 1)" >&2
+  fi
+else
+  echo "run-suite.sh: no --kube-context in the pytest args; diagnostics not collected" >&2
+fi
+
+report_args=()
+# The after stage's verdict needs the before stage's results too (Q59).
+[ "$stage" != after ] || [ ! -f results/before/junit.xml ] || report_args+=(--junit results/before/junit.xml)
+report_args+=(
+  --junit "$out/junit.xml"
   --features features.toml
   --pins "$pins"
-  --run-info results/run-info.json
+  --run-info "$out/run-info.json"
   --tier "$tier"
 )
 [ -z "$feature" ] || report_args+=(--feature "$feature")
@@ -61,6 +142,11 @@ report_args=(
 report_code=0
 python -m llm_journeys.report "${report_args[@]}" || report_code=$?
 
+if [ "$stage" = before ]; then
+  [ "$report_code" = 0 ] ||
+    echo "run-suite.sh: before stage: the run's status is pytest's ($pytest_code); the report (exit $report_code) cannot pass F13 or F1 without the after stage" >&2
+  exit "$pytest_code"
+fi
 case "$pytest_code" in
   0 | 1) exit "$report_code" ;;
   *)

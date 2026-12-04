@@ -1,0 +1,116 @@
+# The journey pack Application: a TEMPLATE, not an installable manifest.
+#
+# dev/nic/render-pack-app.sh fills in %%REVISION%% (the full commit SHA under
+# test), %%DOMAIN%% and %%IMAGE_TAG%% and writes the result into the run
+# directory dev/.nebari/, never here (spec: "Journey pack Application", Q95).
+# %%REVISION%% is no usable revision, so this file cannot install `main` by
+# accident.
+#
+# It follows docs/src/content/docs/installation.md section 8.1 (same name,
+# metadata, project, destination namespace and sync policy), with one
+# single-source Git source so that add-software-pack v0.4.0 can take it and
+# Argo CD pulls the chart from GitHub at the commit (Q93). The values are
+# 8.1's with only the listed deviations (spec, Q21 as revised by Q93 and
+# Q102): the chart from the pack's GitHub repository at the commit;
+# platform.tls.clusterIssuer nebari-ca-issuer; storage class `standard`; the
+# five first-party images built from the commit, tagged %%IMAGE_TAG%%, with
+# pullPolicy IfNotPresent where the chart has the key (Q78; the two
+# nebari-openmeter images have no pullPolicy value, and Kubernetes defaults a
+# tag other than `latest` to IfNotPresent); model-downloader at its chart
+# default (Q78). operator.webhook.clusterIssuer is left at its chart default
+# (Q102). OpenMeter is on for F10, with the usage console published by its
+# NebariApp and sign-in limited to llm-usage-admins (the chart default).
+# The three in-cluster JWKS settings (auth.oidc.jwksURL, keyManager.keycloak.url
+# and openmeter.console.oidc.keysURL) point at NIC's Keycloak Service, because
+# the cluster's certificate is not publicly trusted (Q85, Q106).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nebari-llm-serving
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: nebari-llm-pack
+  annotations:
+    argocd.argoproj.io/sync-wave: "7"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: nebari-apps
+  source:
+    repoURL: https://github.com/nebari-dev/llm-serving-pack.git
+    path: charts/nebari-llm-serving
+    targetRevision: "%%REVISION%%"
+    helm:
+      releaseName: nebari-llm-serving
+      values: |
+        platform:
+          baseDomain: "%%DOMAIN%%"
+          gateway:
+            external:
+              name: nebari-gateway
+              namespace: envoy-gateway-system
+            internal:
+              name: nebari-gateway
+              namespace: envoy-gateway-system
+            manageSharedListeners: true
+          tls:
+            # Deviation 3 (Q102): NIC's issuer on a selfsigned cluster.
+            clusterIssuer: nebari-ca-issuer
+        operator:
+          image:
+            tag: "%%IMAGE_TAG%%"
+            pullPolicy: IfNotPresent
+        defaults:
+          storage:
+            # Deviation 4: kind's StorageClass.
+            storageClassName: standard
+        auth:
+          oidc:
+            issuerURL: "https://keycloak.%%DOMAIN%%/realms/nebari"
+            groupsClaim: groups
+            # In-cluster JWKS (Q85, Q106): the Keycloak certificate is not
+            # publicly trusted, so the gateway fetches keys from the Service.
+            # No base path: NIC v0.19.0 assigns none.
+            jwksURL: "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs"
+        frontend:
+          keycloak:
+            url: "https://keycloak.%%DOMAIN%%"
+          image:
+            tag: "%%IMAGE_TAG%%"
+            pullPolicy: IfNotPresent
+        keyManager:
+          enabled: true
+          keycloak:
+            # The base URL; the key-manager adds the realm path itself.
+            url: "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080"
+          image:
+            tag: "%%IMAGE_TAG%%"
+            pullPolicy: IfNotPresent
+          nebariApp:
+            enabled: true
+            hostname: "llm-keys.%%DOMAIN%%"
+            gateway: public
+        usage:
+          enabled: true
+        openmeter:
+          enabled: true
+          setup:
+            image:
+              tag: "%%IMAGE_TAG%%"
+          console:
+            image:
+              tag: "%%IMAGE_TAG%%"
+            oidc:
+              keysURL: "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs"
+          nebariapp:
+            enabled: true
+            hostname: "usage.%%DOMAIN%%"
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: nebari-llm-serving-system
+  syncPolicy:
+    automated: { prune: true, selfHeal: true, allowEmpty: false }
+    syncOptions: [CreateNamespace=true, ServerSideApply=true]
+    retry:
+      limit: 5
+      backoff: { duration: 5s, factor: 2, maxDuration: 3m }

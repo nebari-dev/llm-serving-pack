@@ -1,0 +1,48 @@
+# The values of the release-mode pack Application (PACK_RELEASE, Q79): a
+# TEMPLATE. dev/nic/render-pack-app.sh fills in %%DOMAIN%% and puts the result
+# into tests/journeys/install/pack-application-release.yaml's helm.values.
+#
+# Only the values keys the release chart knows. These are installation.md
+# 8.1's, every one of which nebari-llm-serving 0.1.4 already has, with the
+# listed deviations: platform.tls.clusterIssuer nebari-ca-issuer (deviation 3,
+# Q102) and storage class `standard` (deviation 4). keyManager.keycloak.url
+# (installation.md 8.1, "Keycloak behind a private CA"; also in 0.1.4) points
+# the key-manager at NIC's in-cluster Keycloak, so F13's before stage can mint
+# a key. No image values (the release chart's pinned images), and nothing for
+# a feature a release may lack (usage metering and OpenMeter, the other two
+# in-cluster JWKS settings, operator.webhook): the upgrade run adds them. A
+# script test checks every key against the chart's values.yaml at the commit;
+# an override an older release needs beyond these is a listed deviation.
+platform:
+  baseDomain: "%%DOMAIN%%"
+  gateway:
+    external:
+      name: nebari-gateway
+      namespace: envoy-gateway-system
+    internal:
+      name: nebari-gateway
+      namespace: envoy-gateway-system
+    manageSharedListeners: true
+  tls:
+    # Deviation 3 (Q102): NIC's issuer on a selfsigned cluster.
+    clusterIssuer: nebari-ca-issuer
+defaults:
+  storage:
+    # Deviation 4: kind's StorageClass.
+    storageClassName: standard
+auth:
+  oidc:
+    issuerURL: "https://keycloak.%%DOMAIN%%/realms/nebari"
+    groupsClaim: groups
+keyManager:
+  enabled: true
+  keycloak:
+    # The base URL; the key-manager adds the realm path itself.
+    url: "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080"
+  nebariApp:
+    enabled: true
+    hostname: "llm-keys.%%DOMAIN%%"
+    gateway: public
+frontend:
+  keycloak:
+    url: "https://keycloak.%%DOMAIN%%"

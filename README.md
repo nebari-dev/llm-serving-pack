@@ -194,6 +194,7 @@ The internal endpoint, `llm-internal.<baseDomain>`, accepts a Keycloak access to
 | `platform.gateway.internal.name` | Name of the internal Gateway resource | `nebari-gateway` |
 | `platform.gateway.internal.namespace` | Namespace of the internal Gateway | `envoy-gateway-system` |
 | `auth.oidc.issuerURL` | OIDC issuer URL (static value, or read from Secret if empty) | `""` |
+| `auth.oidc.jwksURL` | Complete JWKS URL the gateway fetches signing keys from (empty = derived from the issuer; set for a Keycloak behind a private CA) | `""` |
 | `auth.oidc.groupsClaim` | JWT claim containing group memberships | `groups` |
 | `auth.oidc.audience` | Expected JWT audience (empty = no audience check) | `""` |
 | `defaults.serving.image` | Default vLLM serving image | `ghcr.io/llm-d/llm-d-cuda:v0.7.0` |
@@ -344,7 +345,7 @@ This pack is at alpha maturity (`v0.1.0-alpha.x`). The following limitations app
 
 - **Single-namespace model:** All LLMModels must be in the operator's own namespace. Per-team isolation requires running separate pack installs (one namespace per team). This is a hard constraint imposed by Envoy Gateway's `apiKeyAuth`, which does not support cross-namespace Secret references.
 - **API keys are not continuously tied to group membership.** Keys are issued based on the user's OIDC groups at creation time. If a user later loses group access, existing keys continue to work. The periodic audit that revokes such keys (default interval: 5 minutes) is **off by default** - it only runs when `keyManager.oidcUserinfoURL` is configured, which ships empty. Without it, keys are never revoked on group change. Even when enabled, this is eventual consistency, not real-time revocation.
-- **JWKS path is Keycloak-specific.** The internal endpoint's JWT SecurityPolicy constructs the JWKS URI as `<issuerURL>/protocol/openid-connect/certs`. Non-Keycloak OIDC providers will not work out of the box. Tracked in [#61](https://github.com/nebari-dev/llm-serving-pack/issues/61).
+- **JWKS path is Keycloak-specific.** Unless `auth.oidc.jwksURL` is set, the internal endpoint's JWT SecurityPolicy derives the JWKS URI from the issuer as `<issuerURL>/protocol/openid-connect/certs`. `auth.oidc.jwksURL` sets the complete URI for a provider that serves its keys elsewhere, or for a cluster whose Keycloak certificate pods do not trust (see [Keycloak behind a private CA](docs/src/content/docs/installation.md#keycloak-behind-a-private-ca)). Discovery-document lookup is still not implemented, so #61 is only partly addressed. Tracked in [#61](https://github.com/nebari-dev/llm-serving-pack/issues/61).
 - **NVIDIA GPUs only.** AMD and Intel accelerators are not supported in v0.1.
 - **No scale-to-zero.** Idle model pods are not scaled down automatically.
 - **No per-key rate limiting or token quotas.** Rate limiting is applied at the model level via Envoy AI Gateway, not per individual API key.

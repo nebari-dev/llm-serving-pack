@@ -163,6 +163,7 @@ func TestMissingSecurityPolicyCRDRetriesWithoutBlockingProvisioning(t *testing.T
 	if err := c.Status().Update(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
+	seedReadyEndpointPicker(t, c, model)
 	result, err = r.Reconcile(ctx, req)
 	if err != nil || result.RequeueAfter != 15*time.Second {
 		t.Fatalf("ready model lost CRD retry = %+v, %v", result, err)

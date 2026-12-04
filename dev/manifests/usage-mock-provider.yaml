@@ -1,15 +1,15 @@
 # In-cluster stand-in for an external OpenAI-compatible provider, used by
-# `make usage-e2e` to exercise usage metering through the PassthroughModel
+# `make integration-up` to exercise usage metering through the PassthroughModel
 # path without a provider account.
 #
 # A PassthroughModel always connects to its provider over TLS and validates the
-# certificate against the gateway's system trust store, so the mock serves
-# HTTPS with a certificate from the local self-signed issuer, and
-# usage-e2e.sh adds that certificate to the gateway's trust store (see
-# usage-envoyproxy-dev.yaml).
+# certificate against its trust store, so the mock serves HTTPS with a
+# certificate from the local self-signed issuer, and integration-up.sh puts
+# that certificate in the ConfigMap mock-provider-ca, which the PassthroughModel
+# names in spec.provider.tls.caConfigMapName.
 #
 # Prereq: the provider credential Secret `mock-provider-api-key` (created by
-# usage-e2e.sh with a random value; the mock does not check it).
+# integration-up.sh with a random value; the mock does not check it).
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:

@@ -10,7 +10,8 @@ take the session lease (R6-F9), run preflight once under it and sweep what
 crashed runs left behind. Per-test objects are made by factories (scratch_user,
 scratch_model, api_key) and removed at teardown unless --keep is given.
 pytest_sessionfinish writes results/run-info.json, also when the target
-could not be opened.
+could not be opened; a --release-stage run writes results/<stage>/run-info.json,
+so the after stage keeps the before stage's (R12-F3).
 """
 
 import json
@@ -24,7 +25,7 @@ from kubernetes import client
 from kubernetes.client.rest import ApiException
 from nebari_journeys.keycloak import generated_password, scratch_username
 
-from llm_journeys import models, usage
+from llm_journeys import groups, models, usage
 from llm_journeys.features import (
     coverage_gaps,
     known_failure_problems,
@@ -32,11 +33,12 @@ from llm_journeys.features import (
     load_known_failures,
     tiers_for,
 )
+from llm_journeys.keycloak_admin import admin_retries
 from llm_journeys.keys import KeyManagerClient
 from llm_journeys.preflight import preflight
 from llm_journeys.release import read_state
-from llm_journeys.target import SessionLease, connect_cluster, open_target, session_lease
-from llm_journeys.tokens import token_source
+from llm_journeys.target import SessionLease, chromium_args, connect_cluster, open_target, session_lease
+from llm_journeys.tokens import BrowserLogin, token_source
 
 log = logging.getLogger(__name__)
 
@@ -100,13 +102,18 @@ def _read_markers(item: pytest.Item, node_id: str, features) -> tuple[dict | Non
             problems.append(f'{node_id}: the release marker takes one stage, release("before") or release("after")')
         else:
             stage = next(iter(stages))
+            if feature is not None and stage not in features[feature].release_stages:
+                listed = ", ".join(features[feature].release_stages) or "none"
+                problems.append(
+                    f'{node_id}: marked release("{stage}"), a stage {feature}\'s release_stages ({listed}) does not list'
+                )
 
     if problems:
         return None, problems
     return {"node_id": node_id, "feature": feature, "tiers": frozenset(tiers), "stage": stage}, []
 
 
-def _feature_filter(config: pytest.Config, features, selected_tiers) -> frozenset[str] | None:
+def _feature_filter(config: pytest.Config, features, selected_tiers, stage=None) -> frozenset[str] | None:
     raw = config.getoption("--feature")
     if raw is None:
         return None
@@ -121,6 +128,11 @@ def _feature_filter(config: pytest.Config, features, selected_tiers) -> frozense
                 f"--feature {feature_id} is not in the {' or '.join(sorted(selected_tiers))} tier "
                 f"this run selects; its tiers are {', '.join(features[feature_id].tiers)}"
             )
+        if stage is not None and stage not in features[feature_id].release_stages:
+            raise pytest.UsageError(
+                f"--feature {feature_id} is not in the {stage} stage this run selects; "
+                f"its release_stages are {', '.join(features[feature_id].release_stages) or 'none'}"
+            )
     return wanted
 
 
@@ -132,7 +144,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
     features = load_features(FEATURES_TOML)
     selected_tiers = tiers_for(target, stage) if target is not None else None
-    only = _feature_filter(config, features, selected_tiers)
+    only = _feature_filter(config, features, selected_tiers, stage)
 
     suite = [item for item in items if Path(item.path).resolve().is_relative_to(JOURNEYS_DIR)]
 
@@ -152,7 +164,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     }
     problems = known_failure_problems(load_known_failures(FEATURES_TOML), collected_targets)
     if only is None and stage is None:  # unfiltered runs only
-        problems += coverage_gaps(features, ((found["feature"], found["tiers"]) for found in info.values()))
+        problems += coverage_gaps(
+            features,
+            ((found["feature"], found["tiers"], frozenset({found["stage"]} - {None})) for found in info.values()),
+        )
     if problems:
         pytest.exit("collection failed:\n  " + "\n  ".join(problems), returncode=pytest.ExitCode.INTERRUPTED)
 
@@ -180,8 +195,10 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         item.user_properties.append(("nodeid", found["node_id"]))
         item.user_properties.append(("feature", found["feature"]))
         item.user_properties.append(("tiers", ",".join(sorted(found["tiers"]))))
-        if found["stage"] is not None:
-            item.user_properties.append(("stage", found["stage"]))
+        # Only a --release-stage run is a stage: a journey run of a test also
+        # marked release("after") (F1, Q96) is not an after-stage result.
+        if stage is not None:
+            item.user_properties.append(("stage", stage))
 
 
 # Session fixtures.
@@ -229,6 +246,12 @@ def _component_versions(apps) -> dict[str, str | None]:
 def target(request, cluster, tmp_path_factory):
     """The Target, held under the session lease for the whole run, preflight-checked once under it."""
     config = request.config
+    # The before run's NIC tag (Q91), read before any test runs: test_upgrade_after
+    # deletes the state file. A missing or malformed file fails the session here,
+    # naming the path: it is the after stage's prerequisite.
+    if config.getoption("--release-stage") == "after":
+        before_nic_tag = read_state(Path(config.getoption("--state"))).nic_tag
+        config.stash.setdefault(RUN_INFO_KEY, {})["before_nic_tag"] = before_nic_tag
     with open_target(
         config.getoption("--target"),
         config.getoption("--kube-context"),
@@ -238,8 +261,12 @@ def target(request, cluster, tmp_path_factory):
     ) as opened:
         config.stash.setdefault(RUN_INFO_KEY, {}).update(
             nic_tag=opened.nic_tag,
+            chart_revision=opened.chart_revision,
+            gie_revision=opened.gie_revision,
             deviations=list(opened.deviations),
             components=_component_versions(client.AppsV1Api(opened.cluster.core.api_client)),
+            # The live list: retries made later in the session land in it (user decision A).
+            keycloak_admin_retries=admin_retries(getattr(opened, "keycloak", None)),
         )
         # The lease first, so a second concurrent run fails with LeaseHeld, not
         # with whatever the first run's work makes preflight see. Released on
@@ -263,7 +290,7 @@ def release_state_path(request) -> Path:
 
 @pytest.fixture(scope="session")
 def sweep_leftovers(request, target, release_state_path) -> None:
-    """Remove what crashed runs left behind: journey models, probe pods and scratch users; off with --release-stage.
+    """Remove what crashed runs left behind: journey models, probe pods, scratch users and team groups; off with --release-stage.
 
     Runs under the session lease, so it never sweeps another run's objects.
     """
@@ -277,7 +304,8 @@ def sweep_leftovers(request, target, release_state_path) -> None:
         for item in result.skipped:
             log.warning("session sweep left %s %s alone: it matched the sweep's search but not both guards "
                         "(users: journey- prefix and the scratch email domain; models: test label and journey- prefix; "
-                        "probe pods: test label, journey- prefix and no owner)",
+                        "probe pods: test label, journey- prefix and no owner; groups: team-journey- prefix and "
+                        "the test-journey attribute)",
                         what, item)
         left += [f"{what}: {item}" for item in result.failed]
     if left:
@@ -318,10 +346,55 @@ def _teardown(request, what: str, made: list, label: Callable, delete: Callable)
         raise RuntimeError(f"could not remove {what}:\n  " + "\n  ".join(failures))
 
 
+# Browser fixtures (pytest-playwright). Chromium is launched only when a test
+# first asks for a browser login or a page, so a kind-dev run never starts it.
+
+
+@pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args, target) -> dict:
+    """pytest-playwright's launch options plus chromium_args(target): the name mapping and every SPKI pin (Q44)."""
+    return {**browser_type_launch_args, "args": [*browser_type_launch_args.get("args", ()), *chromium_args(target)]}
+
+
+@pytest.fixture(scope="session")
+def browser_context_args(browser_context_args, target) -> dict:
+    """pytest-playwright's context options with certificate errors never ignored: a host is trusted by its pin only.
+
+    Takes target so no browser context exists before the target is open,
+    preflight-checked and under the session lease.
+    """
+    return {**browser_context_args, "ignore_https_errors": False}
+
+
+@pytest.fixture(scope="session")
+def new_login_context(browser, browser_context_args) -> Callable[[], object]:
+    """factory() -> a new BrowserContext for a BrowserLogin; the caller closes it (BrowserLogin.close).
+
+    Session-scoped, unlike pytest-playwright's new_context, so a module-scoped
+    fixture can log in (model_pair), and a login made in a test outlives that
+    test's new_context teardown, which runs before the api_key revokes that
+    need a token. Its contexts are not traced or recorded by pytest-playwright:
+    a trace of a login holds the typed password and the captured tokens.
+    """
+    return lambda: browser.new_context(**browser_context_args)
+
+
+def _login_contexts(request) -> Callable[[], object]:
+    """new_context for token_source: asks for the browser only when a login needs one."""
+    return lambda: request.getfixturevalue("new_login_context")()
+
+
 @pytest.fixture
 def user_token(target, request) -> Callable[[str, str], str]:
-    """A currently valid token for (username, password) at each call; a browser only when it is used."""
-    return token_source(target, lambda: request.getfixturevalue("new_context")()).token
+    """A currently valid token for (username, password) at each call; a browser only when it is used.
+
+    The browser login's contexts are closed at teardown, after the api_key
+    revokes that use them.
+    """
+    source = token_source(target, _login_contexts(request))
+    yield source.token
+    if isinstance(source, BrowserLogin):
+        source.close()
 
 
 @pytest.fixture
@@ -339,6 +412,24 @@ def scratch_user(target, request):
 
     yield make
     _teardown(request, "users", made, lambda item: item[1], lambda item: target.keycloak.delete_user(item[0]))
+
+
+@pytest.fixture
+def scratch_team(target, request):
+    """factory() -> the name of a new team group (team-journey-<id>, marked as a scratch group); deleted at teardown.
+
+    Request it before scratch_user, so its teardown runs after the users'.
+    """
+    made: list[tuple[str, str]] = []  # (group id, name)
+    keycloak_groups = groups.KeycloakGroups(target.keycloak)
+
+    def make() -> str:
+        name = groups.new_team_group_name()
+        made.append((keycloak_groups.create(name), name))
+        return name
+
+    yield make
+    _teardown(request, "team groups", made, lambda item: item[1], lambda item: keycloak_groups.delete(item[0]))
 
 
 @pytest.fixture
@@ -407,15 +498,22 @@ def probe_pod(target, request):
 def usage_source(target, request, scratch_user) -> usage.UsageSource:
     """How F10 reads recorded usage: the console where the target publishes one, else OpenMeter's API (Q53, Q65).
 
+    The console is read in a browser context signed in at the console as a
+    scratch user in target.usage_admin_group; it is closed at teardown.
     A target with neither (the Q32 benchmark run without OpenMeter) fails here.
     """
     if target.usage_console is not None:
-        # ConsoleUsage needs a browser context signed in as a scratch
-        # usage-admin user (BrowserLogin.context), which Task 32 builds.
-        raise NotImplementedError(f"target {target.name}: usage through the console needs BrowserLogin, not built yet")
+        username, password = scratch_user(groups=[target.usage_admin_group])
+        login = BrowserLogin(target.ui, _login_contexts(request))
+        try:
+            context = login.context(target.usage_console.base_url, username, password)
+            yield usage.ConsoleUsage(target.usage_console, context)
+        finally:
+            login.close()
+        return
     if target.openmeter is None:
         raise RuntimeError(f"target {target.name} has no usage source: neither a usage console nor OpenMeter's API")
-    return usage.OpenMeterUsage(target.openmeter)
+    yield usage.OpenMeterUsage(target.openmeter)
 
 
 # run-info.json (spec "JUnit XML and run-info.json").
@@ -452,16 +550,6 @@ def _helper() -> dict | None:
         return None
 
 
-def _before_nic_tag(config: pytest.Config) -> str | None:
-    if config.getoption("--release-stage") != "after" or config.getoption("--state") is None:
-        return None
-    try:
-        return read_state(Path(config.getoption("--state"))).nic_tag
-    except (OSError, ValueError) as error:
-        log.warning("run-info.json: no before_nic_tag: %s", error)
-        return None
-
-
 def pytest_sessionfinish(session: pytest.Session, exitstatus) -> None:
     config = session.config
     name = config.getoption("--target")
@@ -469,18 +557,26 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus) -> None:
         return
     learned = config.stash.get(RUN_INFO_KEY, {})
     deviations = list(learned.get("deviations", ()))
-    nic_version = os.environ.get("NIC_VERSION")
+    # On nebari the override reaches the record through run.env (Q98, Q99),
+    # so the record's deviations are the only source; kind-dev has no run.env
+    # and reads the suite's own environment.
+    nic_version = os.environ.get("NIC_VERSION") if name == "kind-dev" else None
     if nic_version and not any(d.startswith("NIC_VERSION=") for d in deviations):
         deviations.append(f"NIC_VERSION={nic_version} (override of the latest NIC release)")
     run_info = {
         "target": name,
         "kube_context": config.getoption("--kube-context"),
         "nic_tag": learned.get("nic_tag"),
-        "before_nic_tag": _before_nic_tag(config),
+        "chart_revision": learned.get("chart_revision"),
+        "gie_revision": learned.get("gie_revision"),
+        "before_nic_tag": learned.get("before_nic_tag"),
         "helper": _helper(),
         "components": learned.get("components"),
         "deviations": deviations,
+        "keycloak_admin_retries": list(learned.get("keycloak_admin_retries", ())),
         "error": learned.get("error"),
     }
-    RESULTS_DIR.mkdir(exist_ok=True)
-    RUN_INFO.write_text(json.dumps(run_info, indent=2) + "\n")
+    stage = config.getoption("--release-stage")
+    path = RUN_INFO if stage is None else RESULTS_DIR / stage / RUN_INFO.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(run_info, indent=2) + "\n")

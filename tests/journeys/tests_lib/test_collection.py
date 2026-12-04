@@ -404,6 +404,8 @@ def test_run_info_written_when_target_fails(pytester, monkeypatch):
     assert info["nic_tag"] is None
     assert info["helper"] is None  # no results/helpers.json in this tree
     assert info["deviations"] == []
+    assert info["chart_revision"] is None
+    assert info["gie_revision"] is None
 
 
 # The target fixture with its collaborators replaced: open_target yields a
@@ -419,6 +421,7 @@ LEASE_ORDER_TEST = """
     import pytest
 
     from journeys import conftest as suite
+    from llm_journeys.keycloak_admin import KeycloakRetrySession
     from llm_journeys.target import LeaseHeld
 
     EVENTS = Path("events.txt")
@@ -431,7 +434,14 @@ LEASE_ORDER_TEST = """
 
     @contextlib.contextmanager
     def open_target(*args, **kwargs):
+        session = KeycloakRetrySession()
+        if os.environ.get("KEYCLOAK_RETRY_PATH"):
+            session.retries.append({"method": "POST", "path": os.environ["KEYCLOAK_RETRY_PATH"],
+                                    "time": "2026-12-02T15:37:18+00:00"})
         yield SimpleNamespace(name="kind-dev", kube_context="kind-journey-test", nic_tag=None, deviations=(),
+                              chart_revision=os.environ.get("CHART_REVISION") or None,
+                              gie_revision=os.environ.get("GIE_REVISION") or None,
+                              keycloak=SimpleNamespace(session=session),
                               cluster=SimpleNamespace(core=SimpleNamespace(api_client=None)))
 
 
@@ -493,6 +503,54 @@ def test_target_takes_the_lease_before_preflight(pytester, monkeypatch, held, ev
     assert info["error"].startswith(error), info["error"]
 
 
+def test_run_info_records_the_revisions_the_target_opened_with(pytester, monkeypatch):
+    """run-info.json carries chart_revision and gie_revision from the opened target (Task 37)."""
+    monkeypatch.setenv("LEASE_HELD", "")
+    monkeypatch.setenv("CHART_REVISION", "a" * 40)
+    monkeypatch.setenv("GIE_REVISION", "b" * 40)
+    tree = dict(FULL_TREE)
+    tree["journeys/test_models.py"] = LEASE_ORDER_TEST
+    _suite(pytester, tree)
+    _run(pytester, "--target=kind-dev", "--kube-context=kind-journey-test", "--feature=F2")
+    info = json.loads((pytester.path / "results" / "run-info.json").read_text())
+    assert info["chart_revision"] == "a" * 40
+    assert info["gie_revision"] == "b" * 40
+
+
+def test_run_info_records_keycloak_admin_retries(pytester, monkeypatch):
+    """User decision A: every retried empty Keycloak 500 reaches run-info.json (method, path, time)."""
+    monkeypatch.setenv("LEASE_HELD", "")
+    monkeypatch.setenv("KEYCLOAK_RETRY_PATH", "/admin/realms/nebari/users")
+    tree = dict(FULL_TREE)
+    tree["journeys/test_models.py"] = LEASE_ORDER_TEST
+    _suite(pytester, tree)
+    _run(pytester, "--target=kind-dev", "--kube-context=kind-journey-test", "--feature=F2")
+    info = json.loads((pytester.path / "results" / "run-info.json").read_text())
+    assert info["keycloak_admin_retries"] == [
+        {"method": "POST", "path": "/admin/realms/nebari/users", "time": "2026-12-02T15:37:18+00:00"}
+    ]
+
+
+def test_run_info_without_retries_has_an_empty_list(pytester, monkeypatch):
+    monkeypatch.setenv("LEASE_HELD", "")
+    tree = dict(FULL_TREE)
+    tree["journeys/test_models.py"] = LEASE_ORDER_TEST
+    _suite(pytester, tree)
+    _run(pytester, "--target=kind-dev", "--kube-context=kind-journey-test", "--feature=F2")
+    assert json.loads((pytester.path / "results" / "run-info.json").read_text())["keycloak_admin_retries"] == []
+
+
+def test_run_info_on_nebari_takes_the_nic_version_deviation_from_the_record_only(pytester, monkeypatch):
+    """On nebari the override reaches run-info.json only through run.env and the record (Q98, Q99):
+    the suite's own NIC_VERSION is not read there."""
+    monkeypatch.setenv("NIC_VERSION", "v0.17.2")
+    _suite(pytester, FULL_TREE)
+    result = _run(pytester, "--target=nebari", "--kube-context=kind-journey-test", "--collect-only", "-q")
+    assert result.ret == 0, result.stdout.str()
+    info = json.loads((pytester.path / "results" / "run-info.json").read_text())
+    assert info["deviations"] == []
+
+
 def test_run_info_records_a_nic_version_override(pytester, monkeypatch):
     monkeypatch.setenv("NIC_VERSION", "v0.17.2")
     _suite(pytester, FULL_TREE)
@@ -504,6 +562,112 @@ def test_run_info_records_a_nic_version_override(pytester, monkeypatch):
     assert info["helper"] == {"tag": "v0.17.2", "commit": "0123abc"}
     assert info["deviations"] == ["NIC_VERSION=v0.17.2 (override of the latest NIC release)"]
     assert info["error"] is None
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+def test_run_info_of_a_release_stage_goes_under_its_stage(pytester, tmp_path, stage):
+    """R12-F3: a --release-stage run writes results/<stage>/run-info.json, so the after
+    stage keeps the before stage's; results/run-info.json is left to unstaged runs."""
+    _suite(pytester, FULL_TREE)
+    other = "after" if stage == "before" else "before"
+    (pytester.path / "results" / other).mkdir(parents=True)
+    (pytester.path / "results" / other / "run-info.json").write_text('{"target": "nebari", "kept": true}')
+    result = _run(pytester, "--target=nebari", "--kube-context=kind-journey-test", f"--release-stage={stage}",
+                  f"--state={tmp_path / 'state.json'}", "--collect-only", "-q")
+    assert result.ret == 0, result.stdout.str()
+    info = json.loads((pytester.path / "results" / stage / "run-info.json").read_text())
+    assert info["target"] == "nebari"
+    assert info["kube_context"] == "kind-journey-test"
+    assert not (pytester.path / "results" / "run-info.json").exists()
+    assert json.loads((pytester.path / "results" / other / "run-info.json").read_text())["kept"] is True
+
+
+# An after stage with the target fixture's collaborators replaced (open_target
+# yields a nebari stand-in, preflight finds nothing, the lease is taken), whose
+# test deletes the state file as test_upgrade_after does.
+AFTER_STAGE_TEST = """
+    import contextlib
+    import os
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import pytest
+
+    from journeys import conftest as suite
+
+
+    @contextlib.contextmanager
+    def open_target(*args, **kwargs):
+        yield SimpleNamespace(name="nebari", kube_context="kind-journey-test", nic_tag="v0.20.0", deviations=(),
+                              chart_revision=None, gie_revision=None, keycloak=None,
+                              cluster=SimpleNamespace(core=SimpleNamespace(api_client=None)))
+
+
+    @contextlib.contextmanager
+    def session_lease(target):
+        yield SimpleNamespace(check=lambda: None)
+
+
+    suite.open_target = open_target
+    suite.session_lease = session_lease
+    suite.preflight = lambda target, **kwargs: []
+    suite._component_versions = lambda apps: {}
+
+
+    @pytest.fixture(scope="session")
+    def cluster():
+        yield None
+
+
+    @pytest.mark.feature("F13")
+    @pytest.mark.release("after")
+    def test_upgrade_after(target, release_state_path):
+        Path(release_state_path).unlink()
+"""
+
+
+def _state_file(path: Path, nic_tag: str) -> None:
+    from llm_journeys.keys import ApiKey
+    from llm_journeys.release import ReleaseState, write_state
+
+    write_state(path, ReleaseState(model_kind="LLMModel", model_name="journey-0", served_name="test/journey-0",
+                                   username="journey-u", password="pw", nic_tag=nic_tag,
+                                   key=ApiKey(namespace="ns", model="journey-0", client_id="c", secret="s")))
+
+
+def test_after_stage_keeps_the_before_nic_tag_when_the_test_deletes_the_state_file(pytester, tmp_path):
+    """Q91: the after run's run-info.json holds the before run's NIC tag, read at session start,
+    although test_upgrade_after deletes the state file before the session ends."""
+    _suite(pytester, {"journeys/test_upgrade.py": AFTER_STAGE_TEST})
+    state = tmp_path / "state.json"
+    _state_file(state, "v0.19.0")
+    result = _run(pytester, "--target=nebari", "--kube-context=kind-journey-test", "--release-stage=after",
+                  f"--state={state}")
+    assert result.ret == 0, result.stdout.str()
+    assert not state.exists()
+    info = json.loads((pytester.path / "results" / "after" / "run-info.json").read_text())
+    assert info["nic_tag"] == "v0.20.0"
+    assert info["before_nic_tag"] == "v0.19.0"
+    assert info["error"] is None
+
+
+@pytest.mark.parametrize("bad", ["missing", "malformed"])
+def test_after_stage_without_a_readable_state_file_fails_the_session(pytester, tmp_path, bad):
+    """The state file is the after stage's prerequisite: a missing or malformed one fails the target fixture
+    (recorded in run-info.json), not a silent null before_nic_tag; collect-only runs never read it."""
+    _suite(pytester, {"journeys/test_upgrade.py": AFTER_STAGE_TEST})
+    state = tmp_path / "state.json"
+    if bad == "malformed":
+        state.write_text("{")
+    result = _run(pytester, "--target=nebari", "--kube-context=kind-journey-test", "--release-stage=after",
+                  f"--state={state}")
+    assert result.ret == pytest.ExitCode.TESTS_FAILED, result.stdout.str()
+    info = json.loads((pytester.path / "results" / "after" / "run-info.json").read_text())
+    assert info["before_nic_tag"] is None
+    assert str(state) in info["error"], info["error"]
+    collect = _run(pytester, "--target=nebari", "--kube-context=kind-journey-test", "--release-stage=after",
+                   f"--state={state}", "--collect-only", "-q")
+    assert collect.ret == 0, collect.stdout.str()
 
 
 @pytest.mark.parametrize(
@@ -642,3 +806,139 @@ def test_release_stage_run_skips_coverage_check(pytester, tmp_path):
     )
     assert result.ret == 0, result.stdout.str() + result.stderr.str()
     assert _collected(result) == ["journeys/test_upgrade.py::test_upgrade_before"]
+
+
+# release_stages (Q96): F1 in the after stage by marker.
+
+F1_AFTER_FEATURES = FEATURES.replace(
+    '[F1]\ntitle = "journey only"\ntiers = ["journey"]\n',
+    '[F1]\ntitle = "journey and after"\ntiers = ["journey", "release"]\nrelease_stages = ["after"]\n',
+)
+
+F1_AFTER_TREE = dict(FULL_TREE)
+F1_AFTER_TREE["journeys/test_install.py"] = """
+    import pytest
+
+    @pytest.mark.feature("F1")
+    @pytest.mark.journey
+    @pytest.mark.release("after")
+    def test_converges():
+        pass
+"""
+
+
+def test_f1_after_tree_collects_cleanly(pytester):
+    assert F1_AFTER_FEATURES != FEATURES
+    _suite(pytester, F1_AFTER_TREE, F1_AFTER_FEATURES)
+    result = _run(pytester, "--collect-only", "-q")
+    assert result.ret == 0, result.stdout.str() + result.stderr.str()
+
+
+def test_journey_and_after_test_selected_by_journey_run(pytester, tmp_path):
+    _suite(pytester, F1_AFTER_TREE, F1_AFTER_FEATURES)
+    junit = tmp_path / "junit.xml"
+    result = _run(pytester, "--target=nebari", f"--junitxml={junit}")
+    assert result.ret == 0, result.stdout.str()
+    cases = _junit_cases(junit)
+    assert sorted(cases) == [JOURNEY_ONLY_TEST, "journeys/test_models.py::test_model_ready"]
+    # A journey run is not a release stage, so its results carry no stage.
+    assert cases[JOURNEY_ONLY_TEST]["props"] == {
+        "nodeid": JOURNEY_ONLY_TEST,
+        "feature": "F1",
+        "tiers": "journey,release",
+    }
+
+
+def test_journey_and_after_test_selected_by_after_run(pytester, tmp_path):
+    _suite(pytester, F1_AFTER_TREE, F1_AFTER_FEATURES)
+    junit = tmp_path / "junit.xml"
+    result = _run(
+        pytester,
+        "--target=nebari",
+        "--release-stage=after",
+        f"--state={tmp_path / 'state.json'}",
+        f"--junitxml={junit}",
+    )
+    assert result.ret == 0, result.stdout.str()
+    cases = _junit_cases(junit)
+    assert sorted(cases) == [JOURNEY_ONLY_TEST, "journeys/test_upgrade.py::test_upgrade_after"]
+    assert cases[JOURNEY_ONLY_TEST]["props"] == {
+        "nodeid": JOURNEY_ONLY_TEST,
+        "feature": "F1",
+        "tiers": "journey,release",
+        "stage": "after",
+    }
+
+
+def test_journey_and_after_test_not_selected_by_before_run(pytester, tmp_path):
+    _suite(pytester, F1_AFTER_TREE, F1_AFTER_FEATURES)
+    result = _run(
+        pytester,
+        "--collect-only",
+        "-q",
+        "--target=nebari",
+        "--release-stage=before",
+        f"--state={tmp_path / 'state.json'}",
+    )
+    assert result.ret == 0, result.stdout.str() + result.stderr.str()
+    assert _collected(result) == ["journeys/test_upgrade.py::test_upgrade_before"]
+
+
+def test_feature_outside_the_release_stage_is_usage_error(pytester, tmp_path):
+    """Q54, Q65: --feature naming a release feature whose release_stages lack the run's stage is a usage
+    error, as one outside the tier is, not a run that deselects everything (exit 5)."""
+    _suite(pytester, F1_AFTER_TREE, F1_AFTER_FEATURES)
+    result = _run(pytester, "--target=nebari", "--release-stage=before", f"--state={tmp_path / 'state.json'}",
+                  "--feature=F1", "--collect-only", "-q")
+    assert result.ret == pytest.ExitCode.USAGE_ERROR, result.stdout.str() + result.stderr.str()
+    result.stderr.fnmatch_lines(["*--feature F1 is not in the before stage this run selects; its release_stages are after*"])
+
+
+def test_feature_in_the_release_stage_is_accepted(pytester, tmp_path):
+    _suite(pytester, F1_AFTER_TREE, F1_AFTER_FEATURES)
+    result = _run(pytester, "--target=nebari", "--release-stage=after", f"--state={tmp_path / 'state.json'}",
+                  "--feature=F1", "--collect-only", "-q")
+    assert result.ret == 0, result.stdout.str() + result.stderr.str()
+    assert _collected(result) == [JOURNEY_ONLY_TEST]
+
+
+def test_release_feature_without_a_test_for_one_of_its_stages_fails(pytester):
+    tree = dict(F1_AFTER_TREE)
+    tree["journeys/test_upgrade.py"] = """
+        import pytest
+
+        @pytest.mark.feature("F13")
+        @pytest.mark.release("before")
+        def test_upgrade_before():
+            pass
+    """
+    _suite(pytester, tree, F1_AFTER_FEATURES)
+    result = _run(pytester, "--collect-only", "-q")
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+    result.stdout.fnmatch_lines(["*F13 (upgrade) has no test in tier release for stage after*"])
+
+
+def test_f1_without_an_after_test_fails(pytester):
+    _suite(pytester, FULL_TREE, F1_AFTER_FEATURES)  # F1's test is journey only
+    result = _run(pytester, "--collect-only", "-q")
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+    result.stdout.fnmatch_lines(["*F1 (journey and after) has no test in tier release for stage after*"])
+
+
+@pytest.mark.parametrize("filtered", [(), ("--target=nebari", "--feature=F1")], ids=["unfiltered", "feature"])
+def test_test_marked_for_a_stage_its_feature_does_not_list_fails(pytester, filtered):
+    tree = dict(F1_AFTER_TREE)
+    tree["journeys/test_one.py"] = """
+        import pytest
+
+        @pytest.mark.feature("F1")
+        @pytest.mark.release("before")
+        def test_before():
+            pass
+    """
+    _suite(pytester, tree, F1_AFTER_FEATURES)
+    result = _run(pytester, "--collect-only", "-q", *filtered)
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+    result.stdout.fnmatch_lines(
+        ['*journeys/test_one.py::test_before*release("before")*F1*release_stages*after*']
+    )

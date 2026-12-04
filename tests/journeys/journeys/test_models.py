@@ -1,9 +1,9 @@
 """F2 and F9: models reach Ready and serve through the gateway.
 
-Issue #283: a model can report Ready before its endpoint picker exists, so
-the gateway may answer 500 for a while after Ready. Every request to a
-model therefore first waits (bounded) for the expected status with
-gateway.wait_for_status, then asserts on a fresh request.
+Ready waits for the model's endpoint picker (issue #283), but the gateway
+can still take a while to serve a fresh model or key after Ready. Every
+request to a model therefore first waits (bounded) for the expected status
+with gateway.wait_for_status, then asserts on a fresh request.
 """
 
 import pytest
@@ -12,7 +12,7 @@ from llm_journeys import gateway, models
 
 # How long a fresh model or key may take to converge in the gateway: the
 # listener, Envoy Gateway's Secret sync, the allow-list and the endpoint
-# picker (issue #283). test-model-scope.sh allowed about 4 minutes.
+# picker. test-model-scope.sh allowed about 4 minutes.
 CONVERGE_TIMEOUT = 240
 CONDITION_TIMEOUT = 120  # an endpoint condition is Unknown/RoutePending until the gateway accepts the route
 PROFILE_MODEL_TIMEOUT = 60  # the profile's PassthroughModel is Ready before the run starts

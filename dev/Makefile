@@ -16,6 +16,15 @@ FEATURES ?=
 # otherwise shadow the locked packages.
 JOURNEYS_PIXI := cd ../tests/journeys && PYTHONNOUSERSITE=1 pixi run --locked
 
+# Every suite run (integration-test and the four feature targets) is one
+# `journeys-run` under this checkout's run lock, tests/journeys/results/.run.lock
+# (llm_journeys.runlock), held from the profile check to the report. A second
+# run started while one is in progress fails at once (the lock step exits 1,
+# so make exits 2), before it checks the profile, reinstalls nebari_journeys
+# or touches results/ under the first. The kernel drops the lock however a
+# run ends.
+JOURNEYS_RUN = $(JOURNEYS_PIXI) python -m llm_journeys.runlock results/.run.lock -- $(MAKE) -C $(CURDIR) --no-print-directory journeys-run
+
 # Pin every kubectl to the local kind cluster's context. Without this, the dev
 # targets act on whatever your current kube-context happens to be - which could
 # be a remote/production cluster - and would deploy the auth-bypassing dev-mode
@@ -41,7 +50,7 @@ HELM_MAJOR := $(shell helm version --template '{{.Version}}' 2>/dev/null | sed -
 EG_CHART := oci://docker.io/envoyproxy/gateway-helm
 EG_SKIP_BUNDLED_CRDS := $(if $(filter-out 1 2 3,$(HELM_MAJOR)),--skip-crds --set crds.gatewayAPI.safeUpgradePolicy.enabled=false,)
 
-.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check test-usage-collector integration-test profile-check logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
+.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check test-usage-collector integration-test journeys-run profile-check nebari-test nebari-journeys-run nebari-up nebari-down nebari-pack nebari-pack-before nebari-pack-apply nebari-pack-after logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -78,8 +87,7 @@ setup: ## Create kind cluster and install dependencies
 	# ENVOY_PROXY_IMAGE pins the default proxy image to a patched build (#272).
 	# Every EnvoyProxy the dev cluster attaches (manifests/envoyproxy.yaml,
 	# manifests/gateway-nodeport.yaml, and examples/usage-access-log.yaml from
-	# usage-e2e.sh and integration-up.sh) sets mergeType: StrategicMerge, so it
-	# keeps this default; usage-e2e.sh checks it.
+	# integration-up.sh) sets mergeType: StrategicMerge, so it keeps this default.
 	@if [ -n "$(EG_SKIP_BUNDLED_CRDS)" ]; then \
 		tmp=$$(mktemp -d) && \
 		helm pull $(EG_CHART) --version $(ENVOY_GATEWAY_VERSION) --untar --untardir $$tmp && \
@@ -116,11 +124,136 @@ profile-check: ## Exit 0 when the kind-dev profile the journey suite needs is co
 	$(JOURNEYS_PIXI) python -m llm_journeys.preflight --target kind-dev --kube-context kind-$(CLUSTER_NAME) --gateway-https-port $(GATEWAY_HOST_HTTPS_PORT)
 
 integration-test: ## Run the journey suite's integration tier on kind-dev and report it by feature (FEATURES=F4,F8 narrows it); run make integration-up first, an incomplete profile fails the run
+	$(JOURNEYS_RUN) FEATURES=$(FEATURES)
+
+# The steps every suite run shares, run only through $(JOURNEYS_RUN), which
+# holds the run lock. ENSURE_PROFILE=1 (the four feature targets) first runs
+# integration-up when profile-check fails.
+journeys-run:
+	@test -n "$$LLM_JOURNEYS_RUN_LOCK" || { echo "journeys-run is not a target to run on its own: use make integration-test" >&2; exit 2; }
+	$(if $(ENSURE_PROFILE),$(MAKE) --no-print-directory profile-check || $(MAKE) --no-print-directory integration-up)
 	tag="$$(nic/resolve-nic-tag.sh)" && $(JOURNEYS_PIXI) ./install-helpers.sh "$$tag"
 	$(JOURNEYS_PIXI) python ../../dev/mock-vllm/test_server.py
 	$(JOURNEYS_PIXI) pytest tests_lib -W error
 	$(JOURNEYS_PIXI) ./run-suite.sh --tier integration --strict-known-failures $(if $(FEATURES),--feature $(FEATURES)) \
 		-- journeys --target=kind-dev --kube-context=kind-$(CLUSTER_NAME) --gateway-https-port=$(GATEWAY_HOST_HTTPS_PORT)
+
+# The `nebari` profile: a local NIC cluster at the latest NIC release (or
+# NIC_VERSION, recorded as a deviation), deployed from nic/nic-config.yaml, the
+# config CI hands to deploy-nebari-action unchanged. The run directory .nebari/
+# (git-ignored) holds run.env, which every later nebari target reads through
+# nic/load-run-env.sh, and the verified nic binary of each tag. After nic
+# deploy, nic/wait-nic.sh waits for NIC's Argo CD Applications to converge, as
+# deploy-nebari-action's wait does in CI (NIC_WAIT_TIMEOUT seconds, default
+# 1200); run.env is written only after it succeeds.
+# nic deploy adds the context kind-<project_name> to the kubeconfig in use and
+# makes it current, as `kind create cluster` does; run with KUBECONFIG=<file>
+# to keep it out of your default kubeconfig. Every later target names the
+# context and never uses the current one.
+NIC_CONFIG := nic/nic-config.yaml
+NIC_RUN_DIR := .nebari
+
+nebari-up: SHELL := /bin/bash
+nebari-up: ## Deploy the nebari profile's local NIC cluster (latest NIC release, or NIC_VERSION=<tag>) from nic/nic-config.yaml, wait for it to converge (NIC_WAIT_TIMEOUT, 1200 s) and write .nebari/run.env
+	@set -euo pipefail; \
+	project="$$(yq '.project_name // ""' $(NIC_CONFIG))"; \
+	http_port="$$(yq '.cluster.local.http_port // 80' $(NIC_CONFIG))"; \
+	https_port="$$(yq '.cluster.local.https_port // 443' $(NIC_CONFIG))"; \
+	gitops_dir="$$HOME/.nic/gitops/$$project"; \
+	cluster_exists=; \
+	if kind get clusters 2>/dev/null | grep -qxF -- "$$project"; then cluster_exists=1; fi; \
+	if [ -n "$$cluster_exists" ]; then \
+		echo "nebari-up: kind cluster $$project exists; nic deploy reuses it (host ports not checked)"; \
+	else \
+		if [ -e "$$gitops_dir" ]; then \
+			echo "nebari-up: the GitOps dir $$gitops_dir exists but kind cluster $$project does not; nic deploy would reuse that repo and skip writing NIC's manifests for this tag. Remove it for a clean start: rm -rf $$gitops_dir" >&2; \
+			exit 1; \
+		fi; \
+		for port in "$$http_port" "$$https_port"; do \
+			if (: <"/dev/tcp/127.0.0.1/$$port") 2>/dev/null; then \
+				echo "nebari-up: 127.0.0.1:$$port is taken; the NIC cluster publishes its gateway there. Free it and run again." >&2; \
+				exit 1; \
+			fi; \
+		done; \
+	fi; \
+	tag="$$(NIC_VERSION="$(NIC_VERSION)" nic/resolve-nic-tag.sh)"; \
+	echo "nebari-up: NIC tag $$tag"; \
+	if [ -n "$$cluster_exists" ] && [ -e $(NIC_RUN_DIR)/run.env ]; then \
+		old_tag="$$(. nic/load-run-env.sh $(NIC_RUN_DIR) && printf '%s' "$$NIC_TAG")"; \
+		if [ "$$old_tag" != "$$tag" ]; then \
+			echo "nebari-up: kind cluster $$project runs NIC $$old_tag ($(NIC_RUN_DIR)/run.env), not $$tag; nic deploy would keep the $$old_tag platform. Run make nebari-down and remove $$gitops_dir first." >&2; \
+			exit 1; \
+		fi; \
+	fi; \
+	rm -f $(NIC_RUN_DIR)/run.env; \
+	nic="$$(nic/install-nic.sh "$$tag" $(NIC_RUN_DIR)/nic/$$tag)"; \
+	"$$nic" deploy -f $(NIC_CONFIG); \
+	nic/wait-nic.sh "kind-$$project"; \
+	nic/write-run-env.sh "$$tag" $(NIC_CONFIG) $(NIC_RUN_DIR) "$(NIC_VERSION)"; \
+	echo "nebari-up: wrote $(NIC_RUN_DIR)/run.env:"; \
+	cat $(NIC_RUN_DIR)/run.env
+
+nebari-down: SHELL := /bin/bash
+nebari-down: ## Destroy the nebari profile's NIC cluster (nic destroy at the tag in .nebari/run.env) and remove .nebari/run.env; ~/.nic/gitops/<project> is left in place
+	@set -euo pipefail; \
+	project="$$(yq '.project_name // ""' $(NIC_CONFIG))"; \
+	. nic/load-run-env.sh $(NIC_RUN_DIR) || { \
+		echo "nebari-down: without run.env there is no NIC tag to destroy with. nebari-up writes it only once the cluster has converged, so a failed nic deploy or wait leaves none. To remove such a cluster by hand: kind delete cluster --name $$project && rm -rf $$HOME/.nic/gitops/$$project" >&2; \
+		exit 1; \
+	}; \
+	if [ "$$project" != "$$NIC_PROJECT" ]; then \
+		echo "nebari-down: $(NIC_RUN_DIR)/run.env records project $$NIC_PROJECT but $(NIC_CONFIG) names $$project; not destroying either" >&2; \
+		exit 1; \
+	fi; \
+	nic="$$(nic/install-nic.sh "$$NIC_TAG" $(NIC_RUN_DIR)/nic/$$NIC_TAG)"; \
+	"$$nic" destroy -f $(NIC_CONFIG) --auto-approve; \
+	rm -f $(NIC_RUN_DIR)/run.env; \
+	echo "nebari-down: the GitOps dir $$NIC_GITOPS_DIR is kept; nebari-up refuses to start while it exists without its cluster. For a clean start: rm -rf $$NIC_GITOPS_DIR"
+
+# `make nebari-pack` installs the pack on the NIC cluster of nebari-up the way
+# deploy-nebari-action's add-software-pack does, in three steps that are make
+# targets of their own: the phase 2 workflow runs nebari-pack-before, then the
+# sub-action in place of nebari-pack-apply, then nebari-pack-after. Each step
+# reads .nebari/run.env first. See nic/nebari-pack.sh. PACK_RELEASE=<version>
+# (the F13 starting point) installs the published chart at <version>: every
+# step first runs nic/pack-release-gate.sh, which refuses unless the tag
+# nebari-llm-serving-<version> has a versions.env whose AI_GATEWAY_VERSION and
+# GIE_VERSION match the working tree's, and nebari-pack-before also refuses a
+# cluster that is not fresh.
+PACK_RELEASE ?=
+
+nebari-pack: ## Install the pack on the nebari profile's NIC cluster at the commit (pushed to GitHub, chart and install files clean): before, apply, after
+	@PACK_RELEASE="$(PACK_RELEASE)" nic/nebari-pack.sh before
+	@PACK_RELEASE="$(PACK_RELEASE)" nic/nebari-pack.sh apply
+	@PACK_RELEASE="$(PACK_RELEASE)" nic/nebari-pack.sh after
+
+nebari-pack-before: ## nebari-pack step 1: source check, render, dependencies, overlay and access log (refreshed and waited on), Keycloak group, images, provisioning record
+	@PACK_RELEASE="$(PACK_RELEASE)" nic/nebari-pack.sh before
+
+nebari-pack-apply: ## nebari-pack step 2: apply the rendered pack Application with a sync request (CI runs add-software-pack instead)
+	@PACK_RELEASE="$(PACK_RELEASE)" nic/nebari-pack.sh apply
+
+nebari-pack-after: ## nebari-pack step 3: mock provider, then a bounded wait that prints the Applications and the deviations and exits 0 (F1 judges convergence)
+	@PACK_RELEASE="$(PACK_RELEASE)" nic/nebari-pack.sh after
+
+# `make nebari-test` runs the journey tier on the NIC cluster of nebari-up and
+# nebari-pack, under the same run lock as integration-test, reading
+# .nebari/run.env first (it stops, naming the file and nic/write-run-env.sh,
+# when the file or a key is missing). FEATURES=F1,F3 narrows it. No
+# --strict-known-failures (Q105): a listed test that passes is a warning.
+# Playwright traces of failed browser tests go to results/playwright/.
+nebari-test: ## Run the journey tier on the nebari profile's NIC cluster (FEATURES=F1,F3 narrows it); run make nebari-up nebari-pack first. A known failure that passes is a warning
+	$(JOURNEYS_PIXI) python -m llm_journeys.runlock results/.run.lock -- $(MAKE) -C $(CURDIR) --no-print-directory nebari-journeys-run FEATURES=$(FEATURES)
+
+nebari-journeys-run: SHELL := /bin/bash
+nebari-journeys-run:
+	@test -n "$$LLM_JOURNEYS_RUN_LOCK" || { echo "nebari-journeys-run is not a target to run on its own: use make nebari-test" >&2; exit 2; }
+	@set -euo pipefail; \
+	. nic/load-run-env.sh $(NIC_RUN_DIR); \
+	( $(JOURNEYS_PIXI) ./install-helpers.sh "$$NIC_TAG" ); \
+	( $(JOURNEYS_PIXI) pytest tests_lib -W error ); \
+	( $(JOURNEYS_PIXI) ./run-suite.sh --tier journey $(if $(FEATURES),--feature $(FEATURES)) \
+		-- journeys --target=nebari --kube-context=kind-$$NIC_PROJECT --tracing=retain-on-failure --output=results/playwright )
 
 spa-real-auth: ## Real-auth mode for the SPA browser login: dev Keycloak with the request-host issuer, key-manager out of dev mode trusting http://localhost:8180 (make deploy reverts)
 	CLUSTER_NAME=$(CLUSTER_NAME) ./spa-real-auth.sh
@@ -164,19 +297,23 @@ ui: ## Run the React UI dev server against the local cluster (alias for run-dev)
 	@echo "Starting the one-command dev environment (cluster + models + API port-forward + Vite)..."
 	./run-dev.sh
 
-test-auth: ## Verify the key-manager's real bearer-token JWKS validation (deploys Keycloak, flips off dev mode, mints a token, asserts 200/401). KEEP_AUTH=1 leaves real-auth mode on.
-	./test-auth.sh
+# The four feature targets run integration-up when profile-check fails, then
+# their features through the suite. They leave the cluster on the integration
+# profile (no dev mode on exit, Q75): make deploy switches back for run-dev.
+test-auth: ## Journey suite F4 (key REST API; the key-manager rejects missing and invalid bearers) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode). For the SPA login: make spa-real-auth
+	@test -z "$(KEEP_AUTH)" || { echo "KEEP_AUTH is gone: use make spa-real-auth" >&2; exit 1; }
+	$(JOURNEYS_RUN) FEATURES=F4 ENSURE_PROFILE=1
 
-test-model-scope: ## Verify per-model API-key scoping and x-llm-client-id anti-spoofing through the gateway (deploys two mock models, asserts the 200/403/401 matrix). KEEP=1 leaves the models.
-	./test-model-scope.sh
+test-model-scope: ## Journey suite F8 (per-model API-key scope, client-id anti-spoofing) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode)
+	$(JOURNEYS_RUN) FEATURES=F8 ENSURE_PROFILE=1
 
-usage-e2e: ## Usage metering end to end with the bundled OpenMeter and usage console: alice and bob call the mock provider, per-person and per-team totals read back from OpenMeter's meters and the console's API (run `make setup` first)
-	./usage-e2e.sh
+usage-e2e: ## Journey suite F10 and F12 (usage metering and the usage console; network isolation) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode)
+	$(JOURNEYS_RUN) FEATURES=F10,F12 ENSURE_PROFILE=1
 
-usage-forgery-check: ## Check callers cannot choose the identity or request id the usage access log records (after usage-e2e)
-	./usage-forgery-check.sh
+usage-forgery-check: ## Journey suite F14 (callers cannot choose the identity or request id the usage log records) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode)
+	$(JOURNEYS_RUN) FEATURES=F14 ENSURE_PROFILE=1
 
-usage-tracer: ## Web page that sends one request and follows it through the gateway log, collector, Kafka, ClickHouse, OpenMeter and the console, at http://127.0.0.1:18894 (run `make usage-e2e` first)
+usage-tracer: ## Web page that sends one request and follows it through the gateway log, collector, Kafka, ClickHouse, OpenMeter and the console, at http://127.0.0.1:18894 (run `make integration-up` first)
 	python3 usage-tracer/server.py
 
 test-usage-collector: ## Run the usage collector pipeline tests in the pinned collector image

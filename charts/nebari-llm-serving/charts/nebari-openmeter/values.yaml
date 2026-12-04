@@ -117,9 +117,18 @@ console:
     clientID: ""
     # discoveryURL - where to read the issuer's discovery document and keys
     # when the console can't reach issuerURL (an in-cluster Keycloak address,
-    # such as http://keycloak-keycloakx-http.keycloak.svc:8080/realms/nebari).
+    # such as http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari).
     # Empty: issuerURL, or the Secret's issuer URL.
     discoveryURL: ""
+    # keysURL - the issuer's JWKS URL, when the console can't fetch the one
+    # the discovery document names. On NIC, Keycloak's discovery document
+    # names its public jwks_uri wherever it is read from, so a cluster whose
+    # Keycloak certificate pods don't trust sets the in-cluster certs URL
+    # (such as http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs,
+    # with the cluster's Keycloak base path, if any, before /realms). Tokens
+    # must still carry the public issuer. Set: the discovery document is not
+    # read. Empty: the keys come from the discovery document.
+    keysURL: ""
 
 # openmeter-setup (openmeter-setup/ in this repository): the image the
 # bootstrap Job (features and prices) and the ClickHouse password Job run.

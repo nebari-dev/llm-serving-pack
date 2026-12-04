@@ -43,6 +43,7 @@ Pass these with `--set key=value` or in a `values.yaml` override file.
 |-----|---------|-------------|
 | `auth.oidc.issuerURL` | `""` | OIDC issuer URL. When empty, read from a Secret via `secretKeyRef` (the default Nebari integration path). |
 | `auth.oidc.existingSecret` | `""` | Name of the Secret containing the `issuer-url` key. Defaults to `<release-fullname>-key-manager-oidc-client`, the Secret the nebari-operator creates for the key-manager's NebariApp. Set this or `auth.oidc.issuerURL` when `keyManager.nebariApp.enabled` is false. |
+| `auth.oidc.jwksURL` | `""` | The complete URL the gateway fetches the issuer's signing keys (JWKS) from, for the JWT policy on the internal endpoint and on PassthroughModel routes that use it (operator env `LLM_OIDC_JWKS_URL`). Empty derives it from the issuer: `<issuerURL>/protocol/openid-connect/certs`. Set it when Keycloak's certificate is signed by a private CA that pods do not trust: [Keycloak behind a private CA](/installation/#keycloak-behind-a-private-ca). Tokens are still checked against the public issuer. |
 | `auth.oidc.groupsClaim` | `groups` | JWT claim name used to extract group memberships. |
 | `auth.oidc.groupsClaimForm` | `path` | How the groups claim writes its values. `path`: Keycloak group paths, as NIC's realm emits them (`/llm`); `access.groups` may name a top-level group as `llm` or `/llm`, and a nested group must be written as its path (`/org/llm`). `name`: values are compared exactly as written, for a claim that is not a group path, such as `realm_access.roles`. |
 | `auth.oidc.audience` | `""` | Expected audience value in JWT tokens. |
@@ -80,7 +81,7 @@ Pass these with `--set key=value` or in a `values.yaml` override file.
 | `keyManager.nebariApp.landingPage.healthCheck.path` | `/` | Probe path. The frontend nginx serves the SPA at `/` (HTTP 200, unauthenticated). |
 | `keyManager.nebariApp.landingPage.healthCheck.intervalSeconds` | `30` | Probe interval in seconds. |
 | `keyManager.nebariApp.landingPage.healthCheck.timeoutSeconds` | `5` | Probe timeout in seconds. |
-| `keyManager.keycloak.url` | `frontend.keycloak.url` | Base URL the key-manager fetches the Keycloak JWKS from (env `LLM_KEYCLOAK_URL`). Defaults to `frontend.keycloak.url`. |
+| `keyManager.keycloak.url` | `frontend.keycloak.url` | Base URL the key-manager fetches the Keycloak JWKS from (env `LLM_KEYCLOAK_URL`). Defaults to `frontend.keycloak.url`. On a cluster whose Keycloak certificate is signed by a private CA, set it to the in-cluster Keycloak URL, with no realm path: [Keycloak behind a private CA](/installation/#keycloak-behind-a-private-ca). |
 | `keyManager.keycloak.realm` | `frontend.keycloak.realm` | Keycloak realm used for JWKS lookup and token validation (env `LLM_KEYCLOAK_REALM`). Defaults to `frontend.keycloak.realm`. |
 | `keyManager.keycloak.issuerURL` | `frontend.keycloak.url` | Expected `iss` value on incoming JWTs (env `LLM_KEYCLOAK_ISSUER_URL`). Defaults to the SPA's external Keycloak URL. |
 
@@ -134,6 +135,8 @@ The `openmeter` values configure the `nebari-openmeter` subchart; every key unde
 | `openmeter.modelResources` | `[{name: bedrock, provider: bedrock}]` | Model resources to price, each with the OpenMeter provider whose prices apply. |
 | `openmeter.prices` | `[]` | Manual prices (USD per token) for models no public price list has; stored under OpenMeter's form of the model ID. |
 | `openmeter.keepDataOnUninstall` | `true` | Keep the usage and billing data when the release is uninstalled. Only takes effect when OpenMeter's namespace outlives the release: a separate `openmeter.namespace`, or `createNamespace: false`. A namespace the chart created is deleted with everything in it. See [Uninstall and reinstall](/usage/#uninstall-and-reinstall). |
+| `openmeter.console.oidc.discoveryURL` | `""` | Where the usage console reads the issuer's discovery document and keys when it cannot reach the issuer (env `OIDC_DISCOVERY_URL`). Empty: the issuer URL. |
+| `openmeter.console.oidc.keysURL` | `""` | The complete JWKS URL the usage console fetches signing keys from (env `OIDC_KEYS_URL`). Set: the discovery document is not read. Empty: the keys come from the discovery document. On NIC, set it to the in-cluster Keycloak certs URL when the certificate is signed by a private CA: [Keycloak behind a private CA](/installation/#keycloak-behind-a-private-ca). |
 | `openmeter.networkPolicy.enabled` | `true` | Restrict OpenMeter's API, stores and console to the pods that need them. |
 | `openmeter.console.enabled` | `true` | Install the usage console. It needs sign-in (`nebariapp.enabled` or `console.oidc`) or `console.devMode`, or the chart won't render. |
 | `openmeter.console.devMode` | `false` | Run the console with no sign-in: everyone who reaches it is the same viewer. Dev clusters only. |
@@ -365,7 +368,7 @@ The operator writes these fields to `status`; they are read-only.
 | `status.endpoints.external` | string | Actual external endpoint URL once provisioned. |
 | `status.endpoints.internal` | string | Actual internal endpoint URL once provisioned. |
 | `status.modelSize` | string | Actual model size after download. |
-| `status.conditions` | []Condition | `SecurityPoliciesReady`, `InferencePoolReady`, `ExternalEndpointReady` and `InternalEndpointReady` (type, status, reason, message). A failed gateway apply or a `RouteNotAccepted` endpoint turns `Ready` into `Degraded`; see [Architecture](/architecture/#dual-endpoint-auth). |
+| `status.conditions` | []Condition | `SecurityPoliciesReady`, `InferencePoolReady`, `ExternalEndpointReady` and `InternalEndpointReady` (type, status, reason, message). A failed gateway apply or a `RouteNotAccepted` endpoint turns `Ready` into `Degraded`. An endpoint picker with no ready replica (`InferencePoolReady` `Unknown`/`EndpointPickerPending`) holds `Ready` at `Starting`; see [Architecture](/architecture/#dual-endpoint-auth). |
 
 ---
 

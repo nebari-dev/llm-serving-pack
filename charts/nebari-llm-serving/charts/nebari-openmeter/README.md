@@ -236,7 +236,7 @@ second command matches; Postgres's volume goes with its `Cluster`.
 cd openmeter-setup && go test ./...   # bootstrap and ensure-secret against fakes
 cd usage-console/server && go test ./internal/openmeter/   # the console API against a fake OpenMeter
 cd usage-console/console && npm ci --ignore-scripts && npx vitest run
-cd dev && make usage-e2e              # on the kind cluster: install, send traffic, check totals
+cd dev && make usage-e2e              # on the kind cluster: the integration profile, then the journey suite's usage features (F10, F12)
 ```
 
 ## History

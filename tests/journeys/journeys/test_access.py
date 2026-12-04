@@ -4,7 +4,7 @@ F8 ports dev/test-model-scope.sh:201-214. Its denials (403, 401) come from
 the gateway's authorization filter before any backend is reached, so a
 denial means something only once the positive controls pass: each test
 first waits (bounded) for every control to return 200, which also covers
-issue #283 (a fresh model can answer 500 for a while after Ready), and only
+a fresh model or key still converging in the gateway after Ready, and only
 then asserts. A status that never arrives fails the test.
 
 F12 ports dev/usage-e2e.sh:138-142 (Q66, Q67, Q77, Q83). Each isolation
@@ -24,7 +24,7 @@ from nebari_journeys.keycloak import generated_password, scratch_username
 
 from llm_journeys import gateway, models, usage
 from llm_journeys.keys import KeyManagerClient, KeyManagerError
-from llm_journeys.tokens import token_source
+from llm_journeys.tokens import BrowserLogin, token_source
 
 CONVERGE_TIMEOUT = 240  # see test_models.CONVERGE_TIMEOUT
 EPP_LABEL = {"app.kubernetes.io/name": "epp"}  # operator/internal/controller/reconcilers/networkpolicy.go:62-73
@@ -124,9 +124,12 @@ def _converge_pair(target, request, pair: tuple[dict, dict]) -> None:
     user_id = target.keycloak.create_user(username, password)
     minted = []
     succeeded = False
+    tokens = None
     try:
         target.keycloak.add_user_to_group(user_id, target.llm_group)
-        tokens = token_source(target, lambda: request.getfixturevalue("new_context")())
+        # The session-scoped context factory: this runs under the module-scoped
+        # model_pair, which may not ask for pytest-playwright's new_context.
+        tokens = token_source(target, lambda: request.getfixturevalue("new_login_context")())
         keys = KeyManagerClient(target.key_manager, lambda: tokens.token(username, password))
         for model in pair:
             minted.append(keys.create_key(model["metadata"]["name"], "journey convergence key"))
@@ -141,6 +144,11 @@ def _converge_pair(target, request, pair: tuple[dict, dict]) -> None:
                 keys.revoke_key(key)
             except Exception as error:  # noqa: BLE001 - try every removal, then report them all
                 failures.append(f"API key {key.model}/{key.client_id}: {type(error).__name__}: {error}")
+        if isinstance(tokens, BrowserLogin):
+            try:
+                tokens.close()
+            except Exception as error:  # noqa: BLE001 - try every removal, then report them all
+                failures.append(f"browser contexts of {username}: {type(error).__name__}: {error}")
         try:
             target.keycloak.delete_user(user_id)
         except Exception as error:  # noqa: BLE001 - try every removal, then report them all

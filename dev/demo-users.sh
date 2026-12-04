@@ -4,7 +4,7 @@
 # kept in the Secret keycloak/demo-users (random, made on the first run).
 #
 # The dev Keycloak runs start-dev, so a restart of its pod forgets them;
-# re-run this afterwards. Used by usage-e2e.sh and the usage tracer.
+# re-run this afterwards. Used by integration-up.sh and the usage tracer.
 set -euo pipefail
 
 CLUSTER_NAME="${CLUSTER_NAME:-llm-serving-test}"

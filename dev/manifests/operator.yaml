@@ -144,7 +144,7 @@ spec:
             - name: LLM_EXTERNAL_GATEWAY_NAMESPACE
               value: "envoy-gateway-system"
             - name: LLM_INTERNAL_GATEWAY_NAME
-              value: "nebari-internal-gateway"
+              value: "nebari-gateway"
             - name: LLM_INTERNAL_GATEWAY_NAMESPACE
               value: "envoy-gateway-system"
             # Issue the shared llm.local / llm-internal.local cert via the
