@@ -39,3 +39,23 @@ The action deploys NIC from a config file, waits for it to converge and destroys
 ### An operator setting is an environment variable read once in `LoadFromEnv` into `OperatorConfig`, set on the Deployment from a chart value, and passed to the reconcilers as `cfg`
 Reconcilers never read the environment themselves. `operator/internal/config/config.go` reads each `LLM_*` variable once in `LoadFromEnv` into a field of `OperatorConfig`, `charts/nebari-llm-serving/templates/operator-deployment.yaml` sets the variable from a chart value (an optional one only when the value is non-empty), and the reconcilers get the struct as `cfg`. See `LLM_OIDC_JWKS_URL` (`config.go:45,150`, `operator-deployment.yaml:45-48`, `reconcilers/auth.go:254-256`).
 **Confirmed:** 2026-12-02 (spec: docs/superpowers/specs/2026-11-24-ci-journey-tests-design.md)
+
+### Every action is pinned by full commit SHA with a trailing `# vX.Y.Z` comment
+A workflow `uses:` line names the action's full commit SHA, followed by a comment with the release it is, so the code that runs cannot move under a tag. See `.github/workflows/lint.yaml:14-22`, `test.yaml:15,31`, `chart-render.yaml:26-31` and `release.yaml:19`.
+**Confirmed:** 2026-12-04 (spec: docs/superpowers/specs/2026-12-03-ci-journeys-phase2-design.md)
+
+### A job's `name:` is the status-check context the ruleset requires, and jobs run on `ubuntu-latest`
+The `name:` of a job is the context that the ruleset requires, so renaming a job changes what a PR must pass. Jobs run on `ubuntu-latest`. See `.github/workflows/lint.yaml:10-12`, `test.yaml:10-12` and ruleset 17703874 (`required_status_checks`).
+**Confirmed:** 2026-12-04 (spec: docs/superpowers/specs/2026-12-03-ci-journeys-phase2-design.md)
+
+### A CI check with logic of its own is a script under `scripts/`, called by a workflow step and usable locally through a root `Makefile` target
+The workflow step only calls the script, so the same check runs on a developer's machine. See `scripts/check-examples-render.sh` (`lint.yaml:96-97`, `Makefile:37-38`) and `scripts/diff-default-render.sh` (`chart-render.yaml:33-39`, `Makefile:40-41`).
+**Confirmed:** 2026-12-04 (spec: docs/superpowers/specs/2026-12-03-ci-journeys-phase2-design.md)
+
+### A workflow that writes nothing declares top-level `permissions: contents: read`
+The token of such a workflow can read the repository and nothing else. A job that needs more declares it for itself. See `.github/workflows/chart-render.yaml:18-19` and `test.yaml:25-26` (set per job).
+**Confirmed:** 2026-12-04 (spec: docs/superpowers/specs/2026-12-03-ci-journeys-phase2-design.md)
+
+### Shell scripts are tested by `test-*.sh` or `*.test.sh` files that run the real script against stubs on `PATH` and temp trees, with no cluster and no network
+Each test runs the real script with stub commands first on `PATH` and a temporary tree for its files, so it needs no cluster and no network. See `dev/nic/tests/run.sh` and `dev/nic/tests/test-*.sh`, `tests/journeys/tests_lib/run-suite.test.sh:1-40` and `dev/tests/profile-check-branch.test.sh`.
+**Confirmed:** 2026-12-04 (spec: docs/superpowers/specs/2026-12-03-ci-journeys-phase2-design.md)
