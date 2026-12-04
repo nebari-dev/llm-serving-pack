@@ -23,6 +23,7 @@ import json
 import logging
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Protocol
 from urllib.parse import urlsplit
 
@@ -31,6 +32,7 @@ from nebari_journeys.ui import KEYCLOAK_PASSWORD_SELECTOR, KEYCLOAK_SUBMIT_SELEC
 from playwright.sync_api import BrowserContext, Page
 from playwright.sync_api import Error as PlaywrightError
 
+from llm_journeys.navigation import CHROME_ERROR, RetryFailed, TransientNavigation, _bare, transient, with_one_retry
 from llm_journeys.target import REALM_TOKEN_PATH, Endpoint, Target
 
 log = logging.getLogger(__name__)
@@ -121,25 +123,28 @@ class PasswordGrant:
         return token
 
 
-def _bare(url: str) -> str:
-    """url without its query and fragment, which can hold a login's state, session code or auth code."""
-    parts = urlsplit(url)
-    return f"{parts.scheme}://{parts.netloc}{parts.path}"
-
-
 class BrowserLogin:
     """TokenSource: a real Keycloak login to the key-manager UI in Chromium; also gives the logged-in context (Q53).
 
     `new_context` makes a Playwright BrowserContext; it is called once per
     user, on that user's first token() or context(). close() closes them all.
+    A visit whose first attempt meets a transient network change is run once
+    more in a new page and recorded in `retries` (Q42): the list given, or a
+    private one when None.
     """
 
     def __init__(
-        self, ui: Endpoint, new_context: Callable[[], BrowserContext], *, clock: Callable[[], float] = time.time
+        self,
+        ui: Endpoint,
+        new_context: Callable[[], BrowserContext],
+        *,
+        clock: Callable[[], float] = time.time,
+        retries: list[dict[str, str]] | None = None,
     ) -> None:
         self._ui = ui
         self._new_context = new_context
         self._clock = clock
+        self.retries: list[dict[str, str]] = [] if retries is None else retries
         self._contexts: dict[tuple[str, str], BrowserContext] = {}
         self._tokens: dict[tuple[str, str], str] = {}
 
@@ -190,10 +195,12 @@ class BrowserLogin:
                 first.append(request)
 
         # The header is read inside _visit, while the page is open: Request.header_value
-        # asks the browser, and fails once the page is closed.
+        # asks the browser, and fails once the page is closed. reset empties first after a
+        # transient attempt, so the retry never reads the failed attempt's request (Q47).
         authorization = self._visit(
             context, f"{self._ui.base_url}/", username, password, lambda page: bool(first),
             "the SPA's first API request", on_request, read=lambda page: first[0].header_value("authorization"),
+            reset=first.clear,
         )
         scheme, _, token = (authorization or "").partition(" ")
         if scheme.lower() != "bearer" or not token.strip():
@@ -214,15 +221,44 @@ class BrowserLogin:
         on_request: Callable[[object], None] | None = None,
         *,
         read: Callable[[Page], str | None] = lambda page: None,
+        reset: Callable[[], None] = lambda: None,
     ) -> str | None:
         """Load url in a new page of context, wait until arrived(page), filling the Keycloak form once if shown,
         and return read(page), called before the page is closed.
 
-        Every Playwright error on this path is a TokenError. The password comes
-        from a closure, never a parameter: a traceback of a raise here prints
-        this frame's arguments (C1).
+        A transient first attempt (net::ERR_NETWORK_CHANGED, or the page left
+        at chrome-error://) is recorded in self.retries, reset() is called, and
+        the attempt runs once more in a new page (Q42). Every Playwright error
+        on this path is a TokenError; a second failure names both attempts.
+        The password comes from a closure, never a parameter: a traceback of a
+        raise here prints this frame's arguments (C1).
         """
-        where = f"browser login for {username} at {url}"
+        where = f"browser login for {username} at {_bare(url)}"
+        try:
+            return with_one_retry(
+                lambda: self._attempt(context, url, username, password, arrived, goal, on_request, read, where),
+                username=username,
+                url=url,
+                retries=self.retries,
+                now=lambda: datetime.fromtimestamp(self._clock(), UTC),
+                reset=reset,
+            )
+        except RetryFailed as error:
+            raise TokenError(f"{where} failed twice: first {error.first}; then {error.second}") from None
+
+    def _attempt(
+        self,
+        context: BrowserContext,
+        url: str,
+        username: str,
+        password: Callable[[], str],
+        arrived: Callable[[Page], bool],
+        goal: str,
+        on_request: Callable[[object], None] | None,
+        read: Callable[[Page], str | None],
+        where: str,
+    ) -> str | None:
+        """One attempt of _visit in its own page; raises TransientNavigation when transient(...), else TokenError."""
         page = None
         try:
             page = context.new_page()
@@ -233,6 +269,11 @@ class BrowserLogin:
             for _ in range(LOGIN_TIMEOUT_MS // POLL_MS):
                 if arrived(page):
                     return read(page)
+                if transient(None, page):
+                    raise TransientNavigation(
+                        f"{_bare(page.url)}: the page was left at {CHROME_ERROR}"
+                        + (" after submitting the Keycloak form" if submitted else "")
+                    )
                 if not submitted and page.locator(KEYCLOAK_USERNAME_SELECTOR).is_visible():
                     page.fill(KEYCLOAK_USERNAME_SELECTOR, username)
                     page.fill(KEYCLOAK_PASSWORD_SELECTOR, password())
@@ -248,6 +289,8 @@ class BrowserLogin:
         except PlaywrightError as error:
             # from None: the chained traceback's frames hold the typed password.
             at = _bare(page.url) if page is not None else "opening a page"
+            if transient(error, None):
+                raise TransientNavigation(f"{at}: {str(error).splitlines()[0]}") from None
             raise TokenError(f"{where} failed at {at}: {str(error).splitlines()[0]}") from None
         finally:
             if page is not None:
@@ -257,8 +300,16 @@ class BrowserLogin:
                     log.warning("%s: closing the page failed: %s", where, str(error).splitlines()[0])
 
 
-def token_source(target: Target, new_context: Callable[[], BrowserContext]) -> TokenSource:
-    """PasswordGrant where the target names a password-grant client, else BrowserLogin on the UI (journey tier)."""
+def token_source(
+    target: Target,
+    new_context: Callable[[], BrowserContext],
+    *,
+    login_retries: list[dict[str, str]] | None = None,
+) -> TokenSource:
+    """PasswordGrant where the target names a password-grant client, else BrowserLogin on the UI (journey tier).
+
+    login_retries is the list BrowserLogin records its retries in; PasswordGrant does not use it.
+    """
     if target.password_grant_client is not None:
         return PasswordGrant(target.token_endpoint, target.password_grant_client)
-    return BrowserLogin(target.ui, new_context)
+    return BrowserLogin(target.ui, new_context, retries=login_retries)

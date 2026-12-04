@@ -285,6 +285,20 @@ def _retry_warnings(retries: object) -> str:
     return text
 
 
+def _login_retry_warnings(retries: object) -> str:
+    """Warning lines for the browser loads the suite retried after a transient network change."""
+    if not isinstance(retries, list) or not retries:
+        return ""
+    text = (
+        f"Warning: {len(retries)} browser {'load was' if len(retries) == 1 else 'loads were'} "
+        "retried after a transient network change\n"
+    )
+    for retry in retries:
+        if isinstance(retry, Mapping):
+            text += f"Warning: {retry.get('time')} {retry.get('username')} {retry.get('url')}\n"
+    return text
+
+
 class _UsageError(Exception):
     pass
 
@@ -345,6 +359,7 @@ def main(argv: Sequence[str]) -> int:
             for test in r.known_passing_tests:
                 text += f"Warning: {test} is listed in known_failures but passed; remove its entry.\n"
     text += _retry_warnings(run_info.get("keycloak_admin_retries"))
+    text += _login_retry_warnings(run_info.get("login_retries"))
     if args.out is not None:
         args.out.write_text(text)
     else:

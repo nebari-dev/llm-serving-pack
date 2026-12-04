@@ -347,10 +347,13 @@ class FakePage:
     def __init__(self, context):
         self.context = context
         self.closed = False
+        self.url = "about:blank"  # a real Page has one; the retry helper reads it
 
     def goto(self, url):
         self.context.visited.append(url)
-        return self.context.respond(url)
+        response = self.context.respond(url)
+        self.url = response.url
+        return response
 
     def close(self):
         self.closed = True
