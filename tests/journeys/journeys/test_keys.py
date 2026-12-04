@@ -3,7 +3,7 @@
 F4 is ported from dev/test-auth.sh:121-123 (the bearer checks) plus the mint,
 list and revoke round trip. A revoked key reaches the gateway through
 Envoy Gateway's Secret sync, so its 401 is waited for (bounded), as is the
-200 of a fresh key on a fresh model (issue #283).
+200 of a fresh key on a fresh model.
 """
 
 from collections.abc import Callable

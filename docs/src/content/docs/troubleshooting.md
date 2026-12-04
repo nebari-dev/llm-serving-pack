@@ -395,6 +395,20 @@ An empty `status.parents` means no Gateway reported on the route, usually becaus
 
 ---
 
+## LLMModel stays `Starting` with `EndpointPickerPending`
+
+The model's pods are ready, but its endpoint picker Deployment (`<name>-epp`) has no ready replica. Until it has one, Envoy answers every request to the model with a 500, so the operator keeps the phase at `Starting` and `InferencePoolReady` at `Unknown/EndpointPickerPending`. A short wait after the model's pods turn ready is normal. If it lasts, look at the picker's pods:
+
+```bash
+kubectl -n nebari-llm-serving-system get deploy <name>-epp
+kubectl -n nebari-llm-serving-system get pods -l app.kubernetes.io/instance=<name>,app.kubernetes.io/name=epp
+kubectl -n nebari-llm-serving-system logs deploy/<name>-epp
+```
+
+`ImagePullBackOff` means the cluster cannot pull the picker image, which the chart sets in `defaults.epp.image`. A crash loop or a failing readiness probe shows in the logs and the pod's events.
+
+---
+
 ## External provider (PassthroughModel) not working
 
 **Upstream 401 / auth errors from an OpenAI-compatible provider.** The gateway injects the key from `spec.provider.credentialSecretName`. Inspect the credential condition first:

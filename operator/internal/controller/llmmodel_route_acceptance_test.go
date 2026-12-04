@@ -340,6 +340,7 @@ func TestLLMModelRouteAcceptance(t *testing.T) {
 			if err := policyClient.Status().Update(ctx, dep); err != nil {
 				t.Fatal(err)
 			}
+			seedReadyEndpointPicker(t, policyClient, model)
 
 			prevMessages := map[string]string{}
 			for i, step := range tt.steps {
