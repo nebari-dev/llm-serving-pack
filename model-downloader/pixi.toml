@@ -2,10 +2,29 @@
 name = "model-downloader"
 channels = ["conda-forge"]
 platforms = ["linux-64"]
+# Matches the builder image in the Dockerfile; move them together. Without it,
+# tools that relock (such as Renovate) use the newest pixi, which can write a
+# lock format the pinned builder rejects at `pixi install --locked`.
+requires-pixi = "==0.84.2"
 
 [dependencies]
-python = ">=3.13"
+# Floors for the eMudhra CA compromise (see #272).
+# - Python 3.14.10 is the first 3.14 release whose ssl module rejects the
+#   affected intermediates; the cap keeps Python on 3.14, and moving to 3.15
+#   is a separate change.
+# - hf-xet (huggingface_hub's Xet transfer client) verifies with rustls
+#   against the system trust store; 1.7.1 is the first release with
+#   rustls-webpki 0.103.16, which rejects the affected intermediates.
+# - OpenSSL 3.6.5 carries the 3.6.x security fixes through 2026-09; Python's
+#   ssl module uses it.
+# - certifi and ca-certificates 2026.10.19 are the first builds without the
+#   affected roots that keep the unaffected emSign roots. They only cover the
+#   conda fallback bundle (/env/ssl/cacert.pem): the image sets SSL_CERT_FILE
+#   to the runtime base's Debian bundle, which every live connection uses, so
+#   that bundle's patch comes from the pinned base image (see the Dockerfile).
+python = ">=3.14.10,<3.15.0a0"
+openssl = ">=3.6.5,<4"
 huggingface_hub = "*"
-
-[pypi-dependencies]
-hf_transfer = "*"
+hf-xet = ">=1.7.1"
+certifi = ">=2026.10.19"
+ca-certificates = ">=2026.10.19"

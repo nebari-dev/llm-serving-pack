@@ -29,7 +29,7 @@ import (
 const (
 	// modelDownloaderUserGID matches the uid/gid of the `nonroot` user in the
 	// distroless base image used for the model-downloader init container
-	// (gcr.io/distroless/cc-debian12:nonroot). Setting fsGroup to this value lets
+	// (gcr.io/distroless/cc-debian13:nonroot). Setting fsGroup to this value lets
 	// kubelet chown PVC-backed model storage to a group the nonroot user can
 	// write to.
 	modelDownloaderUserGID int64 = 65532
