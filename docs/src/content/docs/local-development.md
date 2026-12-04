@@ -377,8 +377,10 @@ NIC (nebari-infrastructure-core), not on the dev kind cluster. It needs the
 make nebari-up
 ```
 
-- resolves the NIC release tag once: the latest release, or `NIC_VERSION=<tag>`
-  when set (an emergency pin; the run records it as a deviation)
+- resolves the NIC release tag once: `NIC_VERSION=<tag>` when set, else the
+  tag in `dev/nic/nic-version.pin` when that file holds one, else the latest
+  release (see "Pin the NIC release" below; a pinned or overridden run is
+  recorded as a deviation)
 - downloads that release's `nic` binary with `gh release download` into
   `dev/.nebari/nic/<tag>/`, after checking the tarball against the release's
   `checksums.txt`
@@ -524,6 +526,50 @@ pack's objects, the Applications and the provisioning record), and Playwright
 traces of failed browser tests under `playwright/`. A trace of a failed login
 holds the scratch user's password and any key minted in the page; both are
 deleted with the run's scratch objects, but keep the traces to yourself.
+
+### Pin the NIC release
+
+`dev/nic/nic-version.pin` is a tracked file. It is empty when nothing is
+pinned. Otherwise it holds one NIC release tag, written as NIC writes it, such
+as `v0.19.0`. The pin is stripped of whitespace, so a trailing newline does
+not matter, and a missing file reads as empty.
+
+The pin is for emergencies. When a new NIC release breaks the checks, a small
+PR writes into the file the tag of the release the suite on `main` last
+passed with, normally the one before the new release. That unblocks the
+unrelated PRs. An older tag does not work: the suite supports only the helper
+signatures of the release it was written for, and
+`tests_lib/test_nebari_journeys_api.py` fails on any other. The PR that fixes the suite for the new release also empties
+the pin, so its own checks run against the latest release. When the NIC
+release itself is broken, the pin stays until NIC ships a fix, and the PR that
+empties it is the test of that fix.
+
+`make` picks the NIC tag in this order:
+
+1. a non-empty `NIC_VERSION=<tag>` on the command line or in the environment
+2. the tag in `dev/nic/nic-version.pin`
+3. the latest NIC release
+
+So `NIC_VERSION=<tag> make nebari-up` still overrides the pin. An empty
+`NIC_VERSION=` does not hide it. A pinned run is recorded as an override in
+`dev/.nebari/run.env` and listed under deviations in the report.
+
+### Test the journey tooling (`make test-journey-tooling`)
+
+```bash
+make test-journey-tooling
+```
+
+runs the unit tests of the journey suite and the dev script tests. It needs no
+cluster. It runs, in this order: `install-helpers.sh` at the resolved NIC tag,
+the mock vLLM server test, `pytest tests_lib -W error`, `dev/nic/tests/run.sh`,
+and the three `tests/journeys/tests_lib/*.test.sh` files. Those run under the
+same run lock as `make integration-test`, because they reinstall the helper
+package. After the lock is released it runs
+`dev/tests/profile-check-branch.test.sh`. It stops at the first failure.
+
+The tooling tests never see the pin or `NIC_VERSION`. Only the step that
+resolves the tag does.
 
 ### Test an upgrade from the previous release (F13)
 

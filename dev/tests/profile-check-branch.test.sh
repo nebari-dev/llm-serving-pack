@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the dev targets that run the journey suite: `test-auth`,
-# `test-model-scope`, `usage-e2e`, `usage-forgery-check`, `integration-test` and
-# `nebari-test`.
+# `test-model-scope`, `usage-e2e`, `usage-forgery-check`, `integration-test`,
+# `nebari-test` and `test-journey-tooling`.
 #
 #   bash dev/tests/profile-check-branch.test.sh
 #
@@ -40,12 +40,14 @@ stub() { # stub PATH BODY
 
 # Every stub appends one line to $STUB_LOG/calls.
 stub "$tree/dev/integration-up.sh" 'echo integration-up >>"$STUB_LOG/calls"'
-stub "$tree/dev/nic/resolve-nic-tag.sh" 'echo v0.0.1'
+stub "$tree/dev/nic/resolve-nic-tag.sh" '
+echo "resolve NIC_VERSION=${NIC_VERSION:-}" >>"$STUB_LOG/calls"
+echo "${NIC_VERSION:-v0.0.1}"'
 stub "$tree/tests/journeys/install-helpers.sh" 'echo "install-helpers $*" >>"$STUB_LOG/calls"'
 # run-suite.sh: with STUB_SUITE_BLOCK=1 it says it started and waits for
 # $STUB_RELEASE (at most 60s), so a second run can be started beside it.
 stub "$tree/tests/journeys/run-suite.sh" '
-echo "run-suite $*" >>"$STUB_LOG/calls"
+echo "run-suite $* NIC_VERSION=${NIC_VERSION-<unset>}" >>"$STUB_LOG/calls"
 if [ "${STUB_SUITE_BLOCK:-0}" = 1 ]; then
   touch "$STUB_LOG/started"
   for _ in $(seq 1 600); do [ -e "$STUB_RELEASE" ] && break; sleep 0.1; done
@@ -55,7 +57,7 @@ stub "$work/bin/pixi" '
 [ "$1 $2" = "run --locked" ] || { echo "unexpected pixi call: $*" >&2; exit 99; }
 shift 2
 exec "$@"'
-stub "$work/bin/pytest" 'echo "pytest $*" >>"$STUB_LOG/calls"'
+stub "$work/bin/pytest" 'echo "pytest $* NIC_VERSION=${NIC_VERSION-<unset>}" >>"$STUB_LOG/calls"'
 stub "$work/bin/python" '
 case "$1 ${2:-}" in
   "-m llm_journeys.preflight") echo "preflight" >>"$STUB_LOG/calls"; exit "${STUB_PREFLIGHT_CODE:-0}" ;;
@@ -83,12 +85,26 @@ run_make() {
   echo "$code"
 }
 
+# run_make_env LOG ENV... -- TARGET [VAR=VALUE...]: run_make with extra environment.
+run_make_env() {
+  local log="$1" code=0 envs=()
+  shift
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
+  shift
+  mkdir -p "$log"
+  : >"$log/calls"
+  env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS -u CLUSTER_NAME -u FEATURES \
+    PATH="$work/bin:$PATH" STUB_LOG="$log" REAL_SUITE="$repo/tests/journeys" STUB_RELEASE="$work/release" \
+    "${envs[@]}" make -C "$tree/dev" --no-print-directory "$@" >"$log/out" 2>&1 || code=$?
+  echo "$code"
+}
+
 suite_line() { # suite_line FEATURE-ARGS
-  echo "run-suite --tier integration --strict-known-failures $1-- journeys --target=kind-dev --kube-context=kind-llm-serving-test --gateway-https-port=48443"
+  echo "run-suite --tier integration --strict-known-failures $1-- journeys --target=kind-dev --kube-context=kind-llm-serving-test --gateway-https-port=48443 NIC_VERSION="
 }
 
 steps_after_profile() { # the shared steps, then the suite
-  printf '%s\n' "install-helpers v0.0.1" "mock-vllm-test" "pytest tests_lib -W error" "$(suite_line "$1")"
+  printf '%s\n' "resolve NIC_VERSION=" "install-helpers v0.0.1" "mock-vllm-test" "pytest tests_lib -W error NIC_VERSION=<unset>" "$(suite_line "$1")"
 }
 
 # expect NAME CODE WANT_CODE LOG WANT_CALLS
@@ -153,8 +169,8 @@ mkdir -p "$tree/dev/.nebari"
 printf '%s\n' "# test" NIC_TAG=v0.19.0 NIC_DOMAIN=nebari.local NIC_PROJECT=llm-nebari NIC_VERSION_OVERRIDE= \
   >"$tree/dev/.nebari/run.env"
 nebari_steps() { # nebari_steps FEATURE-ARGS
-  printf '%s\n' "install-helpers v0.19.0" "pytest tests_lib -W error" \
-    "run-suite --tier journey $1-- journeys --target=nebari --kube-context=kind-llm-nebari --tracing=retain-on-failure --output=results/playwright"
+  printf '%s\n' "install-helpers v0.19.0" "pytest tests_lib -W error NIC_VERSION=<unset>" \
+    "run-suite --tier journey $1-- journeys --target=nebari --kube-context=kind-llm-nebari --tracing=retain-on-failure --output=results/playwright NIC_VERSION="
 }
 log="$work/nebari-test"
 code="$(run_make "$log" nebari-test FEATURES=F3)"
@@ -175,6 +191,111 @@ log="$work/nebari-journeys-run"
 code="$(run_make "$log" nebari-journeys-run)"
 [ "$code" != 0 ] || fail "nebari-journeys-run without the lock: exit 0, want non-zero"
 [ ! -s "$log/calls" ] || fail "nebari-journeys-run without the lock ran: $(tr '\n' ';' <"$log/calls")"
+
+# --- the NIC pin (dev/nic/nic-version.pin) -------------------------------------------
+# A non-empty NIC_VERSION from the command line or the environment wins, else the
+# pin, else empty (resolve-nic-tag.sh then takes the latest release). Only
+# resolve-nic-tag.sh and the suite run see it; pytest tests_lib never does.
+pin="$tree/dev/nic/nic-version.pin"
+# has LOG LINE: the calls hold exactly LINE.
+has() { grep -qxF -- "$2" "$1/calls"; }
+show_calls() { sed 's/^/    /' "$1/calls" >&2; }
+
+# Q50: an environment NIC_VERSION that is set but empty does not hide the pin.
+printf 'v0.18.0\n' >"$pin"
+log="$work/pin-env-empty"
+code="$(run_make_env "$log" NIC_VERSION= -- integration-test)"
+[ "$code" = 0 ] || { fail "pin-env-empty: exit $code, want 0"; sed 's/^/    /' "$log/out" >&2; }
+has "$log" "resolve NIC_VERSION=v0.18.0" || { fail "pin-env-empty: resolve-nic-tag.sh did not get the pin:"; show_calls "$log"; }
+grep '^run-suite ' "$log/calls" | grep -q ' NIC_VERSION=v0.18.0$' || { fail "pin-env-empty: run-suite did not get the pin:"; show_calls "$log"; }
+grep '^pytest tests_lib ' "$log/calls" | grep -q ' NIC_VERSION=<unset>$' || { fail "pin-env-empty: pytest tests_lib inherited NIC_VERSION:"; show_calls "$log"; }
+
+# Q55: a non-empty environment NIC_VERSION beats the pin, through the run lock's sub-make.
+log="$work/env-beats-pin"
+code="$(run_make_env "$log" NIC_VERSION=v0.17.0 -- integration-test)"
+[ "$code" = 0 ] || { fail "env-beats-pin: exit $code, want 0"; sed 's/^/    /' "$log/out" >&2; }
+has "$log" "resolve NIC_VERSION=v0.17.0" || { fail "env-beats-pin: resolve-nic-tag.sh did not get v0.17.0:"; show_calls "$log"; }
+! grep -q 'v0\.18\.0' "$log/calls" || { fail "env-beats-pin: the pin leaked:"; show_calls "$log"; }
+
+# A make argument beats the pin.
+log="$work/arg-beats-pin"
+code="$(run_make "$log" integration-test NIC_VERSION=v0.16.0)"
+[ "$code" = 0 ] || { fail "arg-beats-pin: exit $code, want 0"; sed 's/^/    /' "$log/out" >&2; }
+has "$log" "resolve NIC_VERSION=v0.16.0" || { fail "arg-beats-pin: resolve-nic-tag.sh did not get v0.16.0:"; show_calls "$log"; }
+
+# An empty make argument does not hide the pin.
+log="$work/arg-empty-pin"
+code="$(run_make "$log" integration-test NIC_VERSION=)"
+[ "$code" = 0 ] || { fail "arg-empty-pin: exit $code, want 0"; sed 's/^/    /' "$log/out" >&2; }
+has "$log" "resolve NIC_VERSION=v0.18.0" || { fail "arg-empty-pin: resolve-nic-tag.sh did not get the pin:"; show_calls "$log"; }
+grep '^run-suite ' "$log/calls" | grep -q ' NIC_VERSION=v0.18.0$' || { fail "arg-empty-pin: run-suite did not get the pin:"; show_calls "$log"; }
+
+# Whitespace around the tag (CRLF, blank lines) is stripped.
+printf ' v0.18.0 \r\n\n' >"$pin"
+log="$work/pin-whitespace"
+code="$(run_make "$log" integration-test)"
+[ "$code" = 0 ] || { fail "pin-whitespace: exit $code, want 0"; sed 's/^/    /' "$log/out" >&2; }
+has "$log" "resolve NIC_VERSION=v0.18.0" || { fail "pin-whitespace: resolve-nic-tag.sh did not get v0.18.0:"; show_calls "$log"; }
+
+# A missing pin file reads as empty.
+rm -f "$pin"
+log="$work/no-pin-file"
+code="$(run_make "$log" integration-test)"
+[ "$code" = 0 ] || { fail "no-pin-file: exit $code, want 0"; sed 's/^/    /' "$log/out" >&2; }
+has "$log" "resolve NIC_VERSION=" || { fail "no-pin-file: resolve-nic-tag.sh did not get an empty NIC_VERSION:"; show_calls "$log"; }
+! grep -q "No such file or directory" "$log/out" || { fail "no-pin-file: make printed a shell redirect error:"; sed 's/^/    /' "$log/out" >&2; }
+: >"$pin"
+
+# --- test-journey-tooling ----------------------------------------------------------
+# Under the run lock: the tag, install-helpers, the mock-vllm test, tests_lib,
+# then the script tests; after the lock is released, profile-check-branch.test.sh
+# (a stub at that path in the tree, not this file). Only the tag step sees
+# NIC_VERSION; every script test runs without NIC_VERSION and the make variables.
+script_stub() { # script_stub PATH NAME [EXIT-CODE-VARIABLE]
+  stub "$1" "echo \"$2 NIC_VERSION=\${NIC_VERSION-<unset>} MAKEFLAGS=\${MAKEFLAGS-<unset>} LOCK=\${LLM_JOURNEYS_RUN_LOCK:+held}\" >>\"\$STUB_LOG/calls\"
+exit \"\${${3:-STUB_NONE}:-0}\""
+}
+mkdir -p "$tree/dev/nic/tests" "$tree/dev/tests" "$tree/tests/journeys/tests_lib"
+script_stub "$tree/dev/nic/tests/run.sh" nic-tests STUB_NIC_TESTS_CODE
+for t in collect-diagnostics install-helpers run-suite; do
+  script_stub "$tree/tests/journeys/tests_lib/$t.test.sh" "$t.test.sh"
+done
+script_stub "$tree/dev/tests/profile-check-branch.test.sh" profile-check-branch
+tooling_scripts() { # the locked script tests, in order
+  local f=" NIC_VERSION=<unset> MAKEFLAGS=<unset> LOCK=held"
+  printf '%s\n' "nic-tests$f" "collect-diagnostics.test.sh$f" "install-helpers.test.sh$f" "run-suite.test.sh$f"
+}
+tooling_calls() { # tooling_calls TAG: every call of a passing run
+  printf '%s\n' "resolve NIC_VERSION=$1" "install-helpers $1" "mock-vllm-test" "pytest tests_lib -W error NIC_VERSION=<unset>"
+  tooling_scripts
+  echo "profile-check-branch NIC_VERSION=<unset> MAKEFLAGS=<unset> LOCK="
+}
+
+# An environment NIC_VERSION beats the pin and reaches the tag step only.
+printf 'v0.18.0\n' >"$pin"
+log="$work/tooling-order"
+code="$(run_make_env "$log" NIC_VERSION=v0.17.0 -- test-journey-tooling)"
+expect "tooling-order" "$code" 0 "$log" "$(tooling_calls v0.17.0)"
+
+# A failing step stops the target: nothing after it runs.
+log="$work/tooling-stops"
+code="$(run_make_env "$log" STUB_NIC_TESTS_CODE=1 -- test-journey-tooling)"
+[ "$code" != 0 ] || fail "tooling-stops: exit 0, want non-zero"
+[ "$(tail -n 1 "$log/calls")" = "nic-tests NIC_VERSION=<unset> MAKEFLAGS=<unset> LOCK=held" ] ||
+  { fail "tooling-stops: a step ran after the failing nic-tests:"; show_calls "$log"; }
+
+# A make argument reaches the tag step, and not the script tests through MAKEFLAGS.
+log="$work/tooling-arg-form"
+code="$(run_make "$log" test-journey-tooling NIC_VERSION=v0.16.0)"
+expect "tooling-arg-form" "$code" 0 "$log" "$(tooling_calls v0.16.0)"
+: >"$pin"
+
+# The locked part is not a target to run on its own (no lock held).
+log="$work/journey-tooling-run"
+code="$(run_make "$log" journey-tooling-run)"
+[ "$code" != 0 ] || fail "journey-tooling-run without the lock: exit 0, want non-zero"
+[ ! -s "$log/calls" ] || fail "journey-tooling-run without the lock ran: $(tr '\n' ';' <"$log/calls")"
+grep -q "make test-journey-tooling" "$log/out" || fail "journey-tooling-run without the lock: no message naming make test-journey-tooling"
 
 # --- the run lock ------------------------------------------------------------------
 # wait_started LOG: wait (at most 30s) for the blocking suite stub to start.
