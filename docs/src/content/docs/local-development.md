@@ -519,6 +519,10 @@ the suite's own unit tests (`pytest tests_lib`), and runs the tier through
 (`FEATURES=F1,F3`); without it every journey feature runs. It holds the same
 run lock as `make integration-test`, so one suite run at a time per checkout.
 
+`REPORT_OUT=<path>` on `make integration-test`, `make nebari-test` and
+`make nebari-release-test` also appends the report to that file (CI points it
+at the job's step summary); the report is still printed.
+
 A test listed in `known_failures` that passes is a warning in the report, not
 a failure: remove its entry. The run writes `tests/journeys/results/`: the
 JUnit file, `run-info.json`, the report, `diagnostics/` (pod logs, events, the
@@ -602,23 +606,22 @@ make -C dev nebari-down nebari-up
 make -C dev nebari-pack PACK_RELEASE=0.2.0
 
 # 2. The before stage: a scratch user, model and key on the release.
-. dev/nic/load-run-env.sh dev/.nebari
-cd tests/journeys
-PYTHONNOUSERSITE=1 pixi run --locked ./install-helpers.sh "$NIC_TAG"
-PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
-  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
-  --release-stage=before --state results/f13-state.json
-cd ../..
+make -C dev nebari-release-test STAGE=before
 
 # 3. The upgrade: a plain nebari-pack moves the same Application to your commit.
 make -C dev nebari-pack
 
 # 4. The after stage: the old key still works, F1 checks the upgraded install.
-cd tests/journeys
-PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
-  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
-  --release-stage=after --state results/f13-state.json
+make -C dev nebari-release-test STAGE=after
 ```
+
+`make -C dev nebari-release-test STAGE=before|after` runs one stage under the
+same run lock as `make nebari-test`. It reads `dev/.nebari/run.env`, installs
+the helpers at `NIC_TAG`, and runs `run-suite.sh --tier release` with
+`--release-stage=<stage>`, `--state results/f13-state.json` and the Playwright
+trace flags. It installs nothing on the cluster, so steps 1 and 3 stay
+separate. Any `STAGE` other than `before` or `after` exits 2 and runs
+nothing. It is a local target for now: no workflow calls it.
 
 What `PACK_RELEASE=<version>` does differently: it first runs
 `dev/nic/pack-release-gate.sh`, which refuses a release with no

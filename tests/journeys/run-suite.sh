@@ -2,7 +2,7 @@
 # Run the journey suite and its report with the spec's run-status rule (Q71).
 #
 #   run-suite.sh --tier integration|journey|release [--feature F4,F8]
-#       [--strict-known-failures] [--pins PATH] -- <pytest args>
+#       [--strict-known-failures] [--pins PATH] [--report-out PATH] -- <pytest args>
 #
 # Runs from tests/journeys/ inside the suite environment (pytest and python on
 # PATH, as `pixi run` gives them). pytest writes results/junit.xml; its exit
@@ -12,6 +12,12 @@
 # 4 usage error, 5 no tests collected), with the report still run for its
 # output. --feature goes to both pytest and the report. The pins file is
 # --pins, else $PINS_FILE, else versions.env at the repo root.
+#
+# --report-out PATH (else $REPORT_OUT, else none): the report is printed to
+# stdout as always and the same text is also appended to PATH, never written
+# over it (a CI step summary is shared by every step of a job). The status
+# rule is unchanged, except that a PATH that cannot be written makes the run
+# exit 2 after the report has printed.
 #
 # Diagnostics (Q105, Q106): results/diagnostics/ is removed before pytest
 # starts, and collect-diagnostics.sh writes it after pytest and before the
@@ -45,7 +51,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$here/../.." && pwd)"
 
 usage() {
-  echo "usage: $0 --tier integration|journey|release [--feature LIST] [--strict-known-failures] [--pins PATH] -- <pytest args>" >&2
+  echo "usage: $0 --tier integration|journey|release [--feature LIST] [--strict-known-failures] [--pins PATH] [--report-out PATH] -- <pytest args>" >&2
   exit 2
 }
 
@@ -53,12 +59,14 @@ tier=""
 feature=""
 strict=0
 pins="${PINS_FILE:-$repo_root/versions.env}"
+report_out="${REPORT_OUT:-}"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --tier) [ "$#" -ge 2 ] || usage; tier="$2"; shift 2 ;;
     --feature) [ "$#" -ge 2 ] || usage; feature="$2"; shift 2 ;;
     --strict-known-failures) strict=1; shift ;;
     --pins) [ "$#" -ge 2 ] || usage; pins="$2"; shift 2 ;;
+    --report-out) [ "$#" -ge 2 ] || usage; report_out="$2"; shift 2 ;;
     --) shift; break ;;
     *) echo "run-suite.sh: unknown option $1" >&2; usage ;;
   esac
@@ -140,17 +148,30 @@ report_args+=(
 [ -z "$feature" ] || report_args+=(--feature "$feature")
 [ "$strict" = 0 ] || report_args+=(--strict-known-failures)
 report_code=0
-python -m llm_journeys.report "${report_args[@]}" || report_code=$?
+report_write_failed=0
+if [ -n "$report_out" ]; then
+  report_tmp="$(mktemp)"
+  python -m llm_journeys.report "${report_args[@]}" >"$report_tmp" || report_code=$?
+  cat "$report_tmp"
+  { cat "$report_tmp" >>"$report_out"; } 2>/dev/null || report_write_failed=1
+  rm -f "$report_tmp"
+  [ "$report_write_failed" = 0 ] || echo "run-suite.sh: cannot write the report to $report_out" >&2
+else
+  python -m llm_journeys.report "${report_args[@]}" || report_code=$?
+fi
 
 if [ "$stage" = before ]; then
   [ "$report_code" = 0 ] ||
     echo "run-suite.sh: before stage: the run's status is pytest's ($pytest_code); the report (exit $report_code) cannot pass F13 or F1 without the after stage" >&2
-  exit "$pytest_code"
+  status="$pytest_code"
+else
+  case "$pytest_code" in
+    0 | 1) status="$report_code" ;;
+    *)
+      echo "run-suite.sh: pytest exited $pytest_code; that is the run's status (report exited $report_code)" >&2
+      status="$pytest_code"
+      ;;
+  esac
 fi
-case "$pytest_code" in
-  0 | 1) exit "$report_code" ;;
-  *)
-    echo "run-suite.sh: pytest exited $pytest_code; that is the run's status (report exited $report_code)" >&2
-    exit "$pytest_code"
-    ;;
-esac
+[ "$report_write_failed" = 0 ] || exit 2
+exit "$status"

@@ -79,7 +79,7 @@ run_make() {
   shift
   mkdir -p "$log"
   : >"$log/calls"
-  env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS -u CLUSTER_NAME -u FEATURES \
+  env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS -u CLUSTER_NAME -u FEATURES -u REPORT_OUT -u STAGE \
     PATH="$work/bin:$PATH" STUB_LOG="$log" REAL_SUITE="$repo/tests/journeys" STUB_RELEASE="$work/release" \
     make -C "$tree/dev" --no-print-directory "$@" >"$log/out" 2>&1 || code=$?
   echo "$code"
@@ -93,7 +93,7 @@ run_make_env() {
   shift
   mkdir -p "$log"
   : >"$log/calls"
-  env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS -u CLUSTER_NAME -u FEATURES \
+  env -u MAKEFLAGS -u MAKELEVEL -u MFLAGS -u CLUSTER_NAME -u FEATURES -u REPORT_OUT -u STAGE \
     PATH="$work/bin:$PATH" STUB_LOG="$log" REAL_SUITE="$repo/tests/journeys" STUB_RELEASE="$work/release" \
     "${envs[@]}" make -C "$tree/dev" --no-print-directory "$@" >"$log/out" 2>&1 || code=$?
   echo "$code"
@@ -191,6 +191,47 @@ log="$work/nebari-journeys-run"
 code="$(run_make "$log" nebari-journeys-run)"
 [ "$code" != 0 ] || fail "nebari-journeys-run without the lock: exit 0, want non-zero"
 [ ! -s "$log/calls" ] || fail "nebari-journeys-run without the lock ran: $(tr '\n' ';' <"$log/calls")"
+
+# --- REPORT_OUT -----------------------------------------------------------------------
+# Passed to run-suite.sh as --report-out PATH by the integration and nebari
+# targets, and not at all when empty.
+log="$work/report-out-integration"
+code="$(STUB_PREFLIGHT_CODE=1 run_make "$log" integration-test REPORT_OUT=/x/s.md)"
+expect "report-out-integration" "$code" 0 "$log" "$(steps_after_profile "--report-out /x/s.md ")"
+log="$work/report-out-nebari"
+code="$(run_make "$log" nebari-test REPORT_OUT=/x/s.md)"
+expect "report-out-nebari" "$code" 0 "$log" "$(nebari_steps "--report-out /x/s.md ")"
+log="$work/report-out-nebari-feature"
+code="$(run_make "$log" nebari-test FEATURES=F3 REPORT_OUT=/x/s.md)"
+expect "report-out-nebari FEATURES=F3" "$code" 0 "$log" "$(nebari_steps "--feature F3 --report-out /x/s.md ")"
+
+# --- nebari-release-test ---------------------------------------------------------------
+# One F13 release stage under the run lock: run.env, the helpers at NIC_TAG, then
+# the release tier with the stage and the state file; STAGE is checked first.
+release_steps() { # release_steps STAGE REPORT-ARGS
+  printf '%s\n' "install-helpers v0.19.0" \
+    "run-suite --tier release $2-- journeys --target=nebari --kube-context=kind-llm-nebari --release-stage=$1 --state results/f13-state.json --tracing=retain-on-failure --output=results/playwright NIC_VERSION="
+}
+for stage in before after; do
+  log="$work/release-$stage"
+  code="$(run_make "$log" nebari-release-test STAGE=$stage)"
+  expect "release-$stage" "$code" 0 "$log" "$(release_steps $stage "")"
+done
+log="$work/release-report-out"
+code="$(run_make "$log" nebari-release-test STAGE=after REPORT_OUT=/x/s.md)"
+expect "release-report-out" "$code" 0 "$log" "$(release_steps after "--report-out /x/s.md ")"
+for bad in during ""; do
+  log="$work/release-bad-stage-${bad:-none}"
+  if [ -n "$bad" ]; then code="$(run_make "$log" nebari-release-test STAGE="$bad")"; else code="$(run_make "$log" nebari-release-test)"; fi
+  [ "$code" = 2 ] || fail "release STAGE='$bad': exit $code, want 2"
+  [ ! -s "$log/calls" ] || fail "release STAGE='$bad' ran: $(tr '\n' ';' <"$log/calls")"
+  grep -q "before.*after" "$log/out" || fail "release STAGE='$bad': message does not name before and after"
+done
+# Not a target on its own (no lock held).
+log="$work/nebari-release-run"
+code="$(run_make "$log" nebari-release-run STAGE=before)"
+[ "$code" != 0 ] || fail "nebari-release-run without the lock: exit 0, want non-zero"
+[ ! -s "$log/calls" ] || fail "nebari-release-run without the lock ran: $(tr '\n' ';' <"$log/calls")"
 
 # --- the NIC pin (dev/nic/nic-version.pin) -------------------------------------------
 # A non-empty NIC_VERSION from the command line or the environment wins, else the
