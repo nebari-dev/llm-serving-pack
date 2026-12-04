@@ -75,6 +75,12 @@ Gateway used by the external and internal endpoints. If both endpoints share
 one data plane, one association is sufficient. Associate the gateway\'s existing ServiceAccount or use an
 `EnvoyProxy` configuration to select a dedicated ServiceAccount. Preserve the existing
 Gateway configuration and listeners when integrating with a shared cluster.
+An `EnvoyProxy` you attach this way also decides the gateway's proxy image, and
+without `spec.mergeType` it drops the patched image pinned in Envoy Gateway's
+Helm values, so set the patched image on it too, as
+[Installation section 6.4](/installation/#64-run-a-patched-envoy-proxy-image)
+describes. The gateway's calls to Bedrock verify AWS's certificate with that
+image's CA bundle.
 
 The operator resolves regional endpoints with the AWS SDK for Go v2. It does
 not maintain AWS hostname suffixes or a region allowlist, and admission does

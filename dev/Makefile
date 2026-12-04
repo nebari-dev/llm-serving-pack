@@ -84,13 +84,17 @@ setup: ## Create kind cluster and install dependencies
 	# Envoy Gateway, wired with the AI Gateway ext_proc extension (enableBackend,
 	# extensionManager, backendResources). Without this the per-model routing
 	# layer 404s and passthrough upstreams never get a TLS transport socket.
+	# ENVOY_PROXY_IMAGE pins the default proxy image to a patched build (#272).
+	# Every EnvoyProxy the dev cluster attaches (manifests/envoyproxy.yaml,
+	# manifests/gateway-nodeport.yaml, and examples/usage-access-log.yaml from
+	# integration-up.sh) sets mergeType: StrategicMerge, so it keeps this default.
 	@if [ -n "$(EG_SKIP_BUNDLED_CRDS)" ]; then \
 		tmp=$$(mktemp -d) && \
 		helm pull $(EG_CHART) --version $(ENVOY_GATEWAY_VERSION) --untar --untardir $$tmp && \
 		$(KUBECTL) apply --server-side -f $$tmp/gateway-helm/charts/crds/crds/generated/ && \
 		rm -rf $$tmp; \
 	fi
-	$(HELM) upgrade -i eg $(EG_CHART) --version $(ENVOY_GATEWAY_VERSION) -n envoy-gateway-system --create-namespace $(EG_SKIP_BUNDLED_CRDS) -f eg-extension-values.yaml
+	$(HELM) upgrade -i eg $(EG_CHART) --version $(ENVOY_GATEWAY_VERSION) -n envoy-gateway-system --create-namespace $(EG_SKIP_BUNDLED_CRDS) -f eg-extension-values.yaml --set global.images.envoyProxy.image=$(ENVOY_PROXY_IMAGE)
 	$(KUBECTL) -n envoy-gateway-system rollout status deployment/envoy-gateway --timeout=120s
 	# CRDs (served LLMModels and external-provider PassthroughModels)
 	$(KUBECTL) apply -f ../charts/nebari-llm-serving/crds/llmmodel-crd.yaml

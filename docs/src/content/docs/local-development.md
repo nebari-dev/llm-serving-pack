@@ -66,6 +66,9 @@ Dependency versions are pinned in `versions.env` at the repo root, which
 `make setup GIE_VERSION=%%pin:GIE_VERSION%%`. They move as a
 set: Envoy AI Gateway %%pin:AI_GATEWAY_VERSION%% uses Envoy Gateway %%pin:ENVOY_GATEWAY_VERSION%% and Gateway API
 %%pin:GATEWAY_API_VERSION%% (see the [compatibility matrix](https://aigateway.envoyproxy.io/docs/compatibility/)).
+The Envoy proxy runs the patched image pinned as `ENVOY_PROXY_IMAGE` in
+`versions.env`, not Envoy Gateway's built-in one (see
+[Installation section 6.4](/installation/#64-run-a-patched-envoy-proxy-image)).
 
 The setup takes a few minutes. You can watch progress in the terminal output.
 
