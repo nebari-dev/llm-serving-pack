@@ -94,6 +94,17 @@ spec:
             certManager:
               enable: true
 
+        # Exports gateway traces and GenAI metrics to NIC's in-cluster
+        # collector over OTLP/HTTP, under the OpenTelemetry GenAI conventions.
+        # Message content stays out. The spans need a trace backend behind the
+        # collector (the lgtm pack) or they land in the collector's own log.
+        extProc:
+          extraEnvVars:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://opentelemetry-collector.monitoring.svc.cluster.local:4318
+            - name: AI_GATEWAY_TRACING_SEMCONV
+              value: gen_ai
+
   destination:
     server: https://kubernetes.default.svc
     namespace: envoy-ai-gateway-system
