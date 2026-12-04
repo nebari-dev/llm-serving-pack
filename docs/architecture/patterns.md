@@ -39,3 +39,11 @@ The action deploys NIC from a config file, waits for it to converge and destroys
 ### An operator setting is an environment variable read once in `LoadFromEnv` into `OperatorConfig`, set on the Deployment from a chart value, and passed to the reconcilers as `cfg`
 Reconcilers never read the environment themselves. `operator/internal/config/config.go` reads each `LLM_*` variable once in `LoadFromEnv` into a field of `OperatorConfig`, `charts/nebari-llm-serving/templates/operator-deployment.yaml` sets the variable from a chart value (an optional one only when the value is non-empty), and the reconcilers get the struct as `cfg`. See `LLM_OIDC_JWKS_URL` (`config.go:45,150`, `operator-deployment.yaml:45-48`, `reconcilers/auth.go:254-256`).
 **Confirmed:** 2026-12-02 (spec: docs/superpowers/specs/2026-11-24-ci-journey-tests-design.md)
+
+### Chart defaults assume a Nebari install (NIC's Gateway, NIC's issuers); standalone installs override
+Defaults name resources NIC creates, such as the Gateway and the `nebari-ca-issuer` ClusterIssuer, and a standalone install overrides them. See `charts/nebari-llm-serving/values.yaml:18-48` and the first entry of `docs/architecture/contracts.md`. The tracing example follows it by pointing at NIC's collector Service.
+**Confirmed:** 2026-12-04 (issue #315)
+
+### Docs pages embed files from `examples/` with `?raw` imports, and `docs/test/docs-examples.test.mjs` asserts on the examples and pages
+A page imports the example with `?raw` and shows it with `ExampleCode.astro`, and the docs test parses the example and checks the page text against it. See `docs/src/content/docs/configuration.mdx:5-8`, `docs/src/content/docs/tracing.mdx:4-5` and `docs/test/docs-examples.test.mjs:193-197`.
+**Confirmed:** 2026-12-04 (issue #315)
