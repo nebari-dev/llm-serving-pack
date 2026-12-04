@@ -1,0 +1,17 @@
+# Applied on top of ../integration/key-manager-patch.yaml: only the issuer
+# changes, to the port-forwarded Keycloak URL keycloak-js mints from. JWKS is
+# still fetched in-cluster, and real-auth mode and the usage-metering settings
+# come from the integration patch unchanged.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-key-manager
+  namespace: llm-operator-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: key-manager
+          env:
+            - name: LLM_KEYCLOAK_ISSUER_URL
+              value: http://localhost:8180

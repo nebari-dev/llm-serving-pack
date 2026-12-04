@@ -11,3 +11,6 @@ frontend/.claude/*
 
 # Helm chart cache used by scripts/check-render-determinism.sh
 .chart-cache/
+
+# Run directory of the nebari profile (run.env, rendered Applications, the nic binary)
+dev/.nebari/

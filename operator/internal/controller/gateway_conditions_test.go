@@ -50,6 +50,7 @@ func TestRouteApplyFailureDegradesAndRecovers(t *testing.T) {
 	if err := c.Status().Update(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
+	seedReadyEndpointPicker(t, c, model)
 
 	result, err := r.Reconcile(ctx, req)
 	if err != nil {

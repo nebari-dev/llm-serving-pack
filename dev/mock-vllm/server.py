@@ -55,9 +55,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        length = int(self.headers.get("Content-Length", 0) or 0)
         try:
-            request = json.loads(self.rfile.read(length)) if length else {}
+            raw = self.read_body()
+            request = json.loads(raw) if raw else {}
         except ValueError:
             request = {}
         model = request.get("model") or DEFAULT_MODEL
@@ -75,6 +75,21 @@ class Handler(BaseHTTPRequestHandler):
             }],
             "usage": usage_for(request),
         })
+
+    def read_body(self):
+        """The request body, sent with Content-Length or chunked (Envoy forwards a large body chunked)."""
+        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+            parts = []
+            while True:
+                size = int(self.rfile.readline().split(b";", 1)[0].strip() or b"0", 16)
+                if size == 0:
+                    while self.rfile.readline() not in (b"\r\n", b"\n", b""):
+                        pass  # trailers, up to the blank line that ends the body
+                    return b"".join(parts)
+                parts.append(self.rfile.read(size))
+                self.rfile.readline()  # the CRLF after each chunk
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        return self.rfile.read(length) if length else b""
 
     def send_json(self, status, payload):
         body = json.dumps(payload).encode()

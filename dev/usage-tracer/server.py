@@ -3,7 +3,7 @@
 
     python3 dev/usage-tracer/server.py      then open http://127.0.0.1:18894
 
-It signs in as alice or bob (the dev realm's people, see usage-e2e.sh),
+It signs in as alice or bob (the dev realm's people, see demo-users.sh),
 sends one request through the gateway with an API key or the login token,
 and then looks for that request in each place it passes through: the
 gateway's access log, the usage collector's counters, Kafka, ClickHouse,
@@ -12,7 +12,7 @@ HTTP call, shown next to its result.
 
 Local dev only: it listens on 127.0.0.1, runs a fixed set of commands
 (never a shell), and never returns a password or a key to the page.
-Needs the cluster from `make usage-e2e`. Standard library only.
+Needs the cluster from `make integration-up`. Standard library only.
 """
 
 import json
@@ -33,7 +33,7 @@ CONTEXT = "kind-" + os.environ.get("CLUSTER_NAME", "llm-serving-test")
 NS = "llm-operator-system"
 GW_NS = "envoy-gateway-system"
 RELEASE = os.environ.get("OM_RELEASE", "usage")
-# OpenMeter and the console run in their own namespace (usage-e2e.sh's OM_NAMESPACE).
+# OpenMeter and the console run in their own namespace (integration-up.sh's OM_NS).
 OM_NS = os.environ.get("OM_NAMESPACE", "usage-openmeter")
 os.environ.setdefault("KUBECONFIG", str(Path.home() / ".cache/kind-llm.kubeconfig"))
 
@@ -44,7 +44,7 @@ REQUEST_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 # Ports of their own, so a port-forward started by hand doesn't get in the way.
 FORWARDS = {
     "gateway-external": (GW_NS, "gateway:nebari-gateway", 28443, 443),
-    "gateway-internal": (GW_NS, "gateway:nebari-internal-gateway", 28444, 443),
+    "gateway-internal": (GW_NS, "gateway:nebari-gateway", 28444, 443),
     "key-manager": (NS, "svc/llm-key-manager", 28440, 8080),
     # The key-owner lookup the collector makes (internal port, cluster-only).
     "key-owners": (NS, "svc/llm-key-manager-owners", 28446, 8081),
@@ -140,8 +140,8 @@ def api_key(person, token):
 
 # name -> (namespace, label selector, what it is). The pods are read live.
 COMPONENTS = {
-    "gateway": (GW_NS, "gateway.envoyproxy.io/owning-gateway-name in (nebari-gateway,nebari-internal-gateway)",
-                "Envoy (C++), in pods Envoy Gateway creates for each Gateway: one for API keys (nebari-gateway), one for logins (nebari-internal-gateway). Envoy AI Gateway's ext_proc (Go) runs as a sidecar container in the same pod."),
+    "gateway": (GW_NS, "gateway.envoyproxy.io/owning-gateway-name=nebari-gateway",
+                "Envoy (C++), in the pods Envoy Gateway creates for the one Gateway, nebari-gateway, which serves API keys (llm.local) and logins (llm-internal.local). Envoy AI Gateway's ext_proc (Go) runs as a sidecar container in the same pod."),
     "model": (NS, "app=mock-provider", "A small Python server (dev/mock-vllm) that answers like an OpenAI-compatible model."),
     "collector": (NS, "app=llm-operator-usage-collector",
                   "OpenMeter's Benthos collector (Go). Its pipeline is the pack's files/usage-collector.yaml, mounted at /etc/usage-collector/."),
@@ -256,7 +256,7 @@ def send(person, path, model, cancel):
         tid = str(len(_traces) + 1)
         _traces[tid] = {
             "person": person, "path": path, "model": model, "cancel": cancel, "sentAt": sent,
-            "gateway": f"nebari-{'internal-' if path == 'login' else ''}gateway", "match": match,
+            "gateway": "nebari-gateway", "match": match,
             "collectorBefore": before, "status": code, "attempts": attempts, "usage": usage, "tookMs": int(took * 1000), "stages": {}, "polling": threading.Lock(),
         }
     return tid

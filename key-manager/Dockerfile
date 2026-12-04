@@ -1,10 +1,7 @@
 # Build context must be the repository root so the modules it uses are available.
 # Usage: docker build -f key-manager/Dockerfile -t key-manager:dev .
 
-FROM golang:1.24 AS builder
-
-# Allow the Go toolchain to auto-download the exact version declared in go.mod.
-ENV GOTOOLCHAIN=auto
+FROM golang:1.26.11-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS builder
 
 WORKDIR /workspace
 
@@ -30,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -o key-manager ./cmd
 # ---------------------------------------------------------------------------
 # Runtime image
 # ---------------------------------------------------------------------------
-FROM gcr.io/distroless/static:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 WORKDIR /
 

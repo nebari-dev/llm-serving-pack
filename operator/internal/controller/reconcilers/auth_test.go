@@ -779,3 +779,51 @@ func TestBuildGroupAuthorization_GroupsClaimForm(t *testing.T) {
 		})
 	}
 }
+
+// TestBuildJWTSecurityPolicyJWKS pins Q85: the JWKS URI comes from
+// cfg.OIDCJWKSURL when it is set and is otherwise derived from the issuer, as
+// before; the issuer the gateway checks tokens against never changes.
+func TestBuildJWTSecurityPolicyJWKS(t *testing.T) {
+	const (
+		issuer        = "https://keycloak.example.com/realms/nebari"
+		inClusterJWKS = "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs"
+	)
+	tests := []struct {
+		name    string
+		jwksURL string
+		public  bool
+		groups  []string
+		wantURI string
+	}{
+		{name: "empty setting, group policy: issuer-derived URI", jwksURL: "", public: false, groups: []string{"llm"}, wantURI: issuer + "/protocol/openid-connect/certs"},
+		{name: "empty setting, public policy: issuer-derived URI", jwksURL: "", public: true, wantURI: issuer + "/protocol/openid-connect/certs"},
+		{name: "setting set, group policy: URI is the setting", jwksURL: inClusterJWKS, public: false, groups: []string{"llm"}, wantURI: inClusterJWKS},
+		{name: "setting set, public policy: URI is the setting", jwksURL: inClusterJWKS, public: true, wantURI: inClusterJWKS},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := defaultAuthConfig()
+			cfg.OIDCIssuerURL = issuer
+			cfg.OIDCJWKSURL = tt.jwksURL
+
+			sp := buildJWTSecurityPolicy("sp", testAuthNamespace, map[string]interface{}{}, "route", cfg, tt.public, tt.groups)
+
+			spec := sp.Object["spec"].(map[string]interface{})
+			providers := spec["jwt"].(map[string]interface{})["providers"].([]interface{})
+			if len(providers) != 1 {
+				t.Fatalf("providers = %d, want 1", len(providers))
+			}
+			provider := providers[0].(map[string]interface{})
+			if provider["issuer"] != issuer {
+				t.Errorf("issuer = %v, want %q", provider["issuer"], issuer)
+			}
+			gotURI := provider["remoteJWKS"].(map[string]interface{})["uri"]
+			if gotURI != tt.wantURI {
+				t.Errorf("remoteJWKS.uri = %v, want %q", gotURI, tt.wantURI)
+			}
+			if _, hasAuthz := spec["authorization"]; hasAuthz == tt.public {
+				t.Errorf("authorization present = %v, want %v (public = %v)", hasAuthz, !tt.public, tt.public)
+			}
+		})
+	}
+}

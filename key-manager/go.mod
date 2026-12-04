@@ -1,6 +1,6 @@
 module github.com/nebari-dev/nebari-llm-serving-pack/key-manager
 
-go 1.25.8
+go 1.26.10
 
 replace (
 	github.com/nebari-dev/nebari-llm-serving-pack/operator => ../operator

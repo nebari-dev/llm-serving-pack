@@ -70,6 +70,15 @@ auth:
     # (keyManager.nebariApp.enabled). Set this, or issuerURL, when that
     # NebariApp is off.
     existingSecret: ""
+    # jwksURL - the complete URI the gateway fetches the issuer's signing keys
+    # (JWKS) from to validate tokens on the internal endpoint and on the PassthroughModel
+    # routes that use the internal gateway's JWT policy. Empty (default)
+    # derives it from the issuer: "<issuer>/protocol/openid-connect/certs".
+    # Set it when the Keycloak certificate is signed by a private CA that pods
+    # do not trust, to the in-cluster Keycloak's certs URL, for example
+    # "http://keycloak-keycloakx-http.keycloak.svc.cluster.local:8080/realms/nebari/protocol/openid-connect/certs".
+    # Tokens are still checked against the public issuer.
+    jwksURL: ""
     groupsClaim: groups
     # groupsClaimForm - how the groups claim writes its values, and so how
     # access.groups is compared with them. "path" (default): Keycloak group

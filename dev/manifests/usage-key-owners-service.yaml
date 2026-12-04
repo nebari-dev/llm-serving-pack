@@ -1,4 +1,4 @@
-# The dev key-manager's key-owner lookup (usage-e2e.sh), for the usage
+# The dev key-manager's key-owner lookup (`make integration-up`), for the usage
 # collector. The chart creates the same Service when usage.enabled.
 apiVersion: v1
 kind: Service

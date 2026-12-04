@@ -89,6 +89,7 @@ func TestGatewayRequeue(t *testing.T) {
 	unreadable := metav1.Condition{Type: CondExternalEndpointReady, Status: metav1.ConditionUnknown, Reason: reasonRouteStatusUnreadable}
 	notAccepted := metav1.Condition{Type: CondInternalEndpointReady, Status: metav1.ConditionFalse, Reason: reasonRouteNotAccepted}
 	lookupFailed := metav1.Condition{Type: CondUpstreamCredentialResolved, Status: metav1.ConditionUnknown, Reason: "LookupFailed"}
+	pickerPending := metav1.Condition{Type: CondInferencePoolReady, Status: metav1.ConditionUnknown, Reason: reasonEndpointPickerPending}
 
 	tests := []struct {
 		name        string
@@ -121,6 +122,8 @@ func TestGatewayRequeue(t *testing.T) {
 		{name: "route not accepted is a failure retried after a minute", conds: []metav1.Condition{notAccepted}, wantFailed: true, wantRequeue: applyFailedRequeue},
 		{name: "pending wins over not accepted", conds: []metav1.Condition{notAccepted, pending}, wantFailed: true, wantRequeue: routePendingRequeue},
 		{name: "missing CRD wins over not accepted", conds: []metav1.Condition{notAccepted, crdMissing}, wantFailed: true, wantRequeue: gatewayCRDRequeue},
+		{name: "pending endpoint picker retries and is not a failure", conds: []metav1.Condition{pickerPending, applied}, wantFailed: false, wantRequeue: endpointPickerPendingRequeue},
+		{name: "route pending wins over a pending picker", conds: []metav1.Condition{pickerPending, pending}, wantFailed: false, wantRequeue: routePendingRequeue},
 		{name: "unknown reasons contribute nothing", conds: []metav1.Condition{lookupFailed}, wantFailed: false, wantRequeue: 0},
 	}
 
