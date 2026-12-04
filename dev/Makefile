@@ -12,6 +12,11 @@ WITH_OPENMETER ?= 1
 # `make integration-test FEATURES=F4,F8` runs only those features; empty runs the whole integration tier.
 FEATURES ?=
 
+# `make integration-test REPORT_OUT=path` also appends the report to that file
+# (CI sets it to the job's step summary); empty adds nothing. Passed to
+# run-suite.sh as --report-out by every target that runs the suite.
+REPORT_OUT ?=
+
 # The journey suite's pixi environment. User site-packages (~/.local) would
 # otherwise shadow the locked packages.
 JOURNEYS_PIXI := cd ../tests/journeys && PYTHONNOUSERSITE=1 pixi run --locked
@@ -65,7 +70,7 @@ HELM_MAJOR := $(shell helm version --template '{{.Version}}' 2>/dev/null | sed -
 EG_CHART := oci://docker.io/envoyproxy/gateway-helm
 EG_SKIP_BUNDLED_CRDS := $(if $(filter-out 1 2 3,$(HELM_MAJOR)),--skip-crds --set crds.gatewayAPI.safeUpgradePolicy.enabled=false,)
 
-.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check test-usage-collector integration-test journeys-run test-journey-tooling journey-tooling-run profile-check nebari-test nebari-journeys-run nebari-up nebari-down nebari-pack nebari-pack-before nebari-pack-apply nebari-pack-after logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
+.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check test-usage-collector integration-test journeys-run test-journey-tooling journey-tooling-run profile-check nebari-test nebari-journeys-run nebari-release-test nebari-release-run nebari-up nebari-down nebari-pack nebari-pack-before nebari-pack-apply nebari-pack-after logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -135,7 +140,7 @@ profile-check: ## Exit 0 when the kind-dev profile the journey suite needs is co
 	$(JOURNEYS_PIXI) python -m llm_journeys.preflight --target kind-dev --kube-context kind-$(CLUSTER_NAME) --gateway-https-port $(GATEWAY_HOST_HTTPS_PORT)
 
 integration-test: ## Run the journey suite's integration tier on kind-dev and report it by feature (FEATURES=F4,F8 narrows it); run make integration-up first, an incomplete profile fails the run
-	$(JOURNEYS_RUN) FEATURES=$(FEATURES)
+	$(JOURNEYS_RUN) FEATURES=$(FEATURES) REPORT_OUT=$(REPORT_OUT)
 
 # The steps every suite run shares, run only through $(JOURNEYS_RUN), which
 # holds the run lock. ENSURE_PROFILE=1 (the four feature targets) first runs
@@ -146,7 +151,7 @@ journeys-run:
 	tag="$$(NIC_VERSION="$(NIC_VERSION)" nic/resolve-nic-tag.sh)" && $(JOURNEYS_PIXI) ./install-helpers.sh "$$tag"
 	$(JOURNEYS_PIXI) python ../../dev/mock-vllm/test_server.py
 	$(JOURNEYS_PIXI) pytest tests_lib -W error
-	$(JOURNEYS_PIXI_NIC) ./run-suite.sh --tier integration --strict-known-failures $(if $(FEATURES),--feature $(FEATURES)) \
+	$(JOURNEYS_PIXI_NIC) ./run-suite.sh --tier integration --strict-known-failures $(if $(FEATURES),--feature $(FEATURES)) $(if $(REPORT_OUT),--report-out $(REPORT_OUT)) \
 		-- journeys --target=kind-dev --kube-context=kind-$(CLUSTER_NAME) --gateway-https-port=$(GATEWAY_HOST_HTTPS_PORT)
 
 # The tests of the journey tooling, no cluster (CI's tooling job). The locked
@@ -276,7 +281,7 @@ nebari-pack-after: ## nebari-pack step 3: mock provider, then a bounded wait tha
 # --strict-known-failures (Q105): a listed test that passes is a warning.
 # Playwright traces of failed browser tests go to results/playwright/.
 nebari-test: ## Run the journey tier on the nebari profile's NIC cluster (FEATURES=F1,F3 narrows it); run make nebari-up nebari-pack first. A known failure that passes is a warning
-	$(JOURNEYS_PIXI) python -m llm_journeys.runlock results/.run.lock -- env NIC_VERSION="$(NIC_VERSION)" $(MAKE) -C $(CURDIR) --no-print-directory nebari-journeys-run FEATURES=$(FEATURES)
+	$(JOURNEYS_PIXI) python -m llm_journeys.runlock results/.run.lock -- env NIC_VERSION="$(NIC_VERSION)" $(MAKE) -C $(CURDIR) --no-print-directory nebari-journeys-run FEATURES=$(FEATURES) REPORT_OUT=$(REPORT_OUT)
 
 nebari-journeys-run: SHELL := /bin/bash
 nebari-journeys-run:
@@ -285,8 +290,27 @@ nebari-journeys-run:
 	. nic/load-run-env.sh $(NIC_RUN_DIR); \
 	( $(JOURNEYS_PIXI) ./install-helpers.sh "$$NIC_TAG" ); \
 	( $(JOURNEYS_PIXI) pytest tests_lib -W error ); \
-	( $(JOURNEYS_PIXI_NIC) ./run-suite.sh --tier journey $(if $(FEATURES),--feature $(FEATURES)) \
+	( $(JOURNEYS_PIXI_NIC) ./run-suite.sh --tier journey $(if $(FEATURES),--feature $(FEATURES)) $(if $(REPORT_OUT),--report-out $(REPORT_OUT)) \
 		-- journeys --target=nebari --kube-context=kind-$$NIC_PROJECT --tracing=retain-on-failure --output=results/playwright )
+
+# `make nebari-release-test STAGE=before|after` runs one F13 release stage on
+# the NIC cluster, under the same run lock: the helpers at NIC_TAG from
+# .nebari/run.env, then the release tier with the stage and the state file
+# (kept outside results/<stage>/, which a stage run removes). It installs
+# nothing on the cluster: nebari-pack PACK_RELEASE=<v> before the first stage
+# and a plain nebari-pack between the stages stay separate steps. Local only.
+nebari-release-test: ## Run one F13 release stage on the nebari profile's NIC cluster (STAGE=before or after); local only in phase 2
+	@case "$(STAGE)" in before|after) ;; *) echo "nebari-release-test: STAGE must be before or after (got '$(STAGE)')" >&2; exit 2 ;; esac
+	$(JOURNEYS_PIXI) python -m llm_journeys.runlock results/.run.lock -- env NIC_VERSION="$(NIC_VERSION)" $(MAKE) -C $(CURDIR) --no-print-directory nebari-release-run STAGE=$(STAGE) REPORT_OUT=$(REPORT_OUT)
+
+nebari-release-run: SHELL := /bin/bash
+nebari-release-run:
+	@test -n "$$LLM_JOURNEYS_RUN_LOCK" || { echo "nebari-release-run is not a target to run on its own: use make nebari-release-test" >&2; exit 2; }
+	@set -euo pipefail; \
+	. nic/load-run-env.sh $(NIC_RUN_DIR); \
+	( $(JOURNEYS_PIXI) ./install-helpers.sh "$$NIC_TAG" ); \
+	( $(JOURNEYS_PIXI_NIC) ./run-suite.sh --tier release $(if $(REPORT_OUT),--report-out $(REPORT_OUT)) \
+		-- journeys --target=nebari --kube-context=kind-$$NIC_PROJECT --release-stage=$(STAGE) --state results/f13-state.json --tracing=retain-on-failure --output=results/playwright )
 
 spa-real-auth: ## Real-auth mode for the SPA browser login: dev Keycloak with the request-host issuer, key-manager out of dev mode trusting http://localhost:8180 (make deploy reverts)
 	CLUSTER_NAME=$(CLUSTER_NAME) ./spa-real-auth.sh

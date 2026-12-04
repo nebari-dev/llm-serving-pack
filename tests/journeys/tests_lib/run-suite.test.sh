@@ -340,6 +340,91 @@ case "$(cat "$work/stage-after-alone/report.args")" in
   *) fail "stage-after-alone: report args: $(cat "$work/stage-after-alone/report.args")" ;;
 esac
 
+# --- --report-out PATH (else $REPORT_OUT): the report still goes to stdout and
+# the same text is appended to PATH, never written over it (the step summary
+# is shared by every step of a job). The status rule is unchanged; a PATH that
+# cannot be written fails the run with exit 2 after the report has printed.
+
+ro_stubs="$work/report-out-bin"
+mkdir -p "$ro_stubs"
+cat >"$ro_stubs/pytest" <<'EOF2'
+#!/usr/bin/env bash
+exit "${STUB_PYTEST_CODE:-0}"
+EOF2
+cat >"$ro_stubs/python" <<'EOF2'
+#!/usr/bin/env bash
+[ "${1:-}" != "-c" ] || exit 0
+printf 'REPORT LINE 1\nREPORT LINE 2\n'
+exit "${STUB_REPORT_CODE:-0}"
+EOF2
+chmod +x "$ro_stubs/pytest" "$ro_stubs/python"
+
+# report_out NAME [ENV...] -- [SUITE-ARGS...]: one run with the stubs above in
+# a fresh directory $work/NAME; the exit code is left in $ro_code and stdout
+# in $work/NAME/out, stderr in $work/NAME/err.
+report_out() {
+  local name="$1"
+  shift
+  local envs=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
+  shift
+  mkdir -p "$work/$name"
+  ro_code=0
+  env "${envs[@]}" PATH="$ro_stubs:$PATH" PINS_FILE="$work/no-such-versions.env" \
+    "$suite" --tier integration "$@" -- journeys >"$work/$name/out" 2>"$work/$name/err" || ro_code=$?
+}
+want_report="$(printf 'REPORT LINE 1\nREPORT LINE 2\n')"
+want_summary="$(printf 'prior\nREPORT LINE 1\nREPORT LINE 2\n')"
+
+# report-out-none: neither flag nor variable: nothing written, stdout as today.
+mkdir -p "$work/report-out-none"
+printf 'prior\n' >"$work/report-out-none/summary.md"
+report_out report-out-none STUB_REPORT_CODE=0 --
+[ "$ro_code" = 0 ] || fail "report-out-none: exit $ro_code, want 0"
+[ "$(cat "$work/report-out-none/out")" = "$want_report" ] || fail "report-out-none: stdout is not the report"
+[ "$(cat "$work/report-out-none/summary.md")" = prior ] || fail "report-out-none: a file was changed"
+[ "$(find "$work/report-out-none" -type f | wc -l)" = 3 ] || fail "report-out-none: an extra file was written"
+
+# report-out-flag: appended after the prior content, stdout unchanged, same
+# exit code as without the option.
+mkdir -p "$work/report-out-flag"
+printf 'prior\n' >"$work/report-out-flag/summary.md"
+report_out report-out-flag STUB_REPORT_CODE=0 -- --report-out "$work/report-out-flag/summary.md"
+[ "$ro_code" = 0 ] || fail "report-out-flag: exit $ro_code, want 0"
+[ "$(cat "$work/report-out-flag/out")" = "$want_report" ] || fail "report-out-flag: stdout is not the report"
+[ "$(cat "$work/report-out-flag/summary.md")" = "$want_summary" ] || fail "report-out-flag: the file is not prior + report"
+
+# report-out-env: $REPORT_OUT alone does the same; the flag wins when both are
+# given.
+mkdir -p "$work/report-out-env"
+printf 'prior\n' >"$work/report-out-env/summary.md"
+report_out report-out-env STUB_REPORT_CODE=0 "REPORT_OUT=$work/report-out-env/summary.md" --
+[ "$ro_code" = 0 ] || fail "report-out-env: exit $ro_code, want 0"
+[ "$(cat "$work/report-out-env/out")" = "$want_report" ] || fail "report-out-env: stdout is not the report"
+[ "$(cat "$work/report-out-env/summary.md")" = "$want_summary" ] || fail "report-out-env: the file is not prior + report"
+printf 'prior\n' >"$work/report-out-env/flag.md"
+printf 'prior\n' >"$work/report-out-env/summary.md"
+report_out report-out-env STUB_REPORT_CODE=0 "REPORT_OUT=$work/report-out-env/summary.md" -- --report-out "$work/report-out-env/flag.md"
+[ "$(cat "$work/report-out-env/flag.md")" = "$want_summary" ] || fail "report-out-env: the flag's file did not get the report"
+[ "$(cat "$work/report-out-env/summary.md")" = prior ] || fail "report-out-env: the variable's file was written though the flag was given"
+
+# report-out-unwritable: the report still prints; the run exits 2 with a note.
+report_out report-out-unwritable STUB_REPORT_CODE=0 -- --report-out "$work/report-out-unwritable/missing-dir/summary.md"
+[ "$ro_code" = 2 ] || fail "report-out-unwritable: exit $ro_code, want 2"
+[ "$(cat "$work/report-out-unwritable/out")" = "$want_report" ] || fail "report-out-unwritable: the report did not print"
+grep -q "run-suite.sh: cannot write the report to $work/report-out-unwritable/missing-dir/summary.md" "$work/report-out-unwritable/err" ||
+  fail "report-out-unwritable: no note on stderr"
+
+# report-out-status: a failed feature (report exit 1) stays status 1.
+mkdir -p "$work/report-out-status"
+report_out report-out-status STUB_REPORT_CODE=1 -- --report-out "$work/report-out-status/summary.md"
+[ "$ro_code" = 1 ] || fail "report-out-status: exit $ro_code, want 1"
+[ "$(cat "$work/report-out-status/summary.md")" = "$want_report" ] || fail "report-out-status: the report was not appended"
+
+# A --report-out with no value is a usage error.
+report_out report-out-novalue STUB_REPORT_CODE=0 -- --report-out
+[ "$ro_code" = 2 ] || fail "report-out-novalue: exit $ro_code, want 2"
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)" >&2
   exit 1
