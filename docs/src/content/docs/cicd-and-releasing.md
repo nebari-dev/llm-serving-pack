@@ -44,26 +44,45 @@ The Helm lint job runs `helm lint charts/nebari-llm-serving/` against the chart 
 
 ### Journeys (`journeys.yaml`)
 
-**Triggers:** manual `workflow_dispatch` only, for now. Run it against a branch with `gh workflow run journeys.yaml --ref <branch>`. The pull request and merge queue triggers, the journey job and the `User journeys` check are added later.
+**Triggers:** every push to a pull request (any base branch), merge queue entries (`merge_group`), and manual `workflow_dispatch`. Run it by hand against a branch with `gh workflow run journeys.yaml --ref <branch>`.
+
+On a pull request it runs `changes`, `tooling`, `integration` and the verdict; the journey job is skipped. In the merge queue it runs every job against the queue's merge commit, the journey job included. A manual run also runs every job, on the chosen ref.
 
 **Inputs** (both optional strings):
 
 | Input | Meaning |
 |-------|---------|
 | `nic_version` | A NIC release tag such as `v0.19.0`. Empty means the tracked pin, else the latest release. |
-| `features` | Feature IDs such as `F1,F3`. Empty means the whole tier. Read by the journey job once it exists; no job reads it yet. |
+| `features` | Feature IDs such as `F1,F3`. Empty means the whole tier. Becomes `FEATURES` of the journey job. |
 
-The workflow declares `permissions: contents: read` and uses no repository secret. Only the steps that call `gh` (the two make steps that resolve the NIC tag) get `GH_TOKEN: ${{ github.token }}`. Runs of one pull request share a concurrency group (`journeys-<PR number>`, else `journeys-<run id>`) and a new push cancels the older run; manual and merge queue runs are never cancelled.
+The workflow declares `permissions: contents: read` and uses no repository secret. Only the steps that call `gh` or the deploy action (the make steps of `tooling` and `integration` that resolve the NIC tag, and the journey job's tag and deploy steps) get `GH_TOKEN: ${{ github.token }}`. Runs of one pull request share a concurrency group (`journeys-<PR number>`, else `journeys-<run id>`) and a new push cancels the older run; manual and merge queue runs are never cancelled.
 
 | Job | Name | Runs when | What it does |
 |-----|------|-----------|--------------|
 | `changes` | `Changes` | always | Checks out the full history and runs `scripts/docs-only.sh <base> <head>`, writing `true` or `false` to its output `docs_only`. A pull request compares its base and head SHAs, a merge queue entry the queue's base and head SHAs; a manual run passes an empty base, which always prints `false`. |
 | `tooling` | `Tooling` | always | `make -C dev test-journey-tooling` (the journey suite's unit tests and the dev script tests; no cluster), then `scripts/tests/test-docs-only.sh` and `scripts/tests/test-journeys-verdict.sh`. It runs even on a docs-only change, because some of its script tests read docs pages. |
 | `integration` | `Integration tier` | `docs_only` is not `true` | Prints the versions of `kind`, `helm`, `kubectl`, `docker`, `yq`, `jq` and `envsubst` (all from the runner image) and the disk and memory, then `make -C dev setup`, `make -C dev integration-up` and `make -C dev integration-test`, which appends the suite's report to the job's step summary. Times out after 45 minutes. |
+| `journey` | `Journey tier` | not a pull request, and `docs_only` is not `true` | Installs the browsers, prints the same tool versions, resolves the NIC tag, deploys a local NIC cluster with `nebari-dev/deploy-nebari-action` (destroyed in the action's post step when the job ends), asserts that the image tag is the commit under test, prepares the pack, applies the pack Application with the action's `add-software-pack`, waits for it, then runs `make -C dev nebari-test`, which appends the journey tier's report to the step summary. Times out after 100 minutes. |
+| `verdict` | `User journeys`, or `Journeys (manual)` on a manual run | always, after the four jobs above | Runs `scripts/journeys-verdict.sh <event>` on the results of the four jobs. See [The `User journeys` check](#the-user-journeys-check). |
 
-Both the `tooling` and `integration` jobs install the suite's pixi environment from `tests/journeys/pixi.toml` with `prefix-dev/setup-pixi`, using pixi v0.84.2 (pinned in the workflow, the same version as `model-downloader/pixi.toml`) and locked to `tests/journeys/pixi.lock`, cached on that lock. Each job resolves the NIC tag once, in this order: a non-empty `nic_version` input, else the tracked pin `dev/nic/nic-version.pin`, else the latest NIC release. The input reaches only the make step that resolves the tag, as that step's `NIC_VERSION`, never the job's environment. A pinned or overridden tag is shown as a deviation in the report.
+The `tooling`, `integration` and `journey` jobs install the suite's pixi environment from `tests/journeys/pixi.toml` with `prefix-dev/setup-pixi`, using pixi v0.84.2 (pinned in the workflow, the same version as `model-downloader/pixi.toml`) and locked to `tests/journeys/pixi.lock`, cached on that lock. Each job resolves the NIC tag once, in this order: a non-empty `nic_version` input, else the tracked pin `dev/nic/nic-version.pin`, else the latest NIC release. Pull request and merge queue runs have no input, so they use the pin when it is set and the latest release when it is empty. The input reaches only the step that resolves the tag (the make step in `tooling` and `integration`, the tag step in `journey`), as that step's `NIC_VERSION`, never the job's environment. A pinned or overridden tag is shown as a deviation in the report, and the journey job also writes the tag to its step summary.
 
-**Artifacts:** the `integration` job uploads `tests/journeys/results/` (the JUnit file, `run-info.json` and `diagnostics/`) as `integration-results-<run attempt>`, even when an earlier step failed. Artifacts expire after 7 days. Download one with `gh run download <run id>`.
+**Artifacts:** the `integration` and `journey` jobs upload `tests/journeys/results/` (the JUnit file, `run-info.json` and `diagnostics/`; for the journey job also the Playwright traces of a failed browser test) as `integration-results-<run attempt>` and `journey-results-<run attempt>`, even when an earlier step failed. Artifacts expire after 7 days. Download one with `gh run download <run id>`. The traces hold the scratch password, the minted API key and bearer tokens of that run's cluster, which no longer exists once the job ends.
+
+#### The `User journeys` check
+
+One job, `verdict`, gives the workflow's verdict. It runs on every event, even when an earlier job failed, and passes only when each of the other four jobs ended as allowed:
+
+| Job | Accepted results |
+|-----|------------------|
+| `changes` | `success` |
+| `tooling` | `success` |
+| `integration` | `success`; `skipped` only on a docs-only change |
+| `journey` | `success`; `skipped` only on a pull request or a docs-only change |
+
+Anything else, `failure` and `cancelled` included, fails it, with one line per refused job. So on a pull request push `User journeys` passes when `changes`, `tooling` and `integration` passed (the journey job is skipped on purpose); in the merge queue it also needs the journey job to pass.
+
+On a pull request and in the merge queue the job reports as `User journeys`, the name the ruleset of `main` is to require (it does not require it yet). A manual run reports as `Journeys (manual)` and never posts a `User journeys` check: a manual run reports on the head commit of the dispatched branch, which can be an open pull request's head, so it must not pass or fail that pull request's check. Use a manual run to try a NIC release with `nic_version`, or a subset of the journey tier with `features`; to change the NIC release every pull request and queue run uses, edit the tracked pin `dev/nic/nic-version.pin`.
 
 ### Build Images (`build-images.yaml`)
 
