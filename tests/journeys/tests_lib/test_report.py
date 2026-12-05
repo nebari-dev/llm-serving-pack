@@ -430,6 +430,46 @@ def test_no_keycloak_admin_retries_no_warning(capsys):
     assert "Keycloak admin" not in out
 
 
+def _login_retries(tmp_path: Path, value) -> Path:
+    info = json.loads(RUN_INFO.read_text())
+    if value is not ...:
+        info["login_retries"] = value
+    else:
+        info.pop("login_retries", None)
+    run_info = tmp_path / "run-info.json"
+    run_info.write_text(json.dumps(info))
+    return run_info
+
+
+def test_login_retry_warnings(tmp_path, capsys):
+    """Each browser load retried after a transient network change is one Warning line; the exit code is unchanged."""
+    retries = [
+        {"username": "journey-a", "url": "https://llm-keys.nebari.test/", "time": "2026-12-04T10:00:01+00:00"},
+        {"username": "journey-b", "url": "https://llm-usage.nebari.test/api/v1/demo/spend",
+         "time": "2026-12-04T10:05:09+00:00"},
+    ]
+    clean_code, clean_out = _run(capsys, "all_passed.xml")
+
+    code, out = _run(capsys, "all_passed.xml", extra=["--run-info", str(_login_retries(tmp_path, retries))])
+
+    assert code == clean_code == 0
+    warnings = [line for line in out.splitlines() if line.startswith("Warning:")]
+    assert warnings == [
+        "Warning: 2 browser loads were retried after a transient network change",
+        "Warning: 2026-12-04T10:00:01+00:00 journey-a https://llm-keys.nebari.test/",
+        "Warning: 2026-12-04T10:05:09+00:00 journey-b https://llm-usage.nebari.test/api/v1/demo/spend",
+    ]
+    assert out.endswith(warnings[-1] + "\n")
+
+
+@pytest.mark.parametrize("value", [[], ..., "not a list", {"a": 1}, None], ids=["empty", "missing", "string", "dict", "null"])
+def test_no_login_retries_no_warning(tmp_path, capsys, value):
+    code, out = _run(capsys, "all_passed.xml", extra=["--run-info", str(_login_retries(tmp_path, value))])
+
+    assert code == 0
+    assert "browser load" not in out
+
+
 # release_stages (Q96): F1 needs only an after result, F13 still needs both.
 
 F1_AFTER_ONLY = (
