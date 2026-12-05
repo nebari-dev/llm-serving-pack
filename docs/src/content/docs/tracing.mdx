@@ -11,7 +11,7 @@ The Envoy AI Gateway can export a trace span for every model call and a set of G
 ## What is traced
 
 - **Spans.** The AI Gateway's external processor (`ai-gateway-extproc`) writes one span per model call. It runs as a native sidecar (init) container in the Envoy pods, and its spans and metrics carry `service.name` `ai-gateway`.
-- **GenAI attributes.** With `AI_GATEWAY_TRACING_SEMCONV` set to `gen_ai`, spans use the GenAI attribute names. Both streamed and non-streamed calls carry `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`.
+- **GenAI attributes.** With `AI_GATEWAY_TRACING_SEMCONV` set to `gen_ai`, spans use the GenAI attribute names. Both streamed and non-streamed calls carry `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`. With AI Gateway %%pin:AI_GATEWAY_VERSION%%, a streamed request that the client cancels before the answer ends may leave no gateway span ([theagentrouter/agent-router#2753](https://github.com/theagentrouter/agent-router/issues/2753)).
 - **GenAI metrics.** The same process exports GenAI metrics, including token usage. Metrics are exported every 60 seconds unless you set `OTEL_METRIC_EXPORT_INTERVAL`.
 
 ---

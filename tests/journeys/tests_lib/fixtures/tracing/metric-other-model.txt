@@ -1,0 +1,91 @@
+## METRICS (first export, trimmed to first 90 lines)
+2026-12-04T14:42:21.709Z	info	Metrics	{"resource": {"service.instance.id": "28860ce1-7368-4311-a244-0a1183d8e2ec", "service.name": "otelcol", "service.version": "0.166.0"}, "otelcol.component.id": "debug", "otelcol.component.kind": "exporter", "otelcol.signal": "metrics", "resource metrics": 1, "metrics": 4, "data points": 7}
+2026-12-04T14:42:21.709Z	info	ResourceMetrics #0
+Resource SchemaURL: https://opentelemetry.io/schemas/1.41.0
+Resource attributes:
+     -> service.name: Str(ai-gateway)
+     -> telemetry.sdk.language: Str(go)
+     -> telemetry.sdk.name: Str(opentelemetry)
+     -> telemetry.sdk.version: Str(1.44.0)
+ScopeMetrics #0
+ScopeMetrics SchemaURL: 
+InstrumentationScope envoyproxy/ai-gateway 
+Metric #0
+Descriptor:
+     -> Name: gen_ai.client.token.usage
+     -> Description: Number of tokens processed.
+     -> Unit: token
+     -> DataType: Histogram
+     -> AggregationTemporality: Cumulative
+HistogramDataPoints #0
+Data point attributes:
+     -> gen_ai.operation.name: Str(chat)
+     -> gen_ai.original.model: Str(other/model)
+     -> gen_ai.provider.name: Str(openai)
+     -> gen_ai.request.model: Str(other/model)
+     -> gen_ai.response.model: Str(other/model)
+     -> gen_ai.token.type: Str(input)
+StartTimestamp: 2026-12-04 14:41:46.706054641 +0000 UTC
+Timestamp: 2026-12-04 14:42:21.70832067 +0000 UTC
+Count: 2
+Sum: 6.000000
+Min: 3.000000
+Max: 3.000000
+ExplicitBounds #0: 1.000000
+ExplicitBounds #1: 4.000000
+ExplicitBounds #2: 16.000000
+ExplicitBounds #3: 64.000000
+ExplicitBounds #4: 256.000000
+ExplicitBounds #5: 1024.000000
+ExplicitBounds #6: 4096.000000
+ExplicitBounds #7: 16384.000000
+ExplicitBounds #8: 65536.000000
+ExplicitBounds #9: 262144.000000
+ExplicitBounds #10: 1048576.000000
+ExplicitBounds #11: 4194304.000000
+ExplicitBounds #12: 16777216.000000
+ExplicitBounds #13: 67108864.000000
+Buckets #0, Count: 0
+Buckets #1, Count: 2
+Buckets #2, Count: 0
+Buckets #3, Count: 0
+Buckets #4, Count: 0
+Buckets #5, Count: 0
+Buckets #6, Count: 0
+Buckets #7, Count: 0
+Buckets #8, Count: 0
+Buckets #9, Count: 0
+Buckets #10, Count: 0
+Buckets #11, Count: 0
+Buckets #12, Count: 0
+Buckets #13, Count: 0
+Buckets #14, Count: 0
+HistogramDataPoints #1
+Data point attributes:
+     -> gen_ai.operation.name: Str(chat)
+     -> gen_ai.original.model: Str(other/model)
+     -> gen_ai.provider.name: Str(openai)
+     -> gen_ai.request.model: Str(other/model)
+     -> gen_ai.response.model: Str(other/model)
+     -> gen_ai.token.type: Str(cache_creation_input)
+StartTimestamp: 2026-12-04 14:41:46.706054641 +0000 UTC
+Timestamp: 2026-12-04 14:42:21.70832067 +0000 UTC
+Count: 2
+Sum: 0.000000
+Min: 0.000000
+Max: 0.000000
+ExplicitBounds #0: 1.000000
+ExplicitBounds #1: 4.000000
+ExplicitBounds #2: 16.000000
+ExplicitBounds #3: 64.000000
+ExplicitBounds #4: 256.000000
+ExplicitBounds #5: 1024.000000
+ExplicitBounds #6: 4096.000000
+ExplicitBounds #7: 16384.000000
+ExplicitBounds #8: 65536.000000
+ExplicitBounds #9: 262144.000000
+ExplicitBounds #10: 1048576.000000
+ExplicitBounds #11: 4194304.000000
+ExplicitBounds #12: 16777216.000000
+ExplicitBounds #13: 67108864.000000
+Buckets #0, Count: 2

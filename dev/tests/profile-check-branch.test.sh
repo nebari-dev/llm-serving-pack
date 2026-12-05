@@ -107,7 +107,7 @@ expect() {
 }
 
 # --- profile-check branch: target, its --feature list --------------------------
-for row in "test-auth F4" "test-model-scope F8" "usage-e2e F10,F12" "usage-forgery-check F14"; do
+for row in "test-auth F4" "test-model-scope F8" "usage-e2e F10,F12" "usage-forgery-check F14" "tracing-e2e F15"; do
   target="${row% *}"
   features="${row#* }"
 

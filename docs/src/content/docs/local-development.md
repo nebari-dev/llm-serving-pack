@@ -323,7 +323,8 @@ cluster still gets its report. To collect by hand:
 ```
 
 **The feature targets.** `make test-auth` (F4), `make test-model-scope` (F8),
-`make usage-e2e` (F10 and F12) and `make usage-forgery-check` (F14) run their
+`make usage-e2e` (F10 and F12), `make usage-forgery-check` (F14) and
+`make tracing-e2e` (F15, gateway tracing) run their
 features through the same suite run and report. Each first runs
 `make profile-check`, and `make integration-up` when the profile is not up, so
 they also work from a cluster in dev mode. They switch the
@@ -336,8 +337,34 @@ feature target started while one is running stops at once with
 package, the cluster or `results/`. The lock goes away when the first run ends,
 however it ends.
 
+### Gateway tracing on kind
+
+`make integration-up` also makes the profile export the AI Gateway's traces and
+GenAI metrics, so the tracing journey (`make tracing-e2e`) can read them (epic
+#315). It applies a stand-in collector, `dev/manifests/tracing-collector.yaml`,
+as Service `opentelemetry-collector` in namespace `monitoring`: the same name and
+ports (`:4317`, `:4318`) as the collector NIC runs, so the OTLP endpoint in
+`examples/envoy-ai-gateway.yaml` works unchanged. It writes everything it
+receives to its own log (every span, and of the metrics only the
+`gen_ai.client.token.usage` data points of token type `input`, so the log stays
+small enough that Kubernetes does not rotate a span out of it mid-test). Then it upgrades the `aieg` Helm release with the
+`extProc.extraEnvVars` of that example plus `OTEL_METRIC_EXPORT_INTERVAL=5000`
+(a 5 s metric export instead of 60 s). The AI Gateway controller rolls the Envoy
+pods by itself about 30 s later, and `integration-up` waits for that roll rather
+than restarting Envoy; a re-run with the same values rolls nothing.
+
+To see what the gateway exported after sending a request:
+
+```bash
+kubectl --context kind-llm-serving-test -n monitoring logs deploy/opentelemetry-collector | grep -E 'Name +: chat|gen_ai'
+```
+
+`make profile-check` reports the profile incomplete, with `make integration-up`
+as the fix, when the Service is missing or an Envoy pod's `ai-gateway-extproc`
+has no `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
 **Switching back to dev mode.** The profile replaces the dev-mode key manager
-that `run-dev` relies on, and the four feature targets leave the cluster on
+that `run-dev` relies on, and the feature targets leave the cluster on
 it. `make deploy` applies the base manifests again, which puts the operator and
 key manager back in dev mode (`LLM_DEV_MODE=true`). `make deploy-keycloak`
 removes the Keycloak issuer pin.

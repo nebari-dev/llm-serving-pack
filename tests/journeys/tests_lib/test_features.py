@@ -39,10 +39,10 @@ def _write(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def test_load_features_reads_all_fourteen():
+def test_load_features_reads_all_fifteen():
     features = load_features(FEATURES_TOML)
 
-    assert list(features) == [f"F{n}" for n in range(1, 15)]
+    assert list(features) == [f"F{n}" for n in range(1, 16)]
     assert features["F12"].tiers == ("integration", "journey")
     assert features["F13"].tiers == ("release",)
     for feature_id, feature in features.items():
@@ -154,6 +154,12 @@ def test_shipped_known_failures_are_exactly_the_accepted_ones():
             issue="nebari-dev/llm-serving-pack#308",
             since="2026-12-02",
             targets=("nebari",),
+        ),
+        KnownFailure(  # AI Gateway v1.1.0 never ends the span of a client-cancelled stream (user decision 2026-12-04)
+            test="journeys/test_tracing.py::test_cancelled_stream_still_traced",
+            issue="theagentrouter/agent-router#2753",
+            since="2026-12-04",
+            targets=(),
         ),
     ]
 

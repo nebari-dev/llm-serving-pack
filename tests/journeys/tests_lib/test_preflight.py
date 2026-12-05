@@ -8,6 +8,7 @@ import base64
 import json
 
 import pytest
+from kubernetes import client
 from kubernetes.client.rest import ApiException
 
 from llm_journeys import preflight as pf
@@ -39,6 +40,23 @@ LISTENER_POLICY = {
     "spec": {"targetRefs": [{"kind": "Gateway", "name": "nebari-gateway", "sectionName": "llm-https"}]},
 }
 CTP_KEY = ("gateway.envoyproxy.io", "envoy-gateway-system", "clienttrafficpolicies")
+TRACING_ENDPOINT = "http://opentelemetry-collector.monitoring.svc.cluster.local:4318"
+COLLECTOR_SERVICE = ("monitoring", "opentelemetry-collector")
+
+
+def envoy_pod(name="envoy-nebari-gateway-abc-1", *, extproc_env=(("OTEL_EXPORTER_OTLP_ENDPOINT", TRACING_ENDPOINT),)):
+    """An Envoy pod of nebari-gateway whose native-sidecar extproc has the given env."""
+    extproc = client.V1Container(
+        name="ai-gateway-extproc", env=[client.V1EnvVar(name=k, value=v) for k, v in extproc_env]
+    )
+    return client.V1Pod(
+        metadata=client.V1ObjectMeta(
+            name=name,
+            namespace="envoy-gateway-system",
+            labels={"gateway.envoyproxy.io/owning-gateway-name": "nebari-gateway"},
+        ),
+        spec=client.V1PodSpec(containers=[client.V1Container(name="envoy")], init_containers=[extproc]),
+    )
 
 
 def token_with(iss: str) -> str:
@@ -48,10 +66,11 @@ def token_with(iss: str) -> str:
     return f"{part({'alg': 'RS256'})}.{part({'iss': iss, 'sub': 'alice'})}.signature"
 
 
-def profile(*, record=True, policies=(GATEWAY_WIDE_POLICY,), **target_fields):
+def profile(*, record=True, policies=(GATEWAY_WIDE_POLICY,), services=(COLLECTOR_SERVICE,), pods=None, **target_fields):
     """A Target whose fake cluster holds a complete kind-dev profile, unless told otherwise."""
     configmaps = {("llm-journeys", "provision"): record_data()} if record else {}
-    cluster = fake_cluster(FakeCore(configmaps=configmaps), FakeCustom({CTP_KEY: list(policies)}))
+    core = FakeCore(configmaps=configmaps, services=services, pods=[envoy_pod()] if pods is None else pods)
+    cluster = fake_cluster(core, FakeCustom({CTP_KEY: list(policies)}))
     return make_target(cluster=cluster, **target_fields)
 
 
@@ -181,6 +200,46 @@ def test_preflight_policy_only_where_expected():
     ]
 
 
+def test_profile_incomplete_without_tracing_collector():
+    problems, _ = run(profile(services=()))
+    assert len(problems) == 1, problems
+    assert "monitoring/opentelemetry-collector" in problems[0]
+    assert "make integration-up" in problems[0]
+
+
+@pytest.mark.parametrize(
+    "pods",
+    [
+        [envoy_pod(extproc_env=())],
+        [envoy_pod(extproc_env=(("AI_GATEWAY_TRACING_SEMCONV", "gen_ai"),))],
+        [envoy_pod("old", extproc_env=()), envoy_pod("new")],
+        [],
+    ],
+    ids=["no-env", "other-env-only", "one-of-two-pods", "no-envoy-pod"],
+)
+def test_profile_incomplete_without_extproc_tracing_env(pods):
+    problems, _ = run(profile(pods=pods))
+    assert len(problems) == 1, problems
+    assert "ai-gateway-extproc" in problems[0]
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT" in problems[0]
+    assert "make integration-up" in problems[0]
+
+
+def test_profile_complete_with_tracing():
+    problems, notes = run(profile(pods=[envoy_pod("a"), envoy_pod("b")]))
+    assert (problems, notes) == ([], [])
+
+
+def test_tracing_collector_identity_constant():
+    assert pf.TRACING_COLLECTOR == COLLECTOR_SERVICE
+
+
+def test_tracing_not_required_on_nebari():
+    target = nebari_shaped(cluster=profile(services=(), pods=[]).cluster)
+    problems, _ = run(target, mint_token=never)
+    assert not [p for p in problems if "opentelemetry-collector" in p or "extproc" in p]
+
+
 def test_preflight_policy_not_required_on_nebari():
     target = nebari_shaped(cluster=profile(policies=[]).cluster)
     problems, _ = run(target, mint_token=never)
@@ -222,7 +281,10 @@ def test_preflight_missing_ctp_crd_is_a_problem():
         def list_namespaced_custom_object(self, group, version, namespace, plural):
             raise ApiException(status=404, reason="Not Found")
 
-    target = make_target(cluster=fake_cluster(FakeCore(configmaps={("llm-journeys", "provision"): record_data()}), NoCrd()))
+    core = FakeCore(
+        configmaps={("llm-journeys", "provision"): record_data()}, services=[COLLECTOR_SERVICE], pods=[envoy_pod()]
+    )
+    target = make_target(cluster=fake_cluster(core, NoCrd()))
     problems, _ = run(target)
     assert problems == [
         "the ClientTrafficPolicy CRD (gateway.envoyproxy.io/v1alpha1) is not installed, so there is no Gateway-wide "
@@ -245,7 +307,7 @@ def test_preflight_default_mint_is_password_grant_and_hides_password():
     password = "demo-alice-pa55"
     configmaps = {("llm-journeys", "provision"): record_data()}
     secrets = {("keycloak", "demo-users"): {"alice": password}}
-    core = FakeCore(configmaps=configmaps, secrets=secrets)
+    core = FakeCore(configmaps=configmaps, secrets=secrets, services=[COLLECTOR_SERVICE], pods=[envoy_pod()])
     cluster = fake_cluster(core, FakeCustom({CTP_KEY: [GATEWAY_WIDE_POLICY]}))
     with http_fake(lambda request: (401, {"error": "invalid_grant"})) as (base_url, received):
         problems, _ = run(make_target(cluster=cluster, token_endpoint=Endpoint(base_url, True)), mint_token=None)
@@ -374,9 +436,14 @@ def test_jwks_one_setting_one_get():
     assert verbs.calls[1][2] == "http://kc.example.svc:8080/auth/realms/demo/protocol/openid-connect/certs"
 
 
+def probe_pods(core):
+    """The pods that are not the gateway's Envoy pod the tracing check reads."""
+    return [p for p in core.pods if p.metadata.name != envoy_pod().metadata.name]
+
+
 def test_jwks_pod_name_and_labels():
     """The real run_probe_pod and delete_probe_pod against the fake core: what the pod looked like while it ran."""
-    core = FakeCore(configmaps={("llm-journeys", "provision"): record_data()})
+    core = FakeCore(configmaps={("llm-journeys", "provision"): record_data()}, services=[COLLECTOR_SERVICE], pods=[envoy_pod()])
     target = make_target(cluster=fake_cluster(core, FakeCustom({CTP_KEY: [GATEWAY_WIDE_POLICY]})))
     seen = []
 
@@ -394,17 +461,17 @@ def test_jwks_pod_name_and_labels():
 
 
 def test_jwks_delete_called_before_check_returns():
-    core = FakeCore(configmaps={("llm-journeys", "provision"): record_data()})
+    core = FakeCore(configmaps={("llm-journeys", "provision"): record_data()}, services=[COLLECTOR_SERVICE], pods=[envoy_pod()])
     target = make_target(cluster=fake_cluster(core, FakeCustom({CTP_KEY: [GATEWAY_WIDE_POLICY]})))
     during = []
 
     def status(target, pod, url, **kwargs):
-        during.append(len(core.pods))
+        during.append(len(probe_pods(core)))
         return 200
 
     assert run(target, apps=all_three(), status_from_pod=status) == ([], [])
     assert during == [1, 1, 1]
-    assert core.pods == []
+    assert probe_pods(core) == []
 
 
 def test_jwks_non_200_names_setting_url_status():
