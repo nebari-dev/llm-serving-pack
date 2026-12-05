@@ -36,6 +36,15 @@ issue = "nebari-dev/llm-serving-pack#308"
 since = "2026-12-02"
 targets = ["nebari"]
 
+# AI Gateway v1.1.0 never ends the span of a streamed request the client
+# cancels, so nothing is exported: the extproc has no stream-termination hook,
+# and a span that never sees EndOfStream is never ended (user decision
+# 2026-12-04). Same root cause as the issue below. Fails on every target.
+[[known_failures]]
+test = "journeys/test_tracing.py::test_cancelled_stream_still_traced"
+issue = "theagentrouter/agent-router#2753"
+since = "2026-12-04"
+
 [F1]
 title = "Install converges (all pack Argo Applications Healthy and Synced)"
 tiers = ["journey", "release"]
@@ -92,3 +101,7 @@ tiers = ["release"]
 [F14]
 title = "Usage records cannot be forged: forged identity and request-id headers are not recorded, and large request bodies (48KiB over HTTP/2, 1MiB over HTTP/1.1) still pass"
 tiers = ["integration", "journey"]
+
+[F15]
+title = "Gateway traces and the token metric reach the in-cluster collector, continue the caller's trace with session.id, and hold no message content"
+tiers = ["integration"]

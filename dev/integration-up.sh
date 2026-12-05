@@ -17,6 +17,9 @@
 #     ConfigMap mock-provider-ca (spec.provider.tls.caConfigMapName)
 #   - the access log from examples/usage-access-log.yaml, the usage collector,
 #     and a Gateway-wide ClientTrafficPolicy on nebari-gateway
+#   - gateway tracing (#315): the collector monitoring/opentelemetry-collector
+#     (manifests/tracing-collector.yaml) and the AI Gateway extProc env from
+#     examples/envoy-ai-gateway.yaml plus OTEL_METRIC_EXPORT_INTERVAL=5000
 #   - OpenMeter and the usage console (the openmeter subchart), unless
 #     WITH_OPENMETER=0, which removes them and records them as skipped
 #
@@ -261,6 +264,28 @@ else
   step "WITH_OPENMETER=0: OpenMeter and the usage console skipped (usage metering is not served)"
 fi
 
+# --- 6b. gateway tracing: the collector and the extproc env (#315) ------------------
+# A collector named like NIC's (monitoring/opentelemetry-collector) that logs
+# what it gets, and the AI Gateway chart's extProc env from the published
+# example plus a 5 s metric interval (the journey waits for the first export).
+# The extproc is the native sidecar `ai-gateway-extproc` of the Envoy pods;
+# the AI Gateway controller rolls the Envoy Deployment by itself some seconds
+# after the helm upgrade changes the env, so nothing here restarts Envoy:
+# the wait below is for that roll. Unchanged values change nothing.
+step "installing the tracing collector (monitoring) and the gateway's extproc tracing env"
+# A pod template annotation holds the manifest's hash, so a changed collector
+# config rolls the pod and an unchanged one rolls nothing.
+yq "(select(.kind == \"Deployment\") | .spec.template.metadata.annotations.\"dev/manifest-sha256\") = \"$(sha256sum manifests/tracing-collector.yaml | cut -d' ' -f1)\"" \
+  manifests/tracing-collector.yaml | $KUBECTL apply -f - >/dev/null
+$KUBECTL -n monitoring rollout status deploy/opentelemetry-collector --timeout=180s >/dev/null
+AIEG_VERSION="$(sed -n 's/^AI_GATEWAY_VERSION=//p' ../versions.env)"
+# The chart values are a YAML string inside the Application: two yq steps.
+yq 'select(.metadata.name == "envoy-ai-gateway") | .spec.source.helm.values' \
+  ../examples/envoy-ai-gateway.yaml | yq '{"extProc": .extProc}' > "$WORK/aieg-values.yaml"
+yq -i '.extProc.extraEnvVars += [{"name": "OTEL_METRIC_EXPORT_INTERVAL", "value": "5000"}]' "$WORK/aieg-values.yaml"
+$HELM upgrade -i aieg oci://docker.io/envoyproxy/ai-gateway-helm --version "$AIEG_VERSION" \
+  -n envoy-ai-gateway-system -f "$WORK/aieg-values.yaml" >/dev/null
+
 # --- 7. bounded convergence waits: report, never fail ----------------------------------
 step "waiting (up to $WAIT_TIMEOUT each) for the profile to converge"
 PENDING=()
@@ -279,6 +304,26 @@ if [[ "$WITH_OPENMETER" == 1 ]]; then
 fi
 wait_for "gateway nebari-gateway Programmed" \
   $KUBECTL -n "$GW_NS" wait gateway/nebari-gateway --for=condition=Programmed --timeout="$WAIT_TIMEOUT"
+# The Envoy pods carry the extproc tracing env and the roll the helm upgrade
+# triggered is complete (no pod without the env, none terminating).
+envoy_rolled() {
+  local deadline=$((SECONDS + ${TRACING_WAIT_SECONDS:-180}))
+  while (( SECONDS < deadline )); do
+    if $KUBECTL -n "$GW_NS" get pods -l "gateway.envoyproxy.io/owning-gateway-name=nebari-gateway" -o json | python3 -I -c '
+import json, sys
+pods = json.load(sys.stdin)["items"]
+def has_env(p):
+    return any(c["name"] == "ai-gateway-extproc" and any(e["name"] == "OTEL_EXPORTER_OTLP_ENDPOINT" for e in c.get("env", []))
+               for c in p["spec"].get("initContainers", []))
+def ready(p):
+    return any(c["type"] == "Ready" and c["status"] == "True" for c in p.get("status", {}).get("conditions", []))
+sys.exit(0 if pods and all(has_env(p) and ready(p) and not p["metadata"].get("deletionTimestamp") for p in pods) else 1)
+'; then return 0; fi
+    sleep 3
+  done
+  return 1
+}
+wait_for "envoy pods carry the extproc tracing env" envoy_rolled
 wait_for "passthroughmodel/mock-provider Ready" \
   $KUBECTL -n "$NS" wait passthroughmodel/mock-provider --for=jsonpath='{.status.phase}'=Ready --timeout="$WAIT_TIMEOUT"
 

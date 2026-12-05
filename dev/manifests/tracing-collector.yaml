@@ -1,0 +1,97 @@
+# Dev only: a stand-in for the OpenTelemetry collector NIC runs as
+# monitoring/opentelemetry-collector, so the AI Gateway's extproc can export
+# to the same address the examples name (docs/architecture/contracts.md,
+# "NIC collector address"; tracing epic #315). It only logs what it receives
+# (debug exporter, detailed), which is what the F15 journey reads. The
+# AI Gateway exports cumulative histograms every 5 s, and printed in full they
+# were about 6000 log lines (3 MB a minute, kubelet rotates the container log at
+# 10 MiB, `kubectl logs` reads only the newest file), so a span could rotate
+# out of reach inside a test's wait. The metrics pipeline keeps only the
+# gen_ai.client.token.usage data points of token type input: one per model,
+# which F15 reads. Applied by
+# integration-up.sh; never part of the published pack.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opentelemetry-collector
+  namespace: monitoring
+data:
+  config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+    processors:
+      filter/token-usage:
+        error_mode: ignore
+        metrics:
+          metric:
+            - 'name != "gen_ai.client.token.usage"'
+          datapoint:
+            - 'attributes["gen_ai.token.type"] != "input"'
+    exporters:
+      debug:
+        verbosity: detailed
+    service:
+      pipelines:
+        traces:
+          receivers: [otlp]
+          exporters: [debug]
+        metrics:
+          receivers: [otlp]
+          processors: [filter/token-usage]
+          exporters: [debug]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: opentelemetry-collector
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: opentelemetry-collector
+  template:
+    metadata:
+      labels:
+        app: opentelemetry-collector
+    spec:
+      containers:
+        - name: collector
+          image: otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334
+          args: ["--config=/conf/config.yaml"]
+          ports:
+            - containerPort: 4317
+            - containerPort: 4318
+          volumeMounts:
+            - name: conf
+              mountPath: /conf
+      volumes:
+        - name: conf
+          configMap:
+            name: opentelemetry-collector
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: opentelemetry-collector
+  namespace: monitoring
+spec:
+  selector:
+    app: opentelemetry-collector
+  ports:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318

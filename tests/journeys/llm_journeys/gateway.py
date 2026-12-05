@@ -35,7 +35,7 @@ class ProtocolNotNegotiated(RuntimeError):
     """HTTP/2 was asked for but the server answered over another protocol."""
 
 
-def _chat_body(model: str, body_bytes: int | None, stream: bool = False) -> bytes:
+def _chat_body(model: str, body_bytes: int | None, stream: bool = False, prompt: str = DEFAULT_PROMPT) -> bytes:
     def encode(content: str) -> bytes:
         body: dict = {"model": model, "messages": [{"role": "user", "content": content}]}
         if stream:
@@ -43,7 +43,7 @@ def _chat_body(model: str, body_bytes: int | None, stream: bool = False) -> byte
         return json.dumps(body).encode()
 
     if body_bytes is None:
-        return encode(DEFAULT_PROMPT)
+        return encode(prompt)
     padding = body_bytes - len(encode(""))
     if padding < 0:
         raise ValueError(f"body_bytes={body_bytes} is smaller than the smallest chat body ({len(encode(''))} bytes)")
@@ -67,6 +67,7 @@ def chat(
     http2: bool = False,
     stream: bool = False,
     cancel_after: float | None = None,
+    prompt: str = DEFAULT_PROMPT,  # the user message; F15 puts a marker in it (ignored with body_bytes)
 ) -> int:
     """POST one chat completion and return the HTTP status; with stream, ask for a streamed answer and read all of it.
 
@@ -78,7 +79,7 @@ def chat(
     """
     if cancel_after is not None and not stream:
         raise ValueError("cancel_after needs stream=True: only a streamed answer can be cancelled part way")
-    body = _chat_body(model, body_bytes, stream)
+    body = _chat_body(model, body_bytes, stream, prompt)
     headers = [("Authorization", f"Bearer {bearer}"), ("Content-Type", "application/json"), *extra_headers]
     url = f"{endpoint.base_url}{CHAT_PATH}"
     with httpx.Client(http1=True, http2=http2, verify=_verify(endpoint), timeout=REQUEST_TIMEOUT) as client:
