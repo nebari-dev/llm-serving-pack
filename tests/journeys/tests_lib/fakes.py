@@ -28,6 +28,7 @@ from kubernetes.client.rest import ApiException
 from nebari_journeys.cluster import Cluster
 from nebari_journeys.keycloak import Keycloak
 from playwright._impl._errors import TargetClosedError
+from playwright.sync_api import Error as PlaywrightError
 
 from llm_journeys.target import Endpoint, ImageRecord, Target
 
@@ -610,9 +611,15 @@ class FakeLocator:
         return self._page.form_shown and self._selector in ("#username", "#password", "#kc-login")
 
 
+CHROME_ERROR_PAGE = "chrome-error://chromewebdata/"
+
+
 class FakeBrowserPage:
     """The Page calls BrowserLogin makes: on("request"), goto, locator().is_visible, fill, click,
-    wait_for_timeout, url, close."""
+    wait_for_timeout, url, close.
+
+    Its goto takes the next of its context's `fail_goto` (see FakeBrowserContext) as how this page fails.
+    """
 
     def __init__(self, context):
         self.context = context
@@ -620,8 +627,10 @@ class FakeBrowserPage:
         self.form_shown = False
         self.closed = False
         self.filled: dict[str, str] = {}
+        self.emitted_api = False  # an /api/ request was sent before this page failed (emit_api_before_fail)
         self._handlers = []
         self._return_to = None
+        self._fail: set[str] = set()
 
     def on(self, event, handler):
         assert event == "request", event
@@ -634,7 +643,22 @@ class FakeBrowserPage:
     def goto(self, url):
         idp = self.context.idp
         self.context.visited.append(url)
+        if self.context.fail_goto:
+            self._fail = set(self.context.fail_goto.pop(0).split("+"))
+        for failure, error in (("network_changed", "net::ERR_NETWORK_CHANGED"),
+                               ("cert_invalid", "net::ERR_CERT_AUTHORITY_INVALID")):
+            if failure in self._fail:
+                if self.context.emit_api_before_fail:
+                    self._send(f"{idp.ui}/api/me", {"Authorization": idp.next_bearer()})
+                    self.emitted_api = True
+                raise PlaywrightError(f"page.goto: {error} at {url}")
+        if "http_500" in self._fail:  # Keycloak answers with its error page
+            self.url, self.form_shown = f"{idp.keycloak}/realms/nebari/protocol/openid-connect/auth", False
+            return SimpleNamespace(url=self.url, status=500)
         self._send(url)
+        if "chrome_error" in self._fail:  # the navigation failed with no exception
+            self.url, self.form_shown = CHROME_ERROR_PAGE, False
+            return None
         if not self.context.session:
             self._send(idp.auth_url())
             self.url, self.form_shown, self._return_to = idp.auth_url(), True, url
@@ -669,6 +693,9 @@ class FakeBrowserPage:
         if username in idp.users and idp.users[username] == self.filled.get("#password"):
             idp.logins.append(username)
             self.context.session = True
+            if "after_submit_chrome_error" in self._fail:  # the redirect after the form failed
+                self.url, self.form_shown = CHROME_ERROR_PAGE, False
+                return
             self.url, self.form_shown = self._return_to, False
             self._arrive()
         else:
@@ -680,10 +707,22 @@ class FakeBrowserPage:
 
     def close(self):
         self.closed = True
+        if "close_raises" in self._fail:
+            raise PlaywrightError("Target page, context or browser has been closed")
 
 
 class FakeBrowserContext:
-    """A BrowserContext: its pages share one Keycloak session (cookies)."""
+    """A BrowserContext: its pages share one Keycloak session (cookies).
+
+    `fail_goto` is consumed one entry per goto, across its pages; an entry is
+    one failure or several joined by "+": "network_changed" (goto raises
+    net::ERR_NETWORK_CHANGED), "cert_invalid" (goto raises a non-transient
+    error), "chrome_error" (the page lands on chrome-error:// with no
+    exception), "after_submit_chrome_error" (it lands there once the Keycloak
+    form is submitted), "http_500" (Keycloak answers with an error page),
+    "close_raises" (that page's close() raises). With emit_api_before_fail a
+    page whose goto raises first sends an /api/ request on the UI host.
+    """
 
     def __init__(self, idp: FakeIdentityProvider):
         self.idp = idp
@@ -692,6 +731,8 @@ class FakeBrowserContext:
         self.pages: list[FakeBrowserPage] = []
         self.visited: list[str] = []
         self.waited_ms = 0
+        self.fail_goto: list[str] = []
+        self.emit_api_before_fail = False
 
     def new_page(self):
         assert not self.closed, "new_page on a closed context"
