@@ -1,0 +1,113 @@
+name: Journeys
+
+on:
+  workflow_dispatch:
+    inputs:
+      nic_version:
+        description: "A NIC release tag such as v0.19.0; empty means the tracked pin, else the latest release"
+        type: string
+        required: false
+      features:
+        description: "Feature IDs such as F1,F3; empty means the whole tier. Becomes FEATURES of the journey job."
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: journeys-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs-only.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the change is docs-only
+        id: docs-only
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+        run: |
+          word="$(scripts/docs-only.sh "$BASE" "$HEAD")"
+          echo "docs_only=$word" >> "$GITHUB_OUTPUT"
+
+  tooling:
+    name: Tooling
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.84.2
+          manifest-path: tests/journeys/pixi.toml
+          cache: true
+          locked: true
+
+      - name: Journey suite unit tests and dev script tests
+        env:
+          NIC_VERSION: ${{ inputs.nic_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: make -C dev test-journey-tooling
+
+      - name: Docs-only script tests
+        run: bash scripts/tests/test-docs-only.sh
+
+      - name: Verdict script tests
+        run: bash scripts/tests/test-journeys-verdict.sh
+
+  integration:
+    name: Integration tier
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.84.2
+          manifest-path: tests/journeys/pixi.toml
+          cache: true
+          locked: true
+
+      - name: Print tool versions
+        run: |
+          kind version
+          helm version
+          kubectl version --client
+          docker version
+          yq --version
+          jq --version
+          envsubst --version | head -1
+          df -h
+          free -m
+
+      - name: Create the kind cluster
+        run: make -C dev setup
+
+      - name: Bring up the kind-dev profile
+        run: make -C dev integration-up
+
+      - name: Run the integration tier
+        env:
+          NIC_VERSION: ${{ inputs.nic_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: make -C dev integration-test REPORT_OUT="$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-results-${{ github.run_attempt }}
+          path: tests/journeys/results/
+          retention-days: 7
