@@ -377,8 +377,10 @@ NIC (nebari-infrastructure-core), not on the dev kind cluster. It needs the
 make nebari-up
 ```
 
-- resolves the NIC release tag once: the latest release, or `NIC_VERSION=<tag>`
-  when set (an emergency pin; the run records it as a deviation)
+- resolves the NIC release tag once: `NIC_VERSION=<tag>` when set, else the
+  tag in `dev/nic/nic-version.pin` when that file holds one, else the latest
+  release (see "Pin the NIC release" below; a pinned or overridden run is
+  recorded as a deviation)
 - downloads that release's `nic` binary with `gh release download` into
   `dev/.nebari/nic/<tag>/`, after checking the tarball against the release's
   `checksums.txt`
@@ -517,6 +519,10 @@ the suite's own unit tests (`pytest tests_lib`), and runs the tier through
 (`FEATURES=F1,F3`); without it every journey feature runs. It holds the same
 run lock as `make integration-test`, so one suite run at a time per checkout.
 
+`REPORT_OUT=<path>` on `make integration-test`, `make nebari-test` and
+`make nebari-release-test` also appends the report to that file (CI points it
+at the job's step summary); the report is still printed.
+
 A test listed in `known_failures` that passes is a warning in the report, not
 a failure: remove its entry. The run writes `tests/journeys/results/`: the
 JUnit file, `run-info.json`, the report, `diagnostics/` (pod logs, events, the
@@ -524,6 +530,50 @@ pack's objects, the Applications and the provisioning record), and Playwright
 traces of failed browser tests under `playwright/`. A trace of a failed login
 holds the scratch user's password and any key minted in the page; both are
 deleted with the run's scratch objects, but keep the traces to yourself.
+
+### Pin the NIC release
+
+`dev/nic/nic-version.pin` is a tracked file. It is empty when nothing is
+pinned. Otherwise it holds one NIC release tag, written as NIC writes it, such
+as `v0.19.0`. The pin is stripped of whitespace, so a trailing newline does
+not matter, and a missing file reads as empty.
+
+The pin is for emergencies. When a new NIC release breaks the checks, a small
+PR writes into the file the tag of the release the suite on `main` last
+passed with, normally the one before the new release. That unblocks the
+unrelated PRs. An older tag does not work: the suite supports only the helper
+signatures of the release it was written for, and
+`tests_lib/test_nebari_journeys_api.py` fails on any other. The PR that fixes the suite for the new release also empties
+the pin, so its own checks run against the latest release. When the NIC
+release itself is broken, the pin stays until NIC ships a fix, and the PR that
+empties it is the test of that fix.
+
+`make` picks the NIC tag in this order:
+
+1. a non-empty `NIC_VERSION=<tag>` on the command line or in the environment
+2. the tag in `dev/nic/nic-version.pin`
+3. the latest NIC release
+
+So `NIC_VERSION=<tag> make nebari-up` still overrides the pin. An empty
+`NIC_VERSION=` does not hide it. A pinned run is recorded as an override in
+`dev/.nebari/run.env` and listed under deviations in the report.
+
+### Test the journey tooling (`make test-journey-tooling`)
+
+```bash
+make test-journey-tooling
+```
+
+runs the unit tests of the journey suite and the dev script tests. It needs no
+cluster. It runs, in this order: `install-helpers.sh` at the resolved NIC tag,
+the mock vLLM server test, `pytest tests_lib -W error`, `dev/nic/tests/run.sh`,
+and the three `tests/journeys/tests_lib/*.test.sh` files. Those run under the
+same run lock as `make integration-test`, because they reinstall the helper
+package. After the lock is released it runs
+`dev/tests/profile-check-branch.test.sh`. It stops at the first failure.
+
+The tooling tests never see the pin or `NIC_VERSION`. Only the step that
+resolves the tag does.
 
 ### Test an upgrade from the previous release (F13)
 
@@ -556,23 +606,22 @@ make -C dev nebari-down nebari-up
 make -C dev nebari-pack PACK_RELEASE=0.2.0
 
 # 2. The before stage: a scratch user, model and key on the release.
-. dev/nic/load-run-env.sh dev/.nebari
-cd tests/journeys
-PYTHONNOUSERSITE=1 pixi run --locked ./install-helpers.sh "$NIC_TAG"
-PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
-  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
-  --release-stage=before --state results/f13-state.json
-cd ../..
+make -C dev nebari-release-test STAGE=before
 
 # 3. The upgrade: a plain nebari-pack moves the same Application to your commit.
 make -C dev nebari-pack
 
 # 4. The after stage: the old key still works, F1 checks the upgraded install.
-cd tests/journeys
-PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
-  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
-  --release-stage=after --state results/f13-state.json
+make -C dev nebari-release-test STAGE=after
 ```
+
+`make -C dev nebari-release-test STAGE=before|after` runs one stage under the
+same run lock as `make nebari-test`. It reads `dev/.nebari/run.env`, installs
+the helpers at `NIC_TAG`, and runs `run-suite.sh --tier release` with
+`--release-stage=<stage>`, `--state results/f13-state.json` and the Playwright
+trace flags. It installs nothing on the cluster, so steps 1 and 3 stay
+separate. Any `STAGE` other than `before` or `after` exits 2 and runs
+nothing. It is a local target for now: no workflow calls it.
 
 What `PACK_RELEASE=<version>` does differently: it first runs
 `dev/nic/pack-release-gate.sh`, which refuses a release with no
