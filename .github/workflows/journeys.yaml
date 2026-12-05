@@ -1,0 +1,255 @@
+name: Journeys
+
+on:
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+    inputs:
+      nic_version:
+        description: "A NIC release tag such as v0.19.0; empty means the tracked pin, else the latest release"
+        type: string
+        required: false
+      features:
+        description: "Feature IDs such as F1,F3; empty means the whole tier. Becomes FEATURES of the journey job."
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: journeys-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.docs-only.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the change is docs-only
+        id: docs-only
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+        run: |
+          word="$(scripts/docs-only.sh "$BASE" "$HEAD")"
+          echo "docs_only=$word" >> "$GITHUB_OUTPUT"
+
+  tooling:
+    name: Tooling
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.84.2
+          manifest-path: tests/journeys/pixi.toml
+          cache: true
+          locked: true
+
+      - name: Journey suite unit tests and dev script tests
+        env:
+          NIC_VERSION: ${{ inputs.nic_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: make -C dev test-journey-tooling
+
+      - name: Docs-only script tests
+        run: bash scripts/tests/test-docs-only.sh
+
+      - name: Verdict script tests
+        run: bash scripts/tests/test-journeys-verdict.sh
+
+  integration:
+    name: Integration tier
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.84.2
+          manifest-path: tests/journeys/pixi.toml
+          cache: true
+          locked: true
+
+      - name: Print tool versions
+        run: |
+          kind version
+          helm version
+          kubectl version --client
+          docker version
+          yq --version
+          jq --version
+          envsubst --version | head -1
+          df -h
+          free -m
+
+      - name: Create the kind cluster
+        run: make -C dev setup
+
+      - name: Bring up the kind-dev profile
+        run: make -C dev integration-up
+
+      - name: Run the integration tier
+        env:
+          NIC_VERSION: ${{ inputs.nic_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: make -C dev integration-test REPORT_OUT="$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-results-${{ github.run_attempt }}
+          path: tests/journeys/results/
+          retention-days: 7
+
+  journey:
+    name: Journey tier
+    needs: changes
+    if: github.event_name != 'pull_request' && needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
+        with:
+          pixi-version: v0.84.2
+          manifest-path: tests/journeys/pixi.toml
+          cache: true
+          locked: true
+
+      - name: Install the browsers
+        working-directory: tests/journeys
+        run: pixi run install-browsers
+
+      - name: Print tool versions
+        run: |
+          kind version
+          helm version
+          kubectl version --client
+          docker version
+          yq --version
+          jq --version
+          envsubst --version | head -1
+          df -h
+          free -m
+
+      # The dispatch input nic_version, else the tracked pin, else the latest
+      # release. A set but empty NIC_VERSION (PR and queue runs) falls back to
+      # the pin. resolve-nic-tag.sh refuses anything that is not a release tag,
+      # so the outputs hold a tag or nothing.
+      - name: Resolve the NIC tag
+        id: tag
+        env:
+          NIC_VERSION: ${{ inputs.nic_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          nic="$(printf '%s' "${NIC_VERSION:-}" | tr -d '[:space:]')"
+          override="${nic:-$( { cat dev/nic/nic-version.pin 2>/dev/null || true; } | tr -d '[:space:]')}"
+          tag="$(NIC_VERSION="$override" dev/nic/resolve-nic-tag.sh)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "override=$override" >> "$GITHUB_OUTPUT"
+          if [ -n "$override" ]; then
+            echo "NIC tag: $tag (override)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "NIC tag: $tag" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Exports KUBECONFIG; its post step destroys the cluster when the job ends.
+      # Its credential outputs are never read in this workflow.
+      - name: Deploy NIC
+        uses: nebari-dev/deploy-nebari-action@0156325a933300fe42afd63371b30a28ff6678cd # v0.4.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          nic-version: ${{ steps.tag.outputs.tag }}
+          config: dev/nic/nic-config.yaml
+
+      - name: Write the run directory record
+        run: dev/nic/write-run-env.sh "${{ steps.tag.outputs.tag }}" dev/nic/nic-config.yaml dev/.nebari "${{ steps.tag.outputs.override }}"
+
+      - name: Show the cluster the action made
+        run: |
+          set +e
+          kubectl config get-contexts
+          ls ~/.nic/gitops
+          ss -ltn
+          git status --porcelain
+          exit 0
+
+      - name: Assert the image tag is the commit under test
+        run: |
+          sha="$(git rev-parse HEAD)"
+          image_tag="$(dev/nic/image-tag.sh . "$sha")"
+          if ! test "$image_tag" = "$sha"; then
+            echo "::error::image tag $image_tag is not the commit under test $sha: the checkout is not clean"
+            exit 1
+          fi
+
+      - name: Prepare the pack
+        run: make -C dev nebari-pack-before
+
+      - name: Apply the pack Application
+        uses: nebari-dev/deploy-nebari-action/add-software-pack@0156325a933300fe42afd63371b30a28ff6678cd # v0.4.0
+        with:
+          application-manifest: dev/.nebari/pack-application.yaml
+          target-revision: ''
+          wait: 'false'
+
+      - name: Wait for the pack
+        run: make -C dev nebari-pack-after
+
+      - name: Run the journey tier
+        env:
+          FEATURES: ${{ inputs.features }}
+        run: |
+          # dev/Makefile expands $(FEATURES) unquoted in its recipe shell, so
+          # only an empty value or a comma list of feature IDs gets through.
+          [[ "$FEATURES" =~ ^(F[0-9]+(,F[0-9]+)*)?$ ]] || { printf '::error::features must be a comma list of feature IDs such as F1,F3 (got %q)\n' "$FEATURES" | tr -d '\r' | head -c 300; echo; exit 1; }
+          make -C dev nebari-test FEATURES="$FEATURES" REPORT_OUT="$GITHUB_STEP_SUMMARY"
+
+      - name: Note what the traces hold
+        if: always()
+        run: |
+          {
+            echo ""
+            echo "The Playwright traces of a failed browser test, in the artifact journey-results-$GITHUB_RUN_ATTEMPT, hold the scratch password, the minted API key and bearer tokens of this run's cluster, which no longer exists once the job ends. The artifact expires after 7 days."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: journey-results-${{ github.run_attempt }}
+          path: tests/journeys/results/
+          retention-days: 7
+
+  # The one verdict job. Its name is the required check on pull_request and
+  # merge_group, and Journeys (manual) on workflow_dispatch, so a manual run
+  # never posts a check of the required name on the dispatched commit. It runs
+  # on every event and accepts only the results the verdict script allows.
+  verdict:
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Journeys (manual)' || 'User journeys' }}
+    needs: [changes, tooling, integration, journey]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Judge the needed jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: printf '%s' "$NEEDS" | scripts/journeys-verdict.sh "$EVENT"

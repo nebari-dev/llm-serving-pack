@@ -7,15 +7,16 @@ and tests_lib.fakes' browser for Chromium, Keycloak and the SPA.
 import base64
 import json
 import shutil
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 
-from llm_journeys import tokens
+from llm_journeys import tokens, usage
 from llm_journeys.target import REALM_TOKEN_PATH, Endpoint
-from tests_lib.fakes import FakeBrowserContext, FakeIdentityProvider, http_fake, make_target, nebari_shaped
+from tests_lib.fakes import FakeBrowserContext, FakeBrowserPage, FakeIdentityProvider, http_fake, make_target, nebari_shaped
 
 PASSWORD = "s3cret-pa55word"
 NOW = 1_800_000_000.0
@@ -347,6 +348,135 @@ def test_close_closes_every_context():
     assert [c.closed for c in contexts.made] == [True, True]
 
 
+# --- Journey 12: one retry of a login that meets a transient network change (Q42) ---
+
+CONSOLE_PAGE = f"{CONSOLE}/usage?range=7d#top"  # the retry records it without query or fragment
+RETRIED_AT = datetime.fromtimestamp(NOW, UTC).isoformat(timespec="seconds")
+
+
+class FailingContexts(Contexts):
+    """Contexts whose every context fails its gotos as `failures` says (FakeBrowserContext.fail_goto)."""
+
+    def __init__(self, idp, failures, *, emit_api_before_fail=False):
+        super().__init__(idp)
+        self.failures, self.emit_api_before_fail = failures, emit_api_before_fail
+
+    def __call__(self):
+        context = super().__call__()
+        context.fail_goto = list(self.failures)
+        context.emit_api_before_fail = self.emit_api_before_fail
+        return context
+
+
+def _login_through(path, login):
+    if path == "token":
+        return login.token("alice", PASSWORD)
+    return login.context(CONSOLE_PAGE, "alice", PASSWORD)
+
+
+@pytest.mark.parametrize("path", ["token", "context"])
+@pytest.mark.parametrize(
+    ("failures", "expected"),
+    [
+        (["network_changed"], "retried"),
+        (["chrome_error"], "retried"),
+        (["after_submit_chrome_error"], "retried"),
+        (["network_changed", "close_raises"], "retried"),
+        (["network_changed+close_raises"], "retried"),
+        (["network_changed", "network_changed"], "failed twice"),
+        (["http_500"], "not retried"),
+        (["cert_invalid"], "not retried"),
+    ],
+    ids=["network-changed", "chrome-error", "chrome-error-after-submit", "close-raises-on-the-retry",
+         "close-raises-on-the-transient-page", "twice", "http-500", "non-transient-error"],
+)
+def test_login_transient_retry(path, failures, expected):
+    """Journey 12: one transient first attempt is retried once in a new page and recorded; nothing else is."""
+    token = jwt(NOW + 300)
+    idp = FakeIdentityProvider(UI, {"alice": PASSWORD}, [token])
+    contexts = FailingContexts(idp, failures)
+    login = tokens.BrowserLogin(Endpoint(UI, True), contexts, clock=Clock(NOW))
+    url = f"{UI}/" if path == "token" else f"{CONSOLE}/usage"
+    retried = [{"username": "alice", "url": url, "time": RETRIED_AT}]
+
+    if expected == "retried":
+        got = _login_through(path, login)
+        assert got == (token if path == "token" else contexts.made[0])
+        assert login.retries == retried
+        [context] = contexts.made
+        assert len(context.pages) == 2 and all(page.closed for page in context.pages)
+        assert "has been closed" not in repr(login.retries)
+        return
+
+    with pytest.raises(tokens.TokenError) as raised:
+        _login_through(path, login)
+    message = str(raised.value)
+    assert "alice" in message
+    assert PASSWORD not in message and PASSWORD not in repr(raised.value)
+    assert raised.value.__cause__ is None
+    assert raised.value.__context__ is None or raised.value.__suppress_context__  # raised from None
+    if expected == "failed twice":
+        assert "failed twice" in message
+        assert message.count("net::ERR_NETWORK_CHANGED") == 2  # both attempts are named
+        assert login.retries == retried
+    else:
+        assert login.retries == []
+        assert len(contexts.made[0].pages) == 1
+
+
+@pytest.mark.parametrize("failures", [["cert_invalid"], ["network_changed", "network_changed"]], ids=["non-transient", "twice"])
+def test_login_error_where_prefix_has_no_query_or_fragment(failures):
+    """The TokenError names the URL without its query or fragment (the TokenSource contract).
+
+    Only the `where` prefix is asserted: Playwright's goto error echoes the full URL in its own first line
+    (the fake does too), and that text is Playwright's, not ours.
+    """
+    idp = FakeIdentityProvider(UI, {"alice": PASSWORD}, [jwt(NOW + 300)])
+    login = tokens.BrowserLogin(Endpoint(UI, True), FailingContexts(idp, failures), clock=Clock(NOW))
+
+    with pytest.raises(tokens.TokenError) as raised:
+        login.context(f"{CONSOLE}/usage?code=x#frag", "alice", PASSWORD)
+
+    assert str(raised.value).startswith(f"browser login for alice at {CONSOLE}/usage ")
+
+
+def test_capture_reset_drops_first_attempt_request():
+    """Q47: a request the failed first attempt sent never satisfies the second; its token is the second's own."""
+    first, second = jwt(NOW + 300, "first-token"), jwt(NOW + 300, "second-token")
+    idp = FakeIdentityProvider(UI, {"alice": PASSWORD}, [first, second])
+    contexts = FailingContexts(idp, ["network_changed"], emit_api_before_fail=True)
+    login = tokens.BrowserLogin(Endpoint(UI, True), contexts, clock=Clock(NOW))
+
+    assert login.token("alice", PASSWORD) == second
+    assert contexts.made[0].pages[0].emitted_api
+
+
+@pytest.mark.parametrize(("failures", "resets"), [([], 0), (["network_changed"], 1)], ids=["no-retry", "one-retry"])
+def test_visit_calls_reset_once_per_retry(failures, resets):
+    idp = FakeIdentityProvider(UI, {"alice": PASSWORD})
+    contexts = FailingContexts(idp, failures)
+    login = tokens.BrowserLogin(Endpoint(UI, True), contexts, clock=Clock(NOW))
+    calls = []
+
+    login._visit(contexts(), CONSOLE_PAGE, "alice", lambda: PASSWORD, lambda page: page.url == CONSOLE_PAGE,
+                 "the console", reset=lambda: calls.append(1))
+
+    assert len(calls) == resets
+
+
+def test_retries_go_to_the_list_given():
+    shared: list = []
+    idp = FakeIdentityProvider(UI, {"alice": PASSWORD}, [jwt(NOW + 300)])
+    source = tokens.token_source(nebari_shaped(), FailingContexts(idp, ["network_changed"]), login_retries=shared)
+
+    assert source.retries is shared
+
+
+def test_token_source_password_grant_ignores_login_retries():
+    source = tokens.token_source(make_target(), lambda: pytest.fail("no browser on kind-dev"), login_retries=[])
+    assert isinstance(source, tokens.PasswordGrant)
+
+
 # --- the module-scoped model_pair fixture with a browser login (S7.0 review M1) ----
 #
 # journeys/test_access.py's model_pair is module-scoped and mints its keys
@@ -480,6 +610,85 @@ def test_model_pair_mints_through_a_browser_login(pytester, monkeypatch):
     result.assert_outcomes(passed=1)
 
 
+LOGIN_RETRIES_TEST = MODEL_PAIR_TEST.split("@pytest.mark.feature")[0].replace(
+    "BROWSER = FakeBrowser(IDP)",
+    """
+
+class Flaky(FakeBrowser):
+    def new_context(self, **kwargs):
+        context = super().new_context(**kwargs)
+        if os.environ.get("FLAKY") == "1":
+            context.fail_goto = ["network_changed"]  # the first load of each login context meets a change
+        return context
+
+
+BROWSER = Flaky(IDP)
+""",
+).replace("import base64", "import base64\nimport os\nfrom datetime import UTC, datetime, timedelta\nfrom playwright.sync_api import Error as PlaywrightError", 1) + """
+class Page:
+    def __init__(self, fail):
+        self.fail = fail
+        self.url = "about:blank"
+
+    def goto(self, url):
+        if self.fail:
+            raise PlaywrightError(f"page.goto: net::ERR_NETWORK_CHANGED at {url}")
+        return SimpleNamespace(url=url, status=200, json=lambda: {"rows": []})
+
+    def close(self):
+        pass
+
+
+class ConsoleContext:
+    def __init__(self):
+        self.fail = os.environ.get("FLAKY") == "1"
+
+    def new_page(self):
+        fail, self.fail = self.fail, False
+        return Page(fail)
+
+
+@pytest.mark.feature("F8")
+@pytest.mark.integration
+def test_user_token(user_token, scratch_user):
+    username, password = scratch_user()
+    user_token(username, password)
+
+
+@pytest.mark.feature("F8")
+@pytest.mark.integration
+def test_usage_source(usage_source):
+    usage_source._context = ConsoleContext()  # the real console API is not behind the fake browser
+    usage_source.usage(by="user", key="nobody", since=datetime.now(UTC) - timedelta(minutes=5))
+
+
+@pytest.mark.feature("F8")
+@pytest.mark.integration
+def test_pair(model_pair):
+    pass
+"""
+
+
+def _login_retries_of(pytester, monkeypatch, flaky: str) -> list[dict]:
+    monkeypatch.setenv("FLAKY", flaky)
+    result = _run_inner(pytester, monkeypatch, LOGIN_RETRIES_TEST)
+    result.assert_outcomes(passed=3)
+    return json.loads((pytester.path / "results" / "run-info.json").read_text())["login_retries"]
+
+
+def test_session_records_every_login_retry_in_run_info(pytester, monkeypatch):
+    """user_token, usage_source (its BrowserLogin and its ConsoleUsage) and model_pair share one session list."""
+    retries = _login_retries_of(pytester, monkeypatch, "1")
+
+    assert len(retries) == 4, retries
+    assert all(set(r) == {"username", "url", "time"} and r["username"] for r in retries), retries
+    assert sum(r["url"].startswith("https://llm-usage.nebari.test") for r in retries) == 2, retries
+
+
+def test_clean_session_writes_empty_login_retries(pytester, monkeypatch):
+    assert _login_retries_of(pytester, monkeypatch, "0") == []
+
+
 LAUNCH_ARGS_TEST = """
 import tempfile
 from pathlib import Path
@@ -524,3 +733,86 @@ def test_browser_launch_args_carry_every_pin(pytester, monkeypatch):
     """Chromium is launched with chromium_args(target), on top of pytest-playwright's options (Q44)."""
     result = _run_inner(pytester, monkeypatch, LAUNCH_ARGS_TEST, "--headed")
     result.assert_outcomes(passed=1)
+
+
+# --- ConsoleUsage's page load goes through the same retry (Journey 12) -------------
+
+
+class SpendResponse:
+    def __init__(self, url, status, rows):
+        self.url, self.status, self._rows = url, status, rows
+
+    def json(self):
+        return {"rows": self._rows}
+
+
+class ConsolePage(FakeBrowserPage):
+    """A console page: the context's next fail_goto entry fails it as FakeBrowserPage does, except
+    "console_500" (the console itself answers 500); no entry loads the spend rows."""
+
+    def goto(self, url):
+        entry = self.context.fail_goto[0] if self.context.fail_goto else ""
+        if entry not in ("", "console_500"):
+            return super().goto(url)
+        self.context.visited.append(url)
+        if self.context.fail_goto:
+            self.context.fail_goto.pop(0)
+        self.url = url
+        rows = [{"id": "alice", "requests": 5, "tokens": 250}]
+        return SpendResponse(url, 500 if entry == "console_500" else 200, rows)
+
+
+class ConsoleContext(FakeBrowserContext):
+    def new_page(self):
+        page = ConsolePage(self)
+        self.pages.append(page)
+        return page
+
+
+CONSOLE_BARE = f"{CONSOLE}/api/v1/demo/spend"
+USAGE_NOW = datetime.fromtimestamp(NOW, UTC)
+
+
+@pytest.mark.parametrize(
+    ("failures", "expected"),
+    [
+        (["network_changed"], "retried"),
+        (["chrome_error"], "retried"),
+        (["network_changed", "network_changed"], "failed twice"),
+        (["network_changed", "chrome_error"], "failed twice"),
+        (["console_500"], "not retried"),
+        (["http_500"], "not retried"),
+    ],
+    ids=["network-changed", "chrome-error", "twice", "network-changed-then-chrome-error", "http-500",
+         "redirected-off-the-console"],
+)
+def test_console_transient_retry(failures, expected):
+    """Journey 12: one transient first page load is retried once in a new page and recorded; nothing else is."""
+    idp = FakeIdentityProvider(UI, {"alice": PASSWORD}, [])
+    context = ConsoleContext(idp)
+    context.fail_goto = list(failures)
+    retries: list[dict[str, str]] = []
+    source = usage.ConsoleUsage(Endpoint(CONSOLE, True), context, clock=lambda: USAGE_NOW, username="alice",
+                                retries=retries)
+    since = USAGE_NOW - timedelta(minutes=5)
+
+    if expected == "retried":
+        assert source.usage(by="user", key="alice", since=since) == usage.Usage(requests=5, tokens=250)
+        assert retries == [{"username": "alice", "url": CONSOLE_BARE, "time": RETRIED_AT}]
+        assert source.retries is retries
+        assert len(context.pages) == 2 and all(page.closed for page in context.pages)
+        return
+
+    with pytest.raises(RuntimeError) as raised:
+        source.usage(by="user", key="alice", since=since)
+    message = str(raised.value)
+    assert "?" not in message.split("failed twice")[0]  # no query in the URL named
+    assert all(page.closed for page in context.pages)
+    if expected == "failed twice":
+        assert f"console GET {CONSOLE_BARE} failed twice: first " in message
+        assert message.count(CONSOLE_BARE) >= 3
+        assert retries == [{"username": "alice", "url": CONSOLE_BARE, "time": RETRIED_AT}]
+    else:
+        assert "failed twice" not in message
+        assert retries == []
+        assert len(context.pages) == 1
