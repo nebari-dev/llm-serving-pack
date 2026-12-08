@@ -9,7 +9,7 @@ This section covers the workflows in `.github/workflows/` relevant to CI and rel
 
 ### Test (`test.yaml`)
 
-**Triggers:** push to `main`, pull requests targeting `main`.
+**Triggers:** push to `main`, pull requests (any base branch), and merge queue entries (`merge_group`).
 
 Runs eight parallel jobs:
 
@@ -28,7 +28,7 @@ The Go jobs set up Go from each module's own `go.mod`, so each module pins its o
 
 ### Lint (`lint.yaml`)
 
-**Triggers:** push to `main`, pull requests targeting `main`.
+**Triggers:** push to `main`, pull requests (any base branch), and merge queue entries (`merge_group`).
 
 Runs five parallel jobs:
 
@@ -41,6 +41,29 @@ Runs five parallel jobs:
 | `lint-helm` | `charts/nebari-llm-serving/` | `helm lint` |
 
 The Helm lint job runs `helm lint charts/nebari-llm-serving/` against the chart without any value overrides, so `platform.baseDomain` defaults to empty and any chart template that gates on it must handle the empty case.
+
+### Journeys (`journeys.yaml`)
+
+**Triggers:** manual `workflow_dispatch` only, for now. Run it against a branch with `gh workflow run journeys.yaml --ref <branch>`. The pull request and merge queue triggers, the journey job and the `User journeys` check are added later.
+
+**Inputs** (both optional strings):
+
+| Input | Meaning |
+|-------|---------|
+| `nic_version` | A NIC release tag such as `v0.19.0`. Empty means the tracked pin, else the latest release. |
+| `features` | Feature IDs such as `F1,F3`. Empty means the whole tier. Read by the journey job once it exists; no job reads it yet. |
+
+The workflow declares `permissions: contents: read` and uses no repository secret. Only the steps that call `gh` (the two make steps that resolve the NIC tag) get `GH_TOKEN: ${{ github.token }}`. Runs of one pull request share a concurrency group (`journeys-<PR number>`, else `journeys-<run id>`) and a new push cancels the older run; manual and merge queue runs are never cancelled.
+
+| Job | Name | Runs when | What it does |
+|-----|------|-----------|--------------|
+| `changes` | `Changes` | always | Checks out the full history and runs `scripts/docs-only.sh <base> <head>`, writing `true` or `false` to its output `docs_only`. A pull request compares its base and head SHAs, a merge queue entry the queue's base and head SHAs; a manual run passes an empty base, which always prints `false`. |
+| `tooling` | `Tooling` | always | `make -C dev test-journey-tooling` (the journey suite's unit tests and the dev script tests; no cluster), then `scripts/tests/test-docs-only.sh` and `scripts/tests/test-journeys-verdict.sh`. It runs even on a docs-only change, because some of its script tests read docs pages. |
+| `integration` | `Integration tier` | `docs_only` is not `true` | Prints the versions of `kind`, `helm`, `kubectl`, `docker`, `yq`, `jq` and `envsubst` (all from the runner image) and the disk and memory, then `make -C dev setup`, `make -C dev integration-up` and `make -C dev integration-test`, which appends the suite's report to the job's step summary. Times out after 45 minutes. |
+
+Both the `tooling` and `integration` jobs install the suite's pixi environment from `tests/journeys/pixi.toml` with `prefix-dev/setup-pixi`, using pixi v0.84.2 (pinned in the workflow, the same version as `model-downloader/pixi.toml`) and locked to `tests/journeys/pixi.lock`, cached on that lock. Each job resolves the NIC tag once, in this order: a non-empty `nic_version` input, else the tracked pin `dev/nic/nic-version.pin`, else the latest NIC release. The input reaches only the make step that resolves the tag, as that step's `NIC_VERSION`, never the job's environment. A pinned or overridden tag is shown as a deviation in the report.
+
+**Artifacts:** the `integration` job uploads `tests/journeys/results/` (the JUnit file, `run-info.json` and `diagnostics/`) as `integration-results-<run attempt>`, even when an earlier step failed. Artifacts expire after 7 days. Download one with `gh run download <run id>`.
 
 ### Build Images (`build-images.yaml`)
 

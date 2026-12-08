@@ -19,6 +19,7 @@ there (F14 sends a constant invalid API key).
 """
 
 import json
+import logging
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -29,8 +30,12 @@ from urllib.parse import urlencode, urlsplit
 import requests
 from kubernetes.client.rest import ApiException
 from nebari_journeys import constants
+from playwright.sync_api import Error as PlaywrightError
 
+from llm_journeys.navigation import CHROME_ERROR, RetryFailed, TransientNavigation, _bare, transient, with_one_retry
 from llm_journeys.target import NOT_FOUND, Endpoint, Target
+
+log = logging.getLogger(__name__)
 
 By = Literal["user", "team"]
 DIMENSIONS = ("user", "team")
@@ -352,14 +357,27 @@ class ConsoleUsage:
     covers `since`; its counts can include usage from before `since`.
     There is no has_customer: the console groups people by the event's user
     field and has no customers view.
+
+    A page load that meets a transient network change (Q42) is run once more
+    in a new page and recorded in `retries` ({username, url, time}, the URL
+    without its query): the list given, or a new one. `username` is whose
+    sign-in the context holds, for that record.
     """
 
     def __init__(
-        self, console: Endpoint, context, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+        self,
+        console: Endpoint,
+        context,
+        *,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        username: str = "",
+        retries: list[dict[str, str]] | None = None,
     ) -> None:
         self._console = console
         self._context = context
         self._clock = clock
+        self._username = username
+        self.retries: list[dict[str, str]] = [] if retries is None else retries
 
     def _range(self, since: datetime) -> str:
         span = self._clock() - since + CONSOLE_CLOCK_MARGIN
@@ -375,22 +393,44 @@ class ConsoleUsage:
         url = f"{self._console.base_url}{CONSOLE_API}/spend?" + urlencode(
             {"range": self._range(since), "by": CONSOLE_BY[by]}
         )
-        page = self._context.new_page()
         try:
-            response = page.goto(url)
-            if response is None:
-                raise RuntimeError(f"console GET {url} gave no response")
-            if urlsplit(response.url).netloc != urlsplit(self._console.base_url).netloc:
-                raise RuntimeError(f"console GET {url} ended at {response.url}: the context is not signed in")
-            if response.status != 200:
-                raise RuntimeError(f"console GET {url} returned HTTP {response.status}")
-            try:
-                rows = response.json()["rows"]
-            except (ValueError, KeyError, TypeError):
-                raise RuntimeError(f"console GET {url} returned no spend rows") from None
-        finally:
-            page.close()
+            rows = with_one_retry(
+                lambda: self._attempt(url), username=self._username, url=url, retries=self.retries, now=self._clock
+            )
+        except RetryFailed as error:
+            raise RuntimeError(f"console GET {_bare(url)} failed twice: first {error.first}; then {error.second}") from None
         for row in rows:
             if row.get("id") == key:
                 return Usage(requests=int(row["requests"]), tokens=int(row["tokens"]))
         return Usage(requests=0, tokens=0)
+
+    def _attempt(self, url: str) -> list[dict]:
+        """One attempt of the page load in its own page; TransientNavigation when transient(...), else RuntimeError."""
+        bare = _bare(url)
+        page = None
+        try:
+            page = self._context.new_page()
+            try:
+                response = page.goto(url)
+            except PlaywrightError as error:
+                if transient(error, None):
+                    raise TransientNavigation(f"{bare}: {str(error).splitlines()[0]}") from None
+                raise
+            if transient(None, page):
+                raise TransientNavigation(f"{bare}: the page was left at {CHROME_ERROR}")
+            if response is None:
+                raise RuntimeError(f"console GET {bare} gave no response")
+            if urlsplit(response.url).netloc != urlsplit(self._console.base_url).netloc:
+                raise RuntimeError(f"console GET {bare} ended at {_bare(response.url)}: the context is not signed in")
+            if response.status != 200:
+                raise RuntimeError(f"console GET {bare} returned HTTP {response.status}")
+            try:
+                return response.json()["rows"]
+            except (ValueError, KeyError, TypeError):
+                raise RuntimeError(f"console GET {bare} returned no spend rows") from None
+        finally:
+            if page is not None:
+                try:
+                    page.close()
+                except PlaywrightError as error:  # never replaces the result or the error above
+                    log.warning("console GET %s: closing the page failed: %s", bare, str(error).splitlines()[0])
