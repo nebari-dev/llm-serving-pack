@@ -118,6 +118,12 @@ def test_chat_body_bytes_exact(size):
     assert body["messages"][0]["role"] == "user"
 
 
+def test_chat_prompt_is_the_user_message():
+    with http_fake(ok) as (base_url, received):
+        gateway.chat(Endpoint(base_url, True), "mock/small", "key", prompt="marker-123")
+    assert json.loads(received[0].body)["messages"] == [{"role": "user", "content": "marker-123"}]
+
+
 def test_chat_default_body_is_a_chat_request():
     with http_fake(ok) as (base_url, received):
         gateway.chat(Endpoint(base_url, True), "mock/small", "key")

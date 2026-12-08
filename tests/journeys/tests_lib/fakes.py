@@ -61,10 +61,11 @@ def selector_matches(selector: str, labels: dict) -> bool:
 
 
 class FakeCore:
-    def __init__(self, *, secrets=None, configmaps=None, namespaces=(), pods=(), logs=None):
+    def __init__(self, *, secrets=None, configmaps=None, namespaces=(), pods=(), logs=None, services=()):
         self.secrets = secrets or {}  # (namespace, name) -> {key: str}
         self.configmaps = configmaps or {}  # (namespace, name) -> {key: str}
         self.namespaces = set(namespaces)
+        self.services = set(services)  # (namespace, name)
         self.pods = list(pods)
         self.logs = logs or {}  # (namespace, pod, container) -> log text
         self.log_calls: list[dict] = []  # the keyword arguments of each read_namespaced_pod_log
@@ -80,6 +81,11 @@ class FakeCore:
         if (namespace, name) not in self.configmaps:
             raise not_found()
         return client.V1ConfigMap(data=dict(self.configmaps[(namespace, name)]))
+
+    def read_namespaced_service(self, name, namespace):
+        if (namespace, name) not in self.services:
+            raise not_found()
+        return client.V1Service(metadata=client.V1ObjectMeta(name=name, namespace=namespace))
 
     def read_namespace(self, name):
         if name not in self.namespaces:

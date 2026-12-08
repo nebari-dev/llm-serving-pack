@@ -89,6 +89,14 @@ JWKS_DEPLOYMENTS_EXPECTED = {"kind-dev": False, "nebari": True}
 ACCESS_LOG_COLLECTOR = ("nebari-llm-serving-usage-collector", "nebari-llm-serving-system")
 ENVOYPROXY = ("gateway.envoyproxy.io", "v1alpha1", "envoyproxies")
 
+# Gateway tracing on kind-dev (#315; docs/architecture/contracts.md "`kind-dev`
+# cluster profile"): a collector named like NIC's, and the AI Gateway extproc
+# (the native-sidecar init container of the Envoy pods) pointed at it.
+TRACING_COLLECTOR = ("monitoring", "opentelemetry-collector")
+EXTPROC_CONTAINER = "ai-gateway-extproc"
+EXTPROC_TRACING_ENV = "OTEL_EXPORTER_OTLP_ENDPOINT"
+ENVOY_POD_SELECTOR = f"gateway.envoyproxy.io/owning-gateway-name={constants.GATEWAY_NAME}"
+
 
 def _port_open(host: str, port: int) -> bool:
     return tgt._port_answers(port, host=host, timeout=3.0)
@@ -267,6 +275,42 @@ def _access_log_problem(target: tgt.Target) -> str | None:
     return f"EnvoyProxy {namespace}/{name} has no access-log entry for the usage collector {collector}: {fix}"
 
 
+def _tracing_problems(target: tgt.Target) -> list[str]:
+    """Problems with the kind-dev gateway tracing pieces: the collector Service and the extproc env."""
+    namespace, name = TRACING_COLLECTOR
+    fix = "the kind-dev profile installs it: run make integration-up"
+    core = target.cluster.core
+    problems = []
+    try:
+        core.read_namespaced_service(name, namespace)
+    except ApiException as error:
+        if error.status != tgt.NOT_FOUND:
+            raise
+        problems.append(f"the tracing collector Service {namespace}/{name} is not found ({fix})")
+    pods = [
+        pod
+        for pod in core.list_namespaced_pod(constants.GATEWAY_NAMESPACE, label_selector=ENVOY_POD_SELECTOR).items
+        if not pod.metadata.deletion_timestamp
+    ]
+    where = f"{constants.GATEWAY_NAMESPACE}/{constants.GATEWAY_NAME}"
+    if not pods:
+        problems.append(f"no Envoy pod of Gateway {where} to check for {EXTPROC_TRACING_ENV} on {EXTPROC_CONTAINER} ({fix})")
+    lacking = [
+        pod.metadata.name
+        for pod in pods
+        if not any(
+            c.name == EXTPROC_CONTAINER and any(e.name == EXTPROC_TRACING_ENV for e in c.env or [])
+            for c in pod.spec.init_containers or []
+        )
+    ]
+    if lacking:
+        problems.append(
+            f"{EXTPROC_CONTAINER} of Envoy pod {', '.join(lacking)} has no {EXTPROC_TRACING_ENV}, "
+            f"so the gateway exports no traces ({fix})"
+        )
+    return problems
+
+
 def check(
     target: tgt.Target,
     *,
@@ -379,6 +423,9 @@ def check(
                 f"no Gateway-wide ClientTrafficPolicy on {constants.GATEWAY_NAMESPACE}/{constants.GATEWAY_NAME} "
                 "(the kind-dev profile installs one: run make -C dev integration-up)"
             )
+
+    if target.name == "kind-dev":
+        problems.extend(_tracing_problems(target))
 
     # R6-F7: only where tokens come from a password grant; on a browser-login
     # target F3 checks the captured token's iss instead. The same targets get
