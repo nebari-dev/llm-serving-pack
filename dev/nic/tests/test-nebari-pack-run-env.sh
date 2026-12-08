@@ -39,7 +39,9 @@ set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 
-work="$(mktemp -d)"
+# The physical path, as make -C reports it: on macOS $TMPDIR is under /var,
+# a symlink to /private/var.
+work="$(mktemp -d)" && work="$(cd "$work" && pwd -P)" || exit 1
 trap 'rm -rf "$work"' EXIT
 
 fails=0
@@ -118,7 +120,7 @@ done
 
 # --- a run.env without one key (NIC_VERSION_OVERRIDE): the same
 write_env
-sed -i '/^NIC_VERSION_OVERRIDE=/d' "$run_dir/run.env"
+sed -i.bak '/^NIC_VERSION_OVERRIDE=/d' "$run_dir/run.env" && rm "$run_dir/run.env.bak"
 for target in nebari-pack nebari-pack-before nebari-pack-apply nebari-pack-after; do
   run "$target"
   check "key missing, $target: refused" [ "$rc" -ne 0 ]

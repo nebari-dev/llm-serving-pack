@@ -383,7 +383,7 @@ report_out report-out-none STUB_REPORT_CODE=0 --
 [ "$ro_code" = 0 ] || fail "report-out-none: exit $ro_code, want 0"
 [ "$(cat "$work/report-out-none/out")" = "$want_report" ] || fail "report-out-none: stdout is not the report"
 [ "$(cat "$work/report-out-none/summary.md")" = prior ] || fail "report-out-none: a file was changed"
-[ "$(find "$work/report-out-none" -type f | wc -l)" = 3 ] || fail "report-out-none: an extra file was written"
+[ "$(find "$work/report-out-none" -type f | wc -l | tr -d ' ')" = 3 ] || fail "report-out-none: an extra file was written"
 
 # report-out-flag: appended after the prior content, stdout unchanged, same
 # exit code as without the option.
