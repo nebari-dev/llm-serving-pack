@@ -111,7 +111,7 @@ def test_group_restricted_model_denies_outsider(target, scratch_model, scratch_u
 # F8, integration only: per-model key scoping and x-llm-client-id spoofing.
 
 
-def _converge_pair(target, request, pair: tuple[dict, dict]) -> None:
+def _converge_pair(target, request, pair: tuple[dict, dict], login_retries: list[dict[str, str]]) -> None:
     """Wait until each model of the pair answers 200 to a key minted for it, then revoke the keys.
 
     The keys belong to a scratch user in target.llm_group made for this alone;
@@ -129,7 +129,7 @@ def _converge_pair(target, request, pair: tuple[dict, dict]) -> None:
         target.keycloak.add_user_to_group(user_id, target.llm_group)
         # The session-scoped context factory: this runs under the module-scoped
         # model_pair, which may not ask for pytest-playwright's new_context.
-        tokens = token_source(target, lambda: request.getfixturevalue("new_login_context")())
+        tokens = token_source(target, lambda: request.getfixturevalue("new_login_context")(), login_retries=login_retries)
         keys = KeyManagerClient(target.key_manager, lambda: tokens.token(username, password))
         for model in pair:
             minted.append(keys.create_key(model["metadata"]["name"], "journey convergence key"))
@@ -161,7 +161,7 @@ def _converge_pair(target, request, pair: tuple[dict, dict]) -> None:
 
 
 @pytest.fixture(scope="module")
-def model_pair(request, target, sweep_leftovers):
+def model_pair(request, target, sweep_leftovers, login_retries):
     """(model A, model B): two public mock models shared by the F8 tests, converged once.
 
     Module scope saves a model pair per F8 test; each test still mints its own
@@ -176,7 +176,7 @@ def model_pair(request, target, sweep_leftovers):
             models.apply_model(target, models.mock_llm_model(target, name, f"test/{name}", public=True))
             made.append(name)
         pair = [models.wait_ready(target, "LLMModel", name, timeout=180) for name in made]
-        _converge_pair(target, request, (pair[0], pair[1]))
+        _converge_pair(target, request, (pair[0], pair[1]), login_retries)
         yield pair[0], pair[1]
     finally:
         if made and request.config.getoption("--keep"):

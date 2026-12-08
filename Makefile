@@ -9,7 +9,7 @@
 DOCS_DIR := docs
 
 .DEFAULT_GOAL := help
-.PHONY: help docs docs-install docs-build docs-preview docs-test docs-check-links chart-check-examples chart-diff-render
+.PHONY: help docs docs-install docs-build docs-preview docs-test docs-check-links chart-check-examples chart-diff-render docs-only
 
 help: ## List available targets
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -39,3 +39,6 @@ chart-check-examples: ## Render every example's chart values against the chart
 
 chart-diff-render: ## Diff the chart's default render against BASE (default origin/main)
 	bash scripts/diff-default-render.sh $(or $(BASE),origin/main)
+
+docs-only: ## Print true when BASE..HEAD changes docs only (make docs-only BASE=<sha> HEAD=<sha>)
+	bash scripts/docs-only.sh "$(BASE)" "$(HEAD)"
