@@ -26,7 +26,21 @@ The tracing settings are two environment variables on the extproc, set through t
 
 An existing install re-applies the updated `envoy-ai-gateway` Application, or merges the `extProc.extraEnvVars` block into the `values` of its own copy (see [Installation](/installation/)). After the sync, the AI Gateway controller rolls the Envoy pods on its own, because the extproc configuration hash changes. There is no manual restart step.
 
-To check it, send a request through a model endpoint, then look at your trace backend, or at the collector's log if you have none (next section).
+If you installed the AI Gateway with Helm directly, put the same `extProc.extraEnvVars` block in a values file and upgrade your release. The release name is yours (the example's Application uses `envoy-ai-gateway`):
+
+```bash
+helm upgrade <your release> oci://docker.io/envoyproxy/ai-gateway-helm --version %%pin:AI_GATEWAY_VERSION%% \
+  -n envoy-ai-gateway-system --reuse-values -f tracing-values.yaml
+```
+
+To check it, send a request through a model endpoint, then look at your trace backend, or at the collector's log if you have none (next section). The request is a normal chat call. Get the endpoint and an API key as in [Quickstart](/quickstart/#external-access-api-key), then:
+
+```bash
+curl https://<gateway host>/v1/chat/completions \
+  -H "Authorization: Bearer <API key>" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<model>", "messages": [{"role": "user", "content": "Hello"}]}'
+```
 
 ---
 
@@ -37,9 +51,18 @@ The collector only forwards what it receives. To see and search traces you need 
 Without one, NIC's base collector writes every span to its own log at `verbosity: detailed`, which is very noisy. NIC has an open request to lower it to `basic`: [nebari-infrastructure-core#810](https://github.com/nebari-dev/nebari-infrastructure-core/issues/810). Until a backend is in place, the spans show up in the collector's log. NIC runs the collector as a DaemonSet, and its Service only sends traffic to the collector pod on the same node (`internalTrafficPolicy: Local`), so read the log of the collector pod on the node that runs the Envoy pod. Select the pods with the Service's own selector:
 
 ```bash
-kubectl -n monitoring get svc opentelemetry-collector -o jsonpath='{.spec.selector}'
-kubectl -n monitoring get pods -l <key>=<value> -o wide   # pick the pod on the Envoy pod's node
-kubectl -n monitoring logs <collector-pod>
+kubectl -n monitoring get svc opentelemetry-collector \
+  -o go-template='{{range $k, $v := .spec.selector}}{{$k}}={{$v}}{{"\n"}}{{end}}'
+kubectl -n monitoring get pods -l <key>=<value> -o wide   # use the key=value line printed above; pick the pod on the Envoy pod's node
+kubectl -n monitoring logs <collector-pod> | grep -E 'service.name: Str\(ai-gateway\)|Name +: chat|gen_ai\.'
+```
+
+A gateway span shows `service.name: Str(ai-gateway)`, a span name such as `Name           : chat <model>`, and attributes such as `gen_ai.request.model: Str(<model>)`, `gen_ai.usage.input_tokens: Int(1)` and `gen_ai.usage.output_tokens: Int(6)`. The grep above prints those lines, and the `gen_ai` lines of the metrics too. No prompt or completion text appears.
+
+To check the metrics, wait for one export interval (60 seconds by default, or your `OTEL_METRIC_EXPORT_INTERVAL`), then look for the token usage metric in the same collector pod's log:
+
+```bash
+kubectl -n monitoring logs <collector-pod> | grep gen_ai.client.token.usage
 ```
 
 ---
