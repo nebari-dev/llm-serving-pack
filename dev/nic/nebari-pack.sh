@@ -59,11 +59,18 @@
 #   no requested sync waiting, and the two rendered ones synced at their
 #   rendered targetRevision), printing their state and the recorded
 #   deviations, and exit 0 even when they have not converged (Q70: F1 judges
-#   it).
+#   it); then a bounded wait until Gateway envoy-gateway-system/nebari-gateway
+#   has the shared listeners llm-https and llm-internal-https, each with
+#   Programmed=True (the suite builds its TLS trust once at session start, so
+#   a host with no listener then fails the whole session; operator issue
+#   nebari-dev/llm-serving-pack#326), printing each one's status and exiting 0
+#   either way, in every mode.
 #
 # Timeouts (seconds): NEBARI_PACK_WAIT_TIMEOUT (default 600) for the
 # Applications, NEBARI_PACK_MOCK_TIMEOUT (default 600) for the pack's
-# namespace, CRD and operator before the mock provider. Failures before the
+# namespace, CRD and operator before the mock provider,
+# NEBARI_PACK_LISTENER_TIMEOUT (default 300) for the shared listeners.
+# Failures before the
 # Applications wait (the source check, a GitOps commit, a refresh wait, an
 # image build, a rejected kubectl apply) fail the step.
 set -euo pipefail
@@ -313,6 +320,39 @@ app_states() {
   done
 }
 
+# NAME...: one line per shared listener, name then the status of its Programmed
+# condition ("absent" when the Gateway has no such listener, "-" when it has no
+# Programmed condition yet).
+listener_states() {
+  local gw name
+  gw="$("${KUBECTL[@]}" -n envoy-gateway-system get gateway nebari-gateway -o json 2>/dev/null)" || gw='{}'
+  for name in "$@"; do
+    jq -r --arg n "$name" '[.status.listeners[]? | select(.name == $n)] as $l |
+      $n + "\t" + (if ($l | length) == 0 then "absent"
+        else ([$l[0].conditions[]? | select(.type == "Programmed") | .status] | first // "-") end)' <<<"$gw" ||
+      printf '%s\tabsent\n' "$name"
+  done
+}
+
+wait_shared_listeners() {
+  local timeout="${NEBARI_PACK_LISTENER_TIMEOUT:-300}" start=$SECONDS states bad
+  local names=(llm-https llm-internal-https)
+  while :; do
+    states="$(listener_states "${names[@]}")"
+    bad="$(awk -F'\t' '$2 != "True" { printf "%s%s", (n++ ? "," : ""), $1 }' <<<"$states")"
+    if [ -z "$bad" ]; then
+      say "shared listeners llm-https and llm-internal-https Programmed after $((SECONDS - start))s"
+      break
+    fi
+    if [ $((SECONDS - start)) -ge "$timeout" ]; then
+      say "shared listener(s) ${bad//,/ } NOT Programmed within ${timeout}s; exiting 0 (the suite will report the host as unserved; see nebari-dev/llm-serving-pack#326)"
+      break
+    fi
+    sleep 10
+  done
+  awk -F'\t' '{ printf "  %s Programmed=%s\n", $1, $2 }' <<<"$states"
+}
+
 step_after() {
   release_gate
   need_rendered
@@ -359,6 +399,13 @@ step_after() {
   { printf 'NAME\tSYNC\tHEALTH\tOPERATION\tREVISION\tWANT\tSYNC-REQUESTED\n'; printf '%s\n' "$states"; } |
     column -t -s $'\t' | sed 's/^/  /'
   "${KUBECTL[@]}" -n "$ns" get passthroughmodel,llmmodel 2>/dev/null | sed 's/^/  /' || true
+
+  # Bounded wait for the two shared listeners the operator adds to the Gateway;
+  # report, never fail (Q70). The journey suite builds its TLS trust once at
+  # session start, so a pack host with no listener then fails the whole session
+  # (operator bug nebari-dev/llm-serving-pack#326: the second can arrive late).
+  wait_shared_listeners
+
 
   say "deviations from installation.md (from $JOURNEYS_NS/provision):"
   "${KUBECTL[@]}" -n "$JOURNEYS_NS" get configmap provision -o jsonpath='{.data.deviations}' | jq -r '.[] | "  - " + .'

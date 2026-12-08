@@ -480,7 +480,10 @@ target of its own (CI runs the first and the last around `add-software-pack`):
   Applications synced at the rendered commit (on a second run at a new
   commit, Argo CD reports the old commit as Synced for a while), and prints
   their state and the deviations. It exits 0 even when they have not converged:
-  the journey suite's F1 reports that
+  the journey suite's F1 reports that. It then waits (up to
+  `NEBARI_PACK_LISTENER_TIMEOUT`, 300 s) for the Gateway's shared listeners
+  `llm-https` and `llm-internal-https` to be Programmed, because the suite
+  builds its TLS trust once at start; it reports and exits 0 if they are not
 
 Every step reads `dev/.nebari/run.env` first and stops, naming it and
 `dev/nic/write-run-env.sh`, when it is missing (run `make nebari-up`).
