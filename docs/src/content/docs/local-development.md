@@ -363,6 +363,21 @@ kubectl --context kind-llm-serving-test -n monitoring logs deploy/opentelemetry-
 as the fix, when the Service is missing or an Envoy pod's `ai-gateway-extproc`
 has no `OTEL_EXPORTER_OTLP_ENDPOINT`.
 
+To see that a missing or unreachable collector costs nothing, run
+`make tracing-resilience` (local only; run `make integration-up` first). It
+deletes the collector, restarts the Deployment of the mock LLMModel
+`test-model` (applied from `dev/manifests/test-model.yaml` if it is not there,
+and removed afterwards only if the script applied it) and waits for it and the
+PassthroughModel `mock-provider` to be Ready. As alice, through the internal
+endpoint, it then expects a 200 from each model, first with the collector gone
+and then with the Service back but pointing at a closed port. Last, it sends 1
+and then 10 requests a second for `DURATION` seconds each (default 300) and
+counts the `ai-gateway-extproc` log lines that report a failed export. It
+passes when the count at 10 requests a second is no more than
+`2 * max(count at 1, 1) + 5`, so the logging does not grow with the request
+rate. It exits 0 on a pass and 1 on a failed check or an incomplete profile,
+and on every exit it puts the collector back as `integration-up` leaves it.
+
 **Switching back to dev mode.** The profile replaces the dev-mode key manager
 that `run-dev` relies on, and the feature targets leave the cluster on
 it. `make deploy` applies the base manifests again, which puts the operator and

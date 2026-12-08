@@ -70,7 +70,7 @@ HELM_MAJOR := $(shell helm version --template '{{.Version}}' 2>/dev/null | sed -
 EG_CHART := oci://docker.io/envoyproxy/gateway-helm
 EG_SKIP_BUNDLED_CRDS := $(if $(filter-out 1 2 3,$(HELM_MAJOR)),--skip-crds --set crds.gatewayAPI.safeUpgradePolicy.enabled=false,)
 
-.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check tracing-e2e test-usage-collector integration-test journeys-run test-journey-tooling journey-tooling-run profile-check nebari-test nebari-journeys-run nebari-release-test nebari-release-run nebari-up nebari-down nebari-pack nebari-pack-before nebari-pack-apply nebari-pack-after logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
+.PHONY: setup teardown build-images load-images deploy integration-up spa-real-auth deploy-operator deploy-key-manager deploy-keycloak apply-test-model apply-passthrough-model create-openrouter-secret run-dev ui test-auth test-model-scope deploy-cnpg usage-e2e usage-tracer usage-forgery-check tracing-e2e tracing-resilience test-usage-collector integration-test journeys-run test-journey-tooling journey-tooling-run profile-check nebari-test nebari-journeys-run nebari-release-test nebari-release-run nebari-up nebari-down nebari-pack nebari-pack-before nebari-pack-apply nebari-pack-after logs-operator logs-key-manager logs-keycloak pf-key-manager pf-keycloak clean help render-pins
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n\nTargets:\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -372,6 +372,9 @@ usage-forgery-check: ## Journey suite F14 (callers cannot choose the identity or
 
 tracing-e2e: ## Journey suite F15 (gateway traces and the GenAI token metric reach the collector monitoring/opentelemetry-collector; a caller's trace is continued; no message content) on the kind-dev profile, running integration-up first if it is not up; leaves the integration profile (make deploy for dev mode)
 	$(JOURNEYS_RUN) FEATURES=F15 ENSURE_PROFILE=1
+
+tracing-resilience: ## Gateway with the collector deleted or unreachable: models Ready, chat 200, export-failure logging does not scale with request rate (local only, run make integration-up first)
+	CLUSTER_NAME=$(CLUSTER_NAME) GATEWAY_HOST_HTTPS_PORT=$(GATEWAY_HOST_HTTPS_PORT) DURATION=$(DURATION) ./tracing-resilience.sh
 
 usage-tracer: ## Web page that sends one request and follows it through the gateway log, collector, Kafka, ClickHouse, OpenMeter and the console, at http://127.0.0.1:18894 (run `make integration-up` first)
 	python3 usage-tracer/server.py

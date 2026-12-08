@@ -273,10 +273,9 @@ fi
 # after the helm upgrade changes the env, so nothing here restarts Envoy:
 # the wait below is for that roll. Unchanged values change nothing.
 step "installing the tracing collector (monitoring) and the gateway's extproc tracing env"
-# A pod template annotation holds the manifest's hash, so a changed collector
-# config rolls the pod and an unchanged one rolls nothing.
-yq "(select(.kind == \"Deployment\") | .spec.template.metadata.annotations.\"dev/manifest-sha256\") = \"$(sha256sum manifests/tracing-collector.yaml | cut -d' ' -f1)\"" \
-  manifests/tracing-collector.yaml | $KUBECTL apply -f - >/dev/null
+# shellcheck source=apply-tracing-collector.sh
+. ./apply-tracing-collector.sh
+apply_tracing_collector
 $KUBECTL -n monitoring rollout status deploy/opentelemetry-collector --timeout=180s >/dev/null
 AIEG_VERSION="$(sed -n 's/^AI_GATEWAY_VERSION=//p' ../versions.env)"
 # The chart values are a YAML string inside the Application: two yq steps.
