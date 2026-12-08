@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -312,35 +313,49 @@ func (r *ClusterTLSSingleton) patchGatewayListener(
 	gatewayName, gatewayNamespace, listenerName, hostname string,
 ) error {
 	log := logf.FromContext(ctx).WithName("clustertls-singleton")
-
-	gw := &unstructured.Unstructured{}
-	gw.SetGroupVersionKind(gatewayGVK())
 	key := types.NamespacedName{Name: gatewayName, Namespace: gatewayNamespace}
-	if err := r.Client.Get(ctx, key, gw); err != nil {
-		if apierrors.IsNotFound(err) {
-			log.Info("shared Gateway not found; skipping listener patch until it appears", "gateway", key)
+
+	// Another writer can change the Gateway between the Get and the Update
+	// (on NIC, Envoy Gateway writes its status right after the first listener
+	// patch, and both shared listeners live on one Gateway). A conflict is
+	// retried from a fresh Get within this reconcile instead of waiting for
+	// the next tick, which left the listener missing for minutes (#326).
+	patched := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		gw := &unstructured.Unstructured{}
+		gw.SetGroupVersionKind(gatewayGVK())
+		if err := r.Client.Get(ctx, key, gw); err != nil {
+			return fmt.Errorf("getting Gateway %s: %w", key, err)
+		}
+		changed, err := reconcilers.MergeHTTPSListener(
+			gw,
+			listenerName,
+			hostname,
+			r.sharedSecretName(),
+			r.Config.OperatorNamespace,
+		)
+		if err != nil {
+			return fmt.Errorf("merging listener: %w", err)
+		}
+		if !changed {
 			return nil
 		}
-		return fmt.Errorf("getting Gateway %s: %w", key, err)
-	}
-
-	changed, err := reconcilers.MergeHTTPSListener(
-		gw,
-		listenerName,
-		hostname,
-		r.sharedSecretName(),
-		r.Config.OperatorNamespace,
-	)
-	if err != nil {
-		return fmt.Errorf("merging listener: %w", err)
-	}
-	if !changed {
+		if err := r.Client.Update(ctx, gw); err != nil {
+			return fmt.Errorf("updating Gateway %s: %w", key, err)
+		}
+		patched = true
 		return nil
+	})
+	switch {
+	case apierrors.IsNotFound(err):
+		log.Info("shared Gateway not found; skipping listener patch until it appears", "gateway", key)
+		return nil
+	case err != nil:
+		return err
 	}
-	if err := r.Client.Update(ctx, gw); err != nil {
-		return fmt.Errorf("updating Gateway %s: %w", key, err)
+	if patched {
+		log.Info("patched Gateway listener", "gateway", key, "listener", listenerName, "hostname", hostname)
 	}
-	log.Info("patched Gateway listener", "gateway", key, "listener", listenerName, "hostname", hostname)
 	return nil
 }
 

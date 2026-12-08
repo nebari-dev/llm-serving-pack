@@ -12,6 +12,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,6 +23,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/nebari-dev/nebari-llm-serving-pack/operator/internal/config"
 	"github.com/nebari-dev/nebari-llm-serving-pack/operator/internal/controller/reconcilers"
@@ -503,5 +505,66 @@ func TestClusterTLSSingleton_Reconcile_UserProvidedSecret_MissingSecretIsNotAnEr
 	listeners, _, _ := unstructured.NestedSlice(gw.Object, "spec", "listeners")
 	if !hasListenerNamed(listeners, reconcilers.ExternalHTTPSListenerName) {
 		t.Error("llm-https listener should be attached even while the user secret is missing")
+	}
+}
+
+// A conflicting write to a Gateway between the reconciler's Get and its
+// Update (on NIC, Envoy Gateway writing the Gateway's status right after the
+// first listener patch) must not leave the listener missing until the next
+// tick: the patch re-reads the Gateway and tries again (#326).
+func TestClusterTLSSingleton_Reconcile_RetriesListenerPatchOnConflict(t *testing.T) {
+	base := newFakeClientWithGateway(t)
+	conflicts := 0
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if obj.GetName() == "nebari-internal-gateway" && conflicts == 0 {
+				conflicts++
+				// Another writer changes the stored Gateway, so the caller's copy is stale.
+				other := getUnstructured(t, cl, gatewayGVK(), obj.GetName(), obj.GetNamespace())
+				other.SetAnnotations(map[string]string{"other-writer": "status"})
+				if err := cl.Update(ctx, other); err != nil {
+					t.Fatalf("simulating the other writer: %v", err)
+				}
+				return apierrors.NewConflict(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: "gateways"},
+					obj.GetName(), fmt.Errorf("the object has been modified"))
+			}
+			return cl.Update(ctx, obj, opts...)
+		},
+	})
+	r := newTestSingleton(c, testOperatorConfig())
+
+	if err := r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile with one conflict: %v", err)
+	}
+	if conflicts != 1 {
+		t.Fatalf("conflicts injected = %d, want 1", conflicts)
+	}
+	gw := getUnstructured(t, base, gatewayGVK(), "nebari-internal-gateway", "envoy-gateway-system")
+	listeners, _, _ := unstructured.NestedSlice(gw.Object, "spec", "listeners")
+	if !hasListenerNamed(listeners, reconcilers.InternalHTTPSListenerName) {
+		t.Fatalf("internal Gateway has no %s listener after a retried conflict: %v", reconcilers.InternalHTTPSListenerName, listeners)
+	}
+	if gw.GetAnnotations()["other-writer"] != "status" {
+		t.Fatalf("the other writer's change was lost: annotations %v", gw.GetAnnotations())
+	}
+}
+
+// A Gateway that keeps conflicting is reported, not retried forever.
+func TestClusterTLSSingleton_Reconcile_ListenerPatchConflictsExhausted(t *testing.T) {
+	base := newFakeClientWithGateway(t)
+	c := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if obj.GetName() == "nebari-internal-gateway" {
+				return apierrors.NewConflict(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: "gateways"},
+					obj.GetName(), fmt.Errorf("the object has been modified"))
+			}
+			return cl.Update(ctx, obj, opts...)
+		},
+	})
+	r := newTestSingleton(c, testOperatorConfig())
+
+	err := r.Reconcile(context.Background())
+	if err == nil || !apierrors.IsConflict(err) {
+		t.Fatalf("Reconcile with a Gateway that always conflicts: err = %v, want a conflict error", err)
 	}
 }
