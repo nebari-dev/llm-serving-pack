@@ -5,8 +5,8 @@ scratch team group (scratch_team), send traffic through both endpoints (streams 
 is asserted 200 but a stream the client cancels, and then, within a bounded
 wait, each user and each team must gain at least as many requests as were
 sent (test_usage_requests_per_user_and_team) and some tokens
-(test_usage_tokens_per_user_and_team, a known failure on nebari, #308). The
-two tests share one round of traffic (f10_traffic).
+(test_usage_tokens_per_user_and_team). The two tests share one round of
+traffic (f10_traffic).
 As in the script (usage-e2e.sh:267-283,290), what was sent counts each
 warm-up's final 200 and the cancelled stream. "At least": a warm-up's
 rejected attempts may be metered too.
@@ -200,7 +200,6 @@ def test_usage_requests_per_user_and_team(f10_traffic, usage_source):
 @pytest.mark.integration
 @pytest.mark.journey
 def test_usage_tokens_per_user_and_team(f10_traffic, usage_source):
-    # A known failure on nebari (nebari-dev/llm-serving-pack#308, features.toml).
     got = _wait_for_usage(usage_source, f10_traffic, lambda found, sent: found.tokens > 0)
     short = {f"{by} {key}": f"{got[(by, key)]} (sent {n})" for (by, key), n in f10_traffic.want.items()
              if got[(by, key)].tokens <= 0}

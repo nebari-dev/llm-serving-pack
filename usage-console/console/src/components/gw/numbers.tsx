@@ -2,14 +2,15 @@ import { cn } from '@/lib/utils'
 import { microMoney, money, tokens } from '@/lib/format'
 
 // Money / TokenCount / Duration: tabular numerals, monospace, consistent
-// precision within a column. Unknown (in-flight) values render as a reserved
-// placeholder so rows never change width when they settle.
+// precision within a column. Unknown values (in flight, or a receipt with no
+// cost) render as a reserved placeholder so rows never change width when they
+// settle.
 
 type NumProps = { className?: string; unknown?: boolean }
 
 const base = 'num font-mono whitespace-nowrap'
 
-function Unknown({ className, label }: { className?: string; label: string }) {
+export function Unknown({ className, label }: { className?: string; label: string }) {
   return (
     <span className={cn(base, 'text-muted-foreground', className)} aria-label={label}>
       -
@@ -27,7 +28,7 @@ export function Money({
   // null is no price: unknown, never shown as $0.
   if (value === null)
     return (
-      <span className={cn(base, 'text-muted-foreground', className)} title="No price for this model on this backend yet. It's costed once someone sets one.">
+      <span className={cn(base, 'text-muted-foreground', className)} title="No price for this model on this backend yet, so it isn't counted in spend.">
         No price
       </span>
     )

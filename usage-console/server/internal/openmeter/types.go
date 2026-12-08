@@ -75,8 +75,8 @@ type SpendView struct {
 	To       int64      `json:"to"`
 	PrevFrom int64      `json:"prevFrom"`
 	Rows     []SpendRow `json:"rows"`
-	// Unpriced counts served requests in [from, to) whose (model, backend)
-	// had no price: the totals leave them out until one is set.
+	// Unpriced counts the requests in [from, to) whose tokens have no price:
+	// the totals leave them out.
 	Unpriced int        `json:"unpriced"`
 	Trend    SpendTrend `json:"trend"`
 	Period   Projection `json:"period"`
@@ -91,8 +91,8 @@ type SpendRow struct {
 	PrevSpendUSD float64 `json:"prevSpendUsd"`
 	Requests     int     `json:"requests"`
 	Tokens       int     `json:"tokens"`
-	// Unpriced counts the group's served requests with no price: in
-	// Requests, not in SpendUSD.
+	// Unpriced counts the group's requests whose tokens have no price: in
+	// Requests and Tokens, not in SpendUSD.
 	Unpriced int `json:"unpriced"`
 	// NoDrill is set when Traffic has no filter for the group: requests
 	// without a key identity, or refused before routing.

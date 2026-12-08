@@ -176,6 +176,123 @@ func TestSpendByTeamComparesWithThePreviousRange(t *testing.T) {
 	}
 }
 
+// A model resource with no priced feature (one not in
+// openmeter.modelResources) still has its tokens counted, from the llm_tokens
+// meter, and its requests are marked unpriced rather than shown as free
+// (#308). key-b2's only request reported no token counts, so its cell has
+// nothing to price and isn't unpriced.
+func TestSpendCountsTokensOfUnpricedResources(t *testing.T) {
+	f := &fakeOpenMeter{cost: map[string]float64{"mock/small": 0.001}}
+	f.request("a1", now.Add(-2*time.Hour), alice("mock/small", "key-a1", "api_key"), map[string]int{"input": 10, "output": 10})
+	scratch := func(key string) map[string]any {
+		d := bob("mock/small", key)
+		d["model_resource"] = "journey-918b463c"
+		return d
+	}
+	f.request("b1", now.Add(-time.Hour), scratch("key-b1"), map[string]int{"input": 3, "output": 6})
+	noCounts := scratch("key-b2")
+	noCounts["usage_reported"] = "false"
+	f.request("b2", now.Add(-time.Hour), noCounts, nil)
+	api := newAPI(t, f)
+
+	views := map[string]map[string]openmeter.SpendRow{}
+	for _, by := range []string{"project", "person", "team"} {
+		v := get[openmeter.SpendView](t, api, "/spend?range=24h&by="+by)
+		if v.Unpriced != 1 || v.Trend.Unpriced != 1 || v.Period.Unpriced != 1 {
+			t.Fatalf("by %s: unpriced %d, trend %d, month %d, want 1 each", by, v.Unpriced, v.Trend.Unpriced, v.Period.Unpriced)
+		}
+		views[by] = map[string]openmeter.SpendRow{}
+		for _, r := range v.Rows {
+			views[by][r.ID] = r
+		}
+	}
+	want := func(by, id string, spend float64, requests, tokens, unpriced int) {
+		t.Helper()
+		r := views[by][id]
+		if r.ID != id || r.SpendUSD != spend || r.Requests != requests || r.Tokens != tokens || r.Unpriced != unpriced {
+			t.Fatalf("by %s, %s: %+v, want spend %v requests %d tokens %d unpriced %d", by, id, r, spend, requests, tokens, unpriced)
+		}
+	}
+	want("project", "mock-provider", 0.02, 1, 20, 0)
+	want("project", "journey-918b463c", 0, 2, 9, 1)
+	// The journey suite reads tokens per person and per team (F10).
+	want("person", "bob", 0, 2, 9, 1)
+	want("team", "team-b", 0, 2, 9, 1)
+	want("team", "team-a", 0.02, 1, 20, 0)
+
+	if s := get[openmeter.Summary](t, api, "/summary?range=24h"); s.Current.Unpriced != 1 {
+		t.Fatalf("summary %+v, want 1 unpriced", s.Current)
+	}
+	unpriced := map[string]int{}
+	for _, k := range get[[]model.APIKey](t, api, "/keys") {
+		unpriced[k.ID] = k.Unpriced24h
+	}
+	if unpriced["key-a1"] != 0 || unpriced["key-b1"] != 1 || unpriced["key-b2"] != 0 {
+		t.Fatalf("keys' unpriced24h %v, want key-b1 1 and the others 0", unpriced)
+	}
+}
+
+// Only requests that reported tokens count as having no price. A 429 shares
+// its cell with the served request when they fall in the same window, so
+// counting the cell's requests made the hourly views disagree with the rest.
+func TestUnpricedCountsOnlyRequestsWithTokens(t *testing.T) {
+	f := &fakeOpenMeter{}
+	served := bob("mock/small", "key-b1")
+	served["model_resource"] = "selfhosted"
+	f.request("b1", now.Add(-2*time.Hour), served, map[string]int{"input": 3, "output": 6})
+	refused := bob("mock/small", "key-b1")
+	refused["model_resource"], refused["response_code"], refused["usage_reported"] = "selfhosted", "429", "false"
+	// One 429 in the served request's hour, one in another.
+	f.request("r1", now.Add(-2*time.Hour+10*time.Minute), refused, nil)
+	f.request("r2", now.Add(-5*time.Hour), refused, nil)
+	api := newAPI(t, f)
+
+	v := get[openmeter.SpendView](t, api, "/spend?range=24h&by=project")
+	if v.Unpriced != 1 || v.Trend.Unpriced != 1 || v.Period.Unpriced != 1 || len(v.Rows) != 1 || v.Rows[0].Requests != 3 || v.Rows[0].Unpriced != 1 {
+		t.Fatalf("spend: unpriced %d, trend %d, month %d, rows %+v, want 1 unpriced of 3 requests everywhere", v.Unpriced, v.Trend.Unpriced, v.Period.Unpriced, v.Rows)
+	}
+	if s := get[openmeter.Summary](t, api, "/summary?range=24h"); s.Current.Unpriced != 1 {
+		t.Fatalf("summary %+v, want 1 unpriced", s.Current)
+	}
+	for _, k := range get[[]model.APIKey](t, api, "/keys") {
+		if k.ID == "key-b1" && k.Unpriced24h != 1 {
+			t.Fatalf("key-b1 unpriced24h %d, want 1", k.Unpriced24h)
+		}
+	}
+}
+
+// A model priced at $0, like an OpenRouter :free model, is priced: its
+// requests cost nothing and aren't counted as having no price.
+func TestFreeModelIsPriced(t *testing.T) {
+	f := &fakeOpenMeter{cost: map[string]float64{"mock/free": 0}}
+	f.request("a1", now.Add(-time.Hour), alice("mock/free", "key-a1", "api_key"), map[string]int{"input": 5, "output": 5})
+	v := get[openmeter.SpendView](t, newAPI(t, f), "/spend?range=24h&by=project")
+	if v.Unpriced != 0 || len(v.Rows) != 1 || v.Rows[0].Tokens != 10 || v.Rows[0].Unpriced != 0 {
+		t.Fatalf("unpriced %d, rows %+v, want one row with 10 tokens and none unpriced", v.Unpriced, v.Rows)
+	}
+}
+
+// OpenMeter keeps storing events while the console reads it. A priced request
+// stored between two of the reads is never counted as having no price.
+func TestRequestStoredDuringTheReadsIsNotUnpriced(t *testing.T) {
+	for _, before := range []string{"/meters/llm_tokens/", "/features/f-mock/cost/", "/features/f-bedrock/cost/", "/meters/llm_requests/"} {
+		f := &fakeOpenMeter{cost: map[string]float64{"mock/small": 0.001}}
+		f.request("a1", now.Add(-2*time.Hour), alice("mock/small", "key-a1", "api_key"), map[string]int{"input": 5, "output": 5})
+		stored := false
+		f.before = func(r *http.Request) {
+			if !stored && strings.Contains(r.URL.Path, before) {
+				stored = true
+				f.mu.Lock()
+				f.request("late", now.Add(-time.Minute), alice("mock/small", "key-new", "api_key"), map[string]int{"input": 5, "output": 5})
+				f.mu.Unlock()
+			}
+		}
+		if s := get[openmeter.Summary](t, newAPI(t, f), "/summary?range=24h"); s.Current.Unpriced != 0 {
+			t.Fatalf("stored before %s: %+v, want none unpriced", before, s.Current)
+		}
+	}
+}
+
 // The Spend chart: one bar per hour over 24h, split by the dimension, and the
 // month-end projection from month-to-date plus the trailing daily average.
 func TestSpendTrendAndMonthProjection(t *testing.T) {

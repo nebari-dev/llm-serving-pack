@@ -134,9 +134,7 @@ func (s *Server) keys(r *http.Request) (any, error) {
 		k := key(c)
 		k.Requests24h += c.Requests
 		k.Spend24hUSD = roundUSD(k.Spend24hUSD + c.USD)
-		if c.Unpriced {
-			k.Unpriced24h += c.Requests
-		}
+		k.Unpriced24h += c.Unpriced
 		if i := int(c.Start.Sub(dayStart) / time.Hour); i >= 0 && i < 24 {
 			k.Hourly24h[i] += c.Requests
 		}
