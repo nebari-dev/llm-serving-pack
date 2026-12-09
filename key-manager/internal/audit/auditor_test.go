@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nebari-dev/nebari-llm-serving-pack/key-manager/internal/audit"
-	"github.com/nebari-dev/nebari-llm-serving-pack/key-manager/internal/models"
-	"github.com/nebari-dev/nebari-llm-serving-pack/key-manager/internal/secrets"
-	"github.com/nebari-dev/nebari-llm-serving-pack/shared/oidc"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/audit"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
+	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
 // mockModelLister is a test double for ModelLister.
