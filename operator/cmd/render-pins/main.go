@@ -32,7 +32,10 @@ const pinFile = "versions.env"
 // outputs are the published examples, rendered from templates kept outside
 // examples/.
 var outputs = []Output{
-	{Template: "operator/cmd/render-pins/templates/ai-gateway-prereqs.yaml.tmpl", Dest: "examples/ai-gateway-prereqs.yaml"},
+	{
+		Template: "operator/cmd/render-pins/templates/ai-gateway-prereqs.yaml.tmpl",
+		Dest:     "examples/ai-gateway-prereqs.yaml",
+	},
 	{Template: "operator/cmd/render-pins/templates/envoy-gateway.yaml.tmpl", Dest: "examples/envoy-gateway.yaml"},
 }
 
