@@ -326,7 +326,8 @@ cluster still gets its report. To collect by hand:
 ```
 
 **The feature targets.** `make test-auth` (F4), `make test-model-scope` (F8),
-`make usage-e2e` (F10 and F12) and `make usage-forgery-check` (F14) run their
+`make usage-e2e` (F10 and F12), `make usage-forgery-check` (F14) and
+`make tracing-e2e` (F15, gateway tracing) run their
 features through the same suite run and report. Each first runs
 `make profile-check`, and `make integration-up` when the profile is not up, so
 they also work from a cluster in dev mode. They switch the
@@ -339,8 +340,49 @@ feature target started while one is running stops at once with
 package, the cluster or `results/`. The lock goes away when the first run ends,
 however it ends.
 
+### Gateway tracing on kind
+
+`make integration-up` also makes the profile export the AI Gateway's traces and
+GenAI metrics, so the tracing journey (`make tracing-e2e`) can read them (epic
+#315). It applies a stand-in collector, `dev/manifests/tracing-collector.yaml`,
+as Service `opentelemetry-collector` in namespace `monitoring`: the same name and
+ports (`:4317`, `:4318`) as the collector NIC runs, so the OTLP endpoint in
+`examples/envoy-ai-gateway.yaml` works unchanged. It writes everything it
+receives to its own log (every span, and of the metrics only the
+`gen_ai.client.token.usage` data points of token type `input`, so the log stays
+small enough that Kubernetes does not rotate a span out of it mid-test). Then it upgrades the `aieg` Helm release with the
+`extProc.extraEnvVars` of that example plus `OTEL_METRIC_EXPORT_INTERVAL=5000`
+(a 5 s metric export instead of 60 s). The AI Gateway controller rolls the Envoy
+pods by itself about 30 s later, and `integration-up` waits for that roll rather
+than restarting Envoy; a re-run with the same values rolls nothing.
+
+To see what the gateway exported after sending a request:
+
+```bash
+kubectl --context kind-llm-serving-test -n monitoring logs deploy/opentelemetry-collector | grep -E 'Name +: chat|gen_ai'
+```
+
+`make profile-check` reports the profile incomplete, with `make integration-up`
+as the fix, when the Service is missing or an Envoy pod's `ai-gateway-extproc`
+has no `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+To see that a missing or unreachable collector costs nothing, run
+`make tracing-resilience` (local only; run `make integration-up` first). It
+deletes the collector, restarts the Deployment of the mock LLMModel
+`test-model` (applied from `dev/manifests/test-model.yaml` if it is not there,
+and removed afterwards only if the script applied it) and waits for it and the
+PassthroughModel `mock-provider` to be Ready. As alice, through the internal
+endpoint, it then expects a 200 from each model, first with the collector gone
+and then with the Service back but pointing at a closed port. Last, it sends 1
+and then 10 requests a second for `DURATION` seconds each (default 300) and
+counts the `ai-gateway-extproc` log lines that report a failed export. It
+passes when the count at 10 requests a second is no more than
+`2 * max(count at 1, 1) + 5`, so the logging does not grow with the request
+rate. It exits 0 on a pass and 1 on a failed check or an incomplete profile,
+and on every exit it puts the collector back as `integration-up` leaves it.
+
 **Switching back to dev mode.** The profile replaces the dev-mode key manager
-that `run-dev` relies on, and the four feature targets leave the cluster on
+that `run-dev` relies on, and the feature targets leave the cluster on
 it. `make deploy` applies the base manifests again, which puts the operator and
 key manager back in dev mode (`LLM_DEV_MODE=true`). `make deploy-keycloak`
 removes the Keycloak issuer pin.
@@ -380,8 +422,10 @@ NIC (nebari-infrastructure-core), not on the dev kind cluster. It needs the
 make nebari-up
 ```
 
-- resolves the NIC release tag once: the latest release, or `NIC_VERSION=<tag>`
-  when set (an emergency pin; the run records it as a deviation)
+- resolves the NIC release tag once: `NIC_VERSION=<tag>` when set, else the
+  tag in `dev/nic/nic-version.pin` when that file holds one, else the latest
+  release (see "Pin the NIC release" below; a pinned or overridden run is
+  recorded as a deviation)
 - downloads that release's `nic` binary with `gh release download` into
   `dev/.nebari/nic/<tag>/`, after checking the tarball against the release's
   `checksums.txt`
@@ -481,7 +525,10 @@ target of its own (CI runs the first and the last around `add-software-pack`):
   Applications synced at the rendered commit (on a second run at a new
   commit, Argo CD reports the old commit as Synced for a while), and prints
   their state and the deviations. It exits 0 even when they have not converged:
-  the journey suite's F1 reports that
+  the journey suite's F1 reports that. It then waits (up to
+  `NEBARI_PACK_LISTENER_TIMEOUT`, 300 s) for the Gateway's shared listeners
+  `llm-https` and `llm-internal-https` to be Programmed, because the suite
+  builds its TLS trust once at start; it reports and exits 0 if they are not
 
 Every step reads `dev/.nebari/run.env` first and stops, naming it and
 `dev/nic/write-run-env.sh`, when it is missing (run `make nebari-up`).
@@ -520,6 +567,10 @@ the suite's own unit tests (`pytest tests_lib`), and runs the tier through
 (`FEATURES=F1,F3`); without it every journey feature runs. It holds the same
 run lock as `make integration-test`, so one suite run at a time per checkout.
 
+`REPORT_OUT=<path>` on `make integration-test`, `make nebari-test` and
+`make nebari-release-test` also appends the report to that file (CI points it
+at the job's step summary); the report is still printed.
+
 A test listed in `known_failures` that passes is a warning in the report, not
 a failure: remove its entry. The run writes `tests/journeys/results/`: the
 JUnit file, `run-info.json`, the report, `diagnostics/` (pod logs, events, the
@@ -527,6 +578,50 @@ pack's objects, the Applications and the provisioning record), and Playwright
 traces of failed browser tests under `playwright/`. A trace of a failed login
 holds the scratch user's password and any key minted in the page; both are
 deleted with the run's scratch objects, but keep the traces to yourself.
+
+### Pin the NIC release
+
+`dev/nic/nic-version.pin` is a tracked file. It is empty when nothing is
+pinned. Otherwise it holds one NIC release tag, written as NIC writes it, such
+as `v0.19.0`. The pin is stripped of whitespace, so a trailing newline does
+not matter, and a missing file reads as empty.
+
+The pin is for emergencies. When a new NIC release breaks the checks, a small
+PR writes into the file the tag of the release the suite on `main` last
+passed with, normally the one before the new release. That unblocks the
+unrelated PRs. An older tag does not work: the suite supports only the helper
+signatures of the release it was written for, and
+`tests_lib/test_nebari_journeys_api.py` fails on any other. The PR that fixes the suite for the new release also empties
+the pin, so its own checks run against the latest release. When the NIC
+release itself is broken, the pin stays until NIC ships a fix, and the PR that
+empties it is the test of that fix.
+
+`make` picks the NIC tag in this order:
+
+1. a non-empty `NIC_VERSION=<tag>` on the command line or in the environment
+2. the tag in `dev/nic/nic-version.pin`
+3. the latest NIC release
+
+So `NIC_VERSION=<tag> make nebari-up` still overrides the pin. An empty
+`NIC_VERSION=` does not hide it. A pinned run is recorded as an override in
+`dev/.nebari/run.env` and listed under deviations in the report.
+
+### Test the journey tooling (`make test-journey-tooling`)
+
+```bash
+make test-journey-tooling
+```
+
+runs the unit tests of the journey suite and the dev script tests. It needs no
+cluster. It runs, in this order: `install-helpers.sh` at the resolved NIC tag,
+the mock vLLM server test, `pytest tests_lib -W error`, `dev/nic/tests/run.sh`,
+and the three `tests/journeys/tests_lib/*.test.sh` files. Those run under the
+same run lock as `make integration-test`, because they reinstall the helper
+package. After the lock is released it runs
+`dev/tests/profile-check-branch.test.sh`. It stops at the first failure.
+
+The tooling tests never see the pin or `NIC_VERSION`. Only the step that
+resolves the tag does.
 
 ### Test an upgrade from the previous release (F13)
 
@@ -559,23 +654,22 @@ make -C dev nebari-down nebari-up
 make -C dev nebari-pack PACK_RELEASE=0.2.0
 
 # 2. The before stage: a scratch user, model and key on the release.
-. dev/nic/load-run-env.sh dev/.nebari
-cd tests/journeys
-PYTHONNOUSERSITE=1 pixi run --locked ./install-helpers.sh "$NIC_TAG"
-PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
-  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
-  --release-stage=before --state results/f13-state.json
-cd ../..
+make -C dev nebari-release-test STAGE=before
 
 # 3. The upgrade: a plain nebari-pack moves the same Application to your commit.
 make -C dev nebari-pack
 
 # 4. The after stage: the old key still works, F1 checks the upgraded install.
-cd tests/journeys
-PYTHONNOUSERSITE=1 pixi run --locked python -m llm_journeys.runlock results/.run.lock -- \
-  ./run-suite.sh --tier release -- journeys --target=nebari --kube-context="$NIC_CONTEXT" \
-  --release-stage=after --state results/f13-state.json
+make -C dev nebari-release-test STAGE=after
 ```
+
+`make -C dev nebari-release-test STAGE=before|after` runs one stage under the
+same run lock as `make nebari-test`. It reads `dev/.nebari/run.env`, installs
+the helpers at `NIC_TAG`, and runs `run-suite.sh --tier release` with
+`--release-stage=<stage>`, `--state results/f13-state.json` and the Playwright
+trace flags. It installs nothing on the cluster, so steps 1 and 3 stay
+separate. Any `STAGE` other than `before` or `after` exits 2 and runs
+nothing. It is a local target for now: no workflow calls it.
 
 What `PACK_RELEASE=<version>` does differently: it first runs
 `dev/nic/pack-release-gate.sh`, which refuses a release with no

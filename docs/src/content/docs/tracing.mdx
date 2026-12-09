@@ -1,0 +1,92 @@
+---
+title: Tracing
+---
+import Code from '../../components/ExampleCode.astro';
+import gatewayExample from '../../../../examples/envoy-ai-gateway.yaml?raw';
+
+The Envoy AI Gateway can export a trace span for every model call and a set of GenAI metrics, using the OpenTelemetry GenAI conventions. The AI Gateway example in this repo turns that on and points it at the collector that Nebari Infrastructure Core (NIC) runs in the cluster. This page covers the gateway. Request content is never captured unless you opt in.
+
+---
+
+## What is traced
+
+- **Spans.** The AI Gateway's external processor (`ai-gateway-extproc`) writes one span per model call. It runs as a native sidecar (init) container in the Envoy pods, and its spans and metrics carry `service.name` `ai-gateway`.
+- **GenAI attributes.** With `AI_GATEWAY_TRACING_SEMCONV` set to `gen_ai`, spans use the GenAI attribute names. Both streamed and non-streamed calls carry `gen_ai.usage.input_tokens` and `gen_ai.usage.output_tokens`. With AI Gateway %%pin:AI_GATEWAY_VERSION%%, a streamed request that the client cancels before the answer ends may leave no gateway span ([theagentrouter/agent-router#2753](https://github.com/theagentrouter/agent-router/issues/2753)).
+- **GenAI metrics.** The same process exports GenAI metrics, including token usage. Metrics are exported every 60 seconds unless you set `OTEL_METRIC_EXPORT_INTERVAL`.
+
+---
+
+## Turn it on
+
+The tracing settings are two environment variables on the extproc, set through the chart's `extProc.extraEnvVars` in the Helm values of the `envoy-ai-gateway` Application:
+
+<Code code={gatewayExample} lang="yaml" title="examples/envoy-ai-gateway.yaml" />
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` points at NIC's collector (Service `opentelemetry-collector` in the `monitoring` namespace, OTLP/HTTP on port 4318). `AI_GATEWAY_TRACING_SEMCONV` selects the GenAI conventions. The example sets no protocol or metrics exporter variables.
+
+An existing install re-applies the updated `envoy-ai-gateway` Application, or merges the `extProc.extraEnvVars` block into the `values` of its own copy (see [Installation](/installation/)). After the sync, the AI Gateway controller rolls the Envoy pods on its own, because the extproc configuration hash changes. There is no manual restart step.
+
+If you installed the AI Gateway with Helm directly, put the same `extProc.extraEnvVars` block in a values file and upgrade your release. The release name is yours (the example's Application uses `envoy-ai-gateway`):
+
+```bash
+helm upgrade <your release> oci://docker.io/envoyproxy/ai-gateway-helm --version %%pin:AI_GATEWAY_VERSION%% \
+  -n envoy-ai-gateway-system --reuse-values -f tracing-values.yaml
+```
+
+To check it, send a request through a model endpoint, then look at your trace backend, or at the collector's log if you have none (next section). The request is a normal chat call. Get the endpoint and an API key as in [Quickstart](/quickstart/#external-access-api-key), then:
+
+```bash
+curl https://<gateway host>/v1/chat/completions \
+  -H "Authorization: Bearer <API key>" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<model>", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+---
+
+## A trace backend pack
+
+The collector only forwards what it receives. To see and search traces you need a trace backend pack deployed behind it, such as the lgtm pack.
+
+Without one, NIC's base collector writes every span to its own log at `verbosity: detailed`, which is very noisy. NIC has an open request to lower it to `basic`: [nebari-infrastructure-core#810](https://github.com/nebari-dev/nebari-infrastructure-core/issues/810). Until a backend is in place, the spans show up in the collector's log. NIC runs the collector as a DaemonSet, and its Service only sends traffic to the collector pod on the same node (`internalTrafficPolicy: Local`), so read the log of the collector pod on the node that runs the Envoy pod. Select the pods with the Service's own selector:
+
+```bash
+kubectl -n monitoring get svc opentelemetry-collector \
+  -o go-template='{{range $k, $v := .spec.selector}}{{$k}}={{$v}}{{"\n"}}{{end}}'
+kubectl -n monitoring get pods -l <key>=<value> -o wide   # use the key=value line printed above; pick the pod on the Envoy pod's node
+kubectl -n monitoring logs <collector-pod> | grep -E 'service.name: Str\(ai-gateway\)|Name +: chat|gen_ai\.'
+```
+
+A gateway span shows `service.name: Str(ai-gateway)`, a span name such as `Name           : chat <model>`, and attributes such as `gen_ai.request.model: Str(<model>)`, `gen_ai.usage.input_tokens: Int(1)` and `gen_ai.usage.output_tokens: Int(6)`. The grep above prints those lines, and the `gen_ai` lines of the metrics too. No prompt or completion text appears.
+
+To check the metrics, wait for one export interval (60 seconds by default, or your `OTEL_METRIC_EXPORT_INTERVAL`), then look for the token usage metric in the same collector pod's log:
+
+```bash
+kubectl -n monitoring logs <collector-pod> | grep gen_ai.client.token.usage
+```
+
+---
+
+## Privacy
+
+By default the spans and metrics hold no prompts or completions: only the model, token counts, timing and status. Capturing message content is an opt-in through the extproc environment variable `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`. The example does not set it. Turning it on puts user prompts and model output into your trace storage and the collector log, makes spans much larger, and sends that data to everyone who can read traces. Enable it only if you accept that.
+
+---
+
+## Trace context and sessions
+
+If a caller sends a W3C `traceparent` header, the gateway span continues that trace. Requests without one start a new trace.
+
+The AI Gateway maps the request header `agent-session-id` to the span attribute `session.id` by default (the chart's `controller.spanRequestHeaderAttributes`). The example leaves that setting at the chart default, so an agent that sends `agent-session-id` gets all of its calls grouped under one `session.id`.
+
+---
+
+## Sampling
+
+Sampling is parent-based. A caller's `traceparent` with the sampled flag unset means the gateway records no span for that call, and a sampled one means it does. For requests with no parent the default sampler applies. To change this, set `OTEL_TRACES_SAMPLER` (and `OTEL_TRACES_SAMPLER_ARG` where the sampler needs one) in the same `extraEnvVars` list.
+
+---
+
+## No collector
+
+Tracing is never a hard dependency. If the collector is missing or unreachable, requests are unaffected. The extproc logs export failures every few seconds for traces and once per metric export interval for metrics, not once per request. On a cluster without NIC's collector, install it or point `OTEL_EXPORTER_OTLP_ENDPOINT` elsewhere.

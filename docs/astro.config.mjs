@@ -45,6 +45,7 @@ export default defineConfig({
             { label: 'AWS Bedrock', slug: 'bedrock' },
             { label: 'Self-hosted Servers', slug: 'self-hosted' },
             { label: 'Usage Metering', slug: 'usage' },
+            { label: 'Tracing', slug: 'tracing' },
             { label: 'Installation', slug: 'installation' },
             { label: 'Upgrading', slug: 'upgrading' },
             { label: 'Local Development', slug: 'local-development' },

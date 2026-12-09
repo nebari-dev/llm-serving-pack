@@ -122,6 +122,23 @@ check "NIC_VERSION set: exit 0" [ "$rc" -eq 0 ]
 check "NIC_VERSION set: resolve-nic-tag.sh sees it" grep -qx "resolve-nic-tag NIC_VERSION=v0.19.0" "$log"
 check "NIC_VERSION set: override recorded" grep -qx "NIC_VERSION_OVERRIDE=v0.19.0" "$tree/dev/.nebari/run.env"
 
+# --- the tracked pin dev/nic/nic-version.pin: a non-empty NIC_VERSION, else the pin
+pin="$tree/dev/nic/nic-version.pin"
+printf 'v0.18.0\n' >"$pin"
+up
+check "pin: exit 0" [ "$rc" -eq 0 ]
+check "pin: resolve-nic-tag.sh gets it" grep -qx "resolve-nic-tag NIC_VERSION=v0.18.0" "$log"
+check "pin: override recorded" grep -qx "NIC_VERSION_OVERRIDE=v0.18.0" "$tree/dev/.nebari/run.env"
+up NIC_VERSION=v0.19.0
+check "NIC_VERSION beats the pin: exit 0" [ "$rc" -eq 0 ]
+check "NIC_VERSION beats the pin: resolve-nic-tag.sh sees it" grep -qx "resolve-nic-tag NIC_VERSION=v0.19.0" "$log"
+check "NIC_VERSION beats the pin: override recorded" grep -qx "NIC_VERSION_OVERRIDE=v0.19.0" "$tree/dev/.nebari/run.env"
+up NIC_VERSION=
+check "empty NIC_VERSION does not hide the pin: exit 0" [ "$rc" -eq 0 ]
+check "empty NIC_VERSION does not hide the pin: resolve-nic-tag.sh gets it" grep -qx "resolve-nic-tag NIC_VERSION=v0.18.0" "$log"
+check "empty NIC_VERSION does not hide the pin: override recorded" grep -qx "NIC_VERSION_OVERRIDE=v0.18.0" "$tree/dev/.nebari/run.env"
+rm -f "$pin"
+
 # --- a listener on 127.0.0.1 stops it first, naming the port
 for port in "$http_port" "$https_port"; do
   listen 127.0.0.1 "$port"

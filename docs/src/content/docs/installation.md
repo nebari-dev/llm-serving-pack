@@ -772,6 +772,17 @@ spec:
           mutatingWebhook:
             certManager:
               enable: true
+
+        # Exports gateway traces and GenAI metrics to NIC's in-cluster
+        # collector over OTLP/HTTP, under the OpenTelemetry GenAI conventions.
+        # Message content stays out. The spans need a trace backend behind the
+        # collector (the lgtm pack) or they land in the collector's own log.
+        extProc:
+          extraEnvVars:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: http://opentelemetry-collector.monitoring.svc.cluster.local:4318
+            - name: AI_GATEWAY_TRACING_SEMCONV
+              value: gen_ai
   destination:
     server: https://kubernetes.default.svc
     namespace: envoy-ai-gateway-system
@@ -786,6 +797,11 @@ spec:
 `git push`, then apply it with `kubectl apply -f` (or through your own
 app-of-apps) - it lives outside NIC's `apps/` directory, so `nebari-root`
 will not adopt it.
+
+The `extProc` block in the values turns on tracing: the gateway sends
+traces and GenAI metrics to NIC's collector with no message content.
+The spans need a trace backend behind the collector, such as the lgtm
+pack; see [Tracing](/tracing/).
 
 ### 5.2 Verify the controller, service, and webhook
 

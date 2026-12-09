@@ -384,14 +384,26 @@ def _login_contexts(request) -> Callable[[], object]:
     return lambda: request.getfixturevalue("new_login_context")()
 
 
+@pytest.fixture(scope="session")
+def login_retries(request) -> list[dict[str, str]]:
+    """The session's list of browser loads retried after a transient network change.
+
+    One list, shared by every browser login and console read; it is the list
+    run-info.json's login_retries holds (the live list, as keycloak_admin_retries is).
+    """
+    retries: list[dict[str, str]] = []
+    request.config.stash.setdefault(RUN_INFO_KEY, {})["login_retries"] = retries
+    return retries
+
+
 @pytest.fixture
-def user_token(target, request) -> Callable[[str, str], str]:
+def user_token(target, request, login_retries) -> Callable[[str, str], str]:
     """A currently valid token for (username, password) at each call; a browser only when it is used.
 
     The browser login's contexts are closed at teardown, after the api_key
     revokes that use them.
     """
-    source = token_source(target, _login_contexts(request))
+    source = token_source(target, _login_contexts(request), login_retries=login_retries)
     yield source.token
     if isinstance(source, BrowserLogin):
         source.close()
@@ -495,7 +507,7 @@ def probe_pod(target, request):
 
 
 @pytest.fixture
-def usage_source(target, request, scratch_user) -> usage.UsageSource:
+def usage_source(target, request, scratch_user, login_retries) -> usage.UsageSource:
     """How F10 reads recorded usage: the console where the target publishes one, else OpenMeter's API (Q53, Q65).
 
     The console is read in a browser context signed in at the console as a
@@ -504,10 +516,10 @@ def usage_source(target, request, scratch_user) -> usage.UsageSource:
     """
     if target.usage_console is not None:
         username, password = scratch_user(groups=[target.usage_admin_group])
-        login = BrowserLogin(target.ui, _login_contexts(request))
+        login = BrowserLogin(target.ui, _login_contexts(request), retries=login_retries)
         try:
             context = login.context(target.usage_console.base_url, username, password)
-            yield usage.ConsoleUsage(target.usage_console, context)
+            yield usage.ConsoleUsage(target.usage_console, context, username=username, retries=login_retries)
         finally:
             login.close()
         return
@@ -574,6 +586,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus) -> None:
         "components": learned.get("components"),
         "deviations": deviations,
         "keycloak_admin_retries": list(learned.get("keycloak_admin_retries", ())),
+        "login_retries": list(learned.get("login_retries", ())),
         "error": learned.get("error"),
     }
     stage = config.getoption("--release-stage")

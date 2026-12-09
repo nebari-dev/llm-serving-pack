@@ -209,6 +209,15 @@ describe('manifest reconciliation (NIC source of truth)', () => {
 const CERT_MANAGER_VALUES = {
   controller: { mutatingWebhook: { certManager: { enable: true } } },
 };
+const TRACING_VALUES = {
+  extProc: {
+    extraEnvVars: [
+      { name: 'OTEL_EXPORTER_OTLP_ENDPOINT', value: 'http://opentelemetry-collector.monitoring.svc.cluster.local:4318' },
+      { name: 'AI_GATEWAY_TRACING_SEMCONV', value: 'gen_ai' },
+    ],
+  },
+};
+const GATEWAY_VALUES = { ...CERT_MANAGER_VALUES, ...TRACING_VALUES };
 
 // Reads one pin from versions.env at the repository root; fails if it is absent.
 const pinFromVersionsEnv = (key) => {
@@ -245,7 +254,7 @@ describe('AI Gateway webhook TLS is cert-manager backed', () => {
   it('the example enables cert-manager mode on the controller Application', () => {
     const ctrl = findApp(exampleApps(), 'envoy-ai-gateway');
     expect(ctrl).toBeDefined();
-    expect(yaml.load(ctrl.spec.source.helm.values)).toEqual(CERT_MANAGER_VALUES);
+    expect(yaml.load(ctrl.spec.source.helm.values)).toEqual(GATEWAY_VALUES);
   });
 
   it('does not put the values on the CRDs Application', () => {
@@ -262,7 +271,7 @@ describe('AI Gateway webhook TLS is cert-manager backed', () => {
       findApp(exampleApps(), 'envoy-ai-gateway').spec.source.helm.values,
     );
     expect(fromDocs).toEqual(fromExample);
-    expect(fromDocs).toEqual(CERT_MANAGER_VALUES);
+    expect(fromDocs).toEqual(GATEWAY_VALUES);
   });
 
   it('both pin the same chart version, and that version is AI_GATEWAY_VERSION from versions.env', () => {
@@ -322,6 +331,35 @@ describe('installation guide shows the pinned Envoy proxy image', () => {
     const uses =
       page.split(pin).length - 1 + page.split('%%pin:ENVOY_PROXY_IMAGE%%').length - 1;
     expect(uses).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('AI Gateway tracing', () => {
+  const rawValues = () => findApp(exampleApps(), 'envoy-ai-gateway').spec.source.helm.values;
+
+  it('sends no message content and keeps the session header default', () => {
+    const v = yaml.load(rawValues());
+    const names = (v.extProc?.extraEnvVars ?? []).map((e) => e.name);
+    for (const n of [
+      'OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT',
+      'OTEL_EXPORTER_OTLP_PROTOCOL',
+      'OTEL_METRICS_EXPORTER',
+    ]) {
+      expect(names).not.toContain(n);
+    }
+    expect(v.controller?.spanRequestHeaderAttributes).toBeUndefined();
+  });
+
+  it('says spans need a trace backend', () => {
+    const install = readPage('installation.md');
+    const section5 = install.slice(install.indexOf('## 5.'), install.indexOf('## 6.'));
+    expect(rawValues()).toMatch(/trace backend/i);
+    expect(readPage('quickstart.mdx')).toMatch(/trace backend/i);
+    expect(section5).toMatch(/trace backend/i);
+  });
+
+  it('does not put tracing on the CRDs Application', () => {
+    expect(findApp(exampleApps(), 'envoy-ai-gateway-crds').spec.source.helm?.values).toBeUndefined();
   });
 });
 
@@ -442,5 +480,42 @@ describe('installation guide section 8.1 pack Application', () => {
 
   it('sets frontend.keycloak.url', () => {
     expect(block()).toMatch(/\n\s+frontend:\n\s+keycloak:\n\s+url:\s*"https:\/\/keycloak\.<baseDomain>"/);
+  });
+});
+
+describe('tracing page', () => {
+  const pagePath = new URL('../src/content/docs/tracing.mdx', import.meta.url);
+
+  it('exists and embeds the AI Gateway example through ExampleCode', () => {
+    expect(existsSync(pagePath)).toBe(true);
+    const page = readPage('tracing.mdx');
+    expect(page).toContain("import Code from '../../components/ExampleCode.astro'");
+    expect(page).toContain("import gatewayExample from '../../../../examples/envoy-ai-gateway.yaml?raw'");
+    expect(page).toContain('<Code code={gatewayExample} lang="yaml" title="examples/envoy-ai-gateway.yaml" />');
+  });
+
+  it('covers the settings, backend, sessions, sampling and content opt-in', () => {
+    const page = readPage('tracing.mdx');
+    for (const re of [
+      /AI_GATEWAY_TRACING_SEMCONV/,
+      /trace backend/i,
+      /agent-session-id/,
+      /session\.id/,
+      /parent-based/i,
+      /OTEL_TRACES_SAMPLER/,
+      /OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT/,
+    ]) {
+      expect(page).toMatch(re);
+    }
+  });
+
+  it('does not set the message content variable', () => {
+    const page = readPage('tracing.mdx');
+    expect(page).not.toMatch(/OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT\s*[:=]/);
+  });
+
+  it('is in the sidebar', () => {
+    const config = readFileSync(new URL('../astro.config.mjs', import.meta.url), 'utf8');
+    expect(config).toContain("slug: 'tracing'");
   });
 });

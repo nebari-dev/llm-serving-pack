@@ -62,6 +62,16 @@ case "\$args" in
   *'get secret mock-provider-tls'*) printf %s "\$(printf 'CERT' | base64)" ;;
   *'create configmap mock-provider-ca'*) echo "ca:\$(cat)" ;;
   *'apply -f -'*) cat >'$work/ca-applied' ;;
+  *'get gateway nebari-gateway'*)
+    # The shared listeners the operator adds. GW_FIXTURE names a JSON file to
+    # answer with; GW_LATE_AFTER=n answers without llm-internal-https for the
+    # first n polls (counted in $work/gwpolls). Default: both Programmed.
+    n=\$(( \$(cat '$work/gwpolls' 2>/dev/null || echo 0) + 1 )); echo "\$n" >'$work/gwpolls'
+    if [ -n "\${GW_LATE_AFTER:-}" ] && [ "\$n" -le "\${GW_LATE_AFTER}" ]; then
+      echo '{"status":{"listeners":[{"name":"llm-https","conditions":[{"type":"Programmed","status":"True"}]}]}}'
+    elif [ -n "\${GW_FIXTURE:-}" ]; then cat "\$GW_FIXTURE"
+    else echo '{"status":{"listeners":[{"name":"llm-https","conditions":[{"type":"Programmed","status":"True"}]},{"name":"llm-internal-https","conditions":[{"type":"Programmed","status":"True"}]}]}}'
+    fi ;;
   *'get configmap provision'*'.data.images'*)
     images='{"app=mock-provider": {"reference": "mock-vllm:$SHA"}}'
     printf %s "\${RECORD_IMAGES:-\$images}" ;;
@@ -80,11 +90,15 @@ esac
 exit 0
 STUB
 chmod +x "$work/bin/kubectl"
+# A short sleep, so the listener wait's 10 s poll interval does not slow the cases.
+printf '#!/usr/bin/env bash\nexec /bin/sleep 0.3\n' >"$work/bin/sleep"
+chmod +x "$work/bin/sleep"
 
 after() {
   : >"$log"
+  rm -f "$work/gwpolls"
   rm -f "$work/applied.yaml" "$work/apikey" "$work/ca-applied" "$run_dir/mock-provider.yaml"
-  env -u PACK_RELEASE HOME="$work/home" PATH="$work/bin:$PATH" NEBARI_PACK_WAIT_TIMEOUT=0 NEBARI_PACK_MOCK_TIMEOUT=0 "$@" \
+  env -u PACK_RELEASE HOME="$work/home" PATH="$work/bin:$PATH" NEBARI_PACK_WAIT_TIMEOUT=0 NEBARI_PACK_MOCK_TIMEOUT=0 NEBARI_PACK_LISTENER_TIMEOUT=30 "$@" \
     "$tree/dev/nic/nebari-pack.sh" after >"$work/out" 2>&1
   rc=$?
 }
@@ -131,6 +145,30 @@ check "operation Running: NOT converged" grep -q "NOT converged" "$work/out"
 check "operation Running: prints the phase" grep -q "Running" "$work/out"
 after PENDING_OP_APP=nebari-llm-serving
 check "sync operation not yet taken up: NOT converged" grep -q "NOT converged" "$work/out"
+
+# --- the shared listeners llm-https and llm-internal-https on the Gateway
+# (operator bug nebari-dev/llm-serving-pack#326: the second one can arrive
+# minutes late, and the suite builds its TLS trust once at session start)
+after
+check "listeners Programmed at once: exit 0" [ "$rc" -eq 0 ]
+check "listeners Programmed at once: says so" grep -q "shared listeners llm-https and llm-internal-https Programmed after" "$work/out"
+check "listeners: asks the nebari-gateway Gateway with the context" \
+  grep -q -- "--context kind-llm-pack-test -n envoy-gateway-system get gateway nebari-gateway" "$log"
+after GW_LATE_AFTER=2
+check "listener late: exit 0" [ "$rc" -eq 0 ]
+check "listener late: waited for it" bash -c "[ \"\$(cat '$work/gwpolls')\" -ge 3 ]"
+check "listener late: success message" grep -q "shared listeners llm-https and llm-internal-https Programmed after" "$work/out"
+after GW_LATE_AFTER=1000 NEBARI_PACK_LISTENER_TIMEOUT=1
+check "listener never present: exit 0" [ "$rc" -eq 0 ]
+check "listener never present: names it and the issue" \
+  grep -q "shared listener(s) llm-internal-https NOT Programmed within 1s; exiting 0 (the suite will report the host as unserved; see nebari-dev/llm-serving-pack#326)" "$work/out"
+check "listener never present: reports absent" grep -q "llm-internal-https.*absent" "$work/out"
+check "listener never present: reports the other as True" grep -q "llm-https.*True" "$work/out"
+echo '{"status":{"listeners":[{"name":"llm-https","conditions":[{"type":"Programmed","status":"True"}]},{"name":"llm-internal-https","conditions":[{"type":"Programmed","status":"False"}]}]}}' >"$work/gw-false.json"
+after GW_FIXTURE="$work/gw-false.json" NEBARI_PACK_LISTENER_TIMEOUT=1
+check "listener Programmed=False: exit 0" [ "$rc" -eq 0 ]
+check "listener Programmed=False: NOT Programmed" grep -q "shared listener(s) llm-internal-https NOT Programmed within 1s" "$work/out"
+check "listener Programmed=False: reports False" grep -q "llm-internal-https.*False" "$work/out"
 
 # --- the pack never came up: no mock provider, still exit 0
 after NS_MISSING=1 HEALTH=Degraded
