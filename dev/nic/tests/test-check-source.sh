@@ -30,11 +30,11 @@ repo="$work/repo"
 git init -q --bare "$remote"
 git init -q --bare "$fork"
 git init -q "$repo"
-mkdir -p "$repo/charts/nebari-llm-serving/templates" "$repo/tests/journeys/install/gie" "$repo/other"
+mkdir -p "$repo/charts/nebari-llm-serving/templates" "$repo/tests/journeys/install/nested" "$repo/other"
 echo "name: nebari-llm-serving" >"$repo/charts/nebari-llm-serving/Chart.yaml"
 echo "kind: Deployment" >"$repo/charts/nebari-llm-serving/templates/a.yaml"
 echo "kind: Application" >"$repo/tests/journeys/install/pack-application.yaml"
-echo "kind: Kustomization" >"$repo/tests/journeys/install/gie/kustomization.yaml"
+echo "kind: Kustomization" >"$repo/tests/journeys/install/nested/kustomization.yaml"
 echo "elsewhere" >"$repo/other/file.txt"
 printf 'dev/.nebari/\n' >"$repo/.gitignore"
 g add -A && g commit -q -m first
@@ -100,11 +100,11 @@ g reset -q --hard "$tip"
 
 # --- an edit and a deletion under the install files are refused and named
 echo "# edit" >>"$repo/tests/journeys/install/pack-application.yaml"
-rm "$repo/tests/journeys/install/gie/kustomization.yaml"
+rm "$repo/tests/journeys/install/nested/kustomization.yaml"
 run "$tip"
 check "edit under tests/journeys/install: refused" [ "$rc" -ne 0 ]
 check "edit under tests/journeys/install: names the file" grep -q "tests/journeys/install/pack-application.yaml" "$work/out"
-check "deletion under tests/journeys/install: names the file" grep -q "tests/journeys/install/gie/kustomization.yaml" "$work/out"
+check "deletion under tests/journeys/install: names the file" grep -q "tests/journeys/install/nested/kustomization.yaml" "$work/out"
 g reset -q --hard "$tip"
 
 # --- an untracked file under either path is refused and named
@@ -151,7 +151,6 @@ rm -f "$repo/tests/journeys/install/new.yaml"
 # --- rendered files left in the git-ignored run directory do not count (Q95)
 mkdir -p "$repo/dev/.nebari"
 echo "kind: Application" >"$repo/dev/.nebari/pack-application.yaml"
-echo "kind: Application" >"$repo/dev/.nebari/gie-crds-application.yaml"
 echo "NIC_TAG=v0.19.0" >"$repo/dev/.nebari/run.env"
 run "$tip"
 check "rendered files in dev/.nebari: exit 0" [ "$rc" -eq 0 ]

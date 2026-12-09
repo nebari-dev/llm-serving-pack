@@ -16,6 +16,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -113,10 +114,11 @@ ARGOCD_APPLICATIONS = ("argoproj.io", "v1alpha1", "applications")
 SYNCED = "Synced"
 HEALTHY = "Healthy"
 GIE_APPLICATION = "gateway-api-inference-extension"
-# F1's pack Applications, the four make nebari-pack applies: the two of
-# examples/envoy-ai-gateway.yaml, then the GIE CRDs and the pack Application
-# (tests/journeys/install/); a tests_lib test holds them equal.
-PACK_APPLICATIONS = ("envoy-ai-gateway-crds", "envoy-ai-gateway", GIE_APPLICATION, NEBARI_RELEASE)
+# F1's pack Applications, the four make nebari-pack applies: the three of
+# examples/ai-gateway-prereqs.yaml in its order, then the pack Application
+# (tests/journeys/install/pack-application.yaml); a tests_lib test holds them
+# equal.
+PACK_APPLICATIONS = ("envoy-ai-gateway-crds", GIE_APPLICATION, "envoy-ai-gateway", NEBARI_RELEASE)
 # Where the pack's own images live; a pack pod running one must be matched by a recorded selector (R6-F6).
 FIRST_PARTY_REPOSITORY = "ghcr.io/nebari-dev/llm-serving-pack/"
 
@@ -194,7 +196,7 @@ class Target:
     deviations: tuple[str, ...]
     provision_mode: str
     chart_revision: str | None  # the pack Application's rendered targetRevision, from the record; None on kind-dev
-    gie_revision: str | None  # the commit written into the GIE CRDs Application, from the record; None on kind-dev
+    gie_revision: str | None  # the GIE CRDs Application's targetRevision (GIE_VERSION), from the record; None on kind-dev
     expected_images: Mapping[str, ImageRecord]
     pack_installed: bool
     # nebari only: pack hosts the Gateway has no HTTPS listener for while the
@@ -860,18 +862,36 @@ def application_revision(target: Target, name: str) -> tuple[str, str, str]:
     A field that is not set reads as "". A missing Application raises,
     naming it.
     """
+    app = _application(target, name)
+    source = (app.get("spec") or {}).get("source") or {}
+    sync = (app.get("status") or {}).get("sync") or {}
+    return source.get("targetRevision") or "", sync.get("status") or "", sync.get("revision") or ""
+
+
+def application_tag_revision(target: Target, name: str) -> tuple[str, str, str, str]:
+    """application_revision of argocd/<name>, plus status.sync.comparedTo.source.targetRevision.
+
+    The fourth field is the targetRevision Argo CD last compared, so a spec
+    changed by `kubectl apply` but not compared yet shows. A field that is not
+    set reads as "". A missing Application raises, naming it.
+    """
+    app = _application(target, name)
+    source = (app.get("spec") or {}).get("source") or {}
+    sync = (app.get("status") or {}).get("sync") or {}
+    compared = ((sync.get("comparedTo") or {}).get("source") or {}).get("targetRevision") or ""
+    return source.get("targetRevision") or "", sync.get("status") or "", sync.get("revision") or "", compared
+
+
+def _application(target: Target, name: str) -> dict:
     group, version, plural = ARGOCD_APPLICATIONS
     try:
-        app = target.cluster.custom.get_namespaced_custom_object(
+        return target.cluster.custom.get_namespaced_custom_object(
             group=group, version=version, namespace=ARGOCD_NAMESPACE, plural=plural, name=name
         )
     except ApiException as error:
         if error.status == NOT_FOUND:
             raise RuntimeError(f"Application {ARGOCD_NAMESPACE}/{name} not found") from error
         raise
-    source = (app.get("spec") or {}).get("source") or {}
-    sync = (app.get("status") or {}).get("sync") or {}
-    return source.get("targetRevision") or "", sync.get("status") or "", sync.get("revision") or ""
 
 
 def application_problems(target: Target, names: Sequence[str]) -> list[str]:
@@ -999,6 +1019,31 @@ def revision_mismatch(name: str, observed: tuple[str, str, str], want: str | Non
     if target_revision == want and revision == want and status == SYNCED:
         return None
     return f"Application {ARGOCD_NAMESPACE}/{name}: want Synced at {want}, got {seen}"
+
+
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def tag_revision_mismatch(name: str, observed: tuple[str, str, str, str], want: str | None) -> str | None:
+    """Why Application `name` is not Synced at the recorded Git tag, or None when it is.
+
+    `observed` is what application_tag_revision returned. Argo CD resolves a
+    tag in targetRevision to the commit it names and reports that commit in
+    status.sync.revision, so the tag is compared with targetRevision and with
+    status.sync.comparedTo.source.targetRevision (after `kubectl apply` moves
+    the tag, status still reads Synced for the old one until Argo CD compares
+    again), and the revision must be a full commit SHA. Any of those off, or a
+    status other than Synced, fails it; so does an empty recorded tag.
+    """
+    target_revision, status, revision, compared = observed
+    seen = f"targetRevision {target_revision or '(unset)'}, status {status or '(unset)'}, " \
+           f"status.sync.revision {revision or '(unset)'}, " \
+           f"status.sync.comparedTo.source.targetRevision {compared or '(unset)'}"
+    if not want:
+        return f"Application {ARGOCD_NAMESPACE}/{name}: no recorded revision to compare with ({seen})"
+    if target_revision == want and compared == want and status == SYNCED and _COMMIT_SHA.fullmatch(revision):
+        return None
+    return f"Application {ARGOCD_NAMESPACE}/{name}: want Synced at tag {want} (a commit SHA), got {seen}"
 
 
 @contextmanager

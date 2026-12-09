@@ -191,10 +191,47 @@ describe('manifest reconciliation (NIC source of truth)', () => {
     expect(m).toMatch(/targetRevision:\s*v25\.10\.1\b/);
     expect(m).not.toMatch(/v26\.3\.0\b/);
   });
-  it('envoy-ai-gateway.yaml drops the oci:// prefix (NIC form)', () => {
-    const m = readExample('envoy-ai-gateway.yaml');
+  it('ai-gateway-prereqs.yaml drops the oci:// prefix (NIC form)', () => {
+    const m = readExample('ai-gateway-prereqs.yaml');
     expect(m).not.toMatch(/oci:\/\//);
     expect(m).toMatch(/repoURL:\s*docker\.io\/envoyproxy\b/);
+  });
+  it('ai-gateway-prereqs.yaml carries all three prerequisites with nothing to fill in', () => {
+    const m = readExample('ai-gateway-prereqs.yaml');
+    // One file, three Applications: the AI Gateway CRDs, the GIE CRDs, the controller.
+    expect(m).toMatch(/name:\s*envoy-ai-gateway-crds\b/);
+    expect(m).toMatch(/name:\s*gateway-api-inference-extension\b/);
+    expect(m).toMatch(/name:\s*envoy-ai-gateway$/m);
+    expect(loadAllYaml(m).filter((d) => d.kind === 'Application')).toHaveLength(3);
+    // Packs go in nebari-apps; foundational refuses their sources (NIC #481).
+    expect(m).not.toMatch(/project:\s*foundational\b/);
+    expect(m).toMatch(/project:\s*nebari-apps\b/);
+    // The point of the file: applied as-is, so no placeholder may survive.
+    expect(m).not.toMatch(/<[a-z0-9_-]+>/);
+    // The GIE CRDs come from upstream's own kustomize dir, not a hand-authored
+    // one in the user's repo - that is what removed the placeholders.
+    expect(m).toMatch(/repoURL:\s*https:\/\/github\.com\/kubernetes-sigs\/gateway-api-inference-extension\b/);
+    expect(m).toMatch(/path:\s*config\/crd\b/);
+  });
+  it('ai-gateway-prereqs.yaml does not prune the CRD-owning Applications', () => {
+    // Pruning a CRD deletes every CR of that kind cluster-wide, so the two
+    // CRD Applications must stay prune: false while the controller prunes.
+    const docs = readExample('ai-gateway-prereqs.yaml').split(/^---$/m);
+    // Anchored to end of line: a \b after "envoy-ai-gateway" also matches
+    // inside "envoy-ai-gateway-crds", which would pick the wrong document.
+    const appFor = (name) => docs.find((d) => new RegExp(`name: ${name}$`, 'm').test(d));
+    expect(appFor('envoy-ai-gateway-crds')).toMatch(/^\s+prune:\s*false$/m);
+    expect(appFor('gateway-api-inference-extension')).toMatch(/^\s+prune:\s*false$/m);
+    expect(appFor('envoy-ai-gateway')).toMatch(/^\s+prune:\s*true$/m);
+    // The same, read as YAML.
+    const prune = (name) => findApp(exampleApps(), name).spec.syncPolicy.automated.prune;
+    expect(prune('envoy-ai-gateway-crds')).toBe(false);
+    expect(prune('gateway-api-inference-extension')).toBe(false);
+    expect(prune('envoy-ai-gateway')).toBe(true);
+  });
+  it('ai-gateway-prereqs.yaml pins the GIE CRDs at GIE_VERSION from versions.env', () => {
+    const gie = findApp(exampleApps(), 'gateway-api-inference-extension');
+    expect(gie.spec.source.targetRevision).toBe(pinFromVersionsEnv('GIE_VERSION'));
   });
   it('installation.md installs the pack from the published OCI chart (0.1.4)', () => {
     const page = readPage('installation.md');
@@ -234,7 +271,7 @@ const fencedYaml = (md) =>
 const findApp = (parsed, name) =>
   parsed.find((d) => d?.kind === 'Application' && d?.metadata?.name === name);
 
-const exampleApps = () => loadAllYaml(readExample('envoy-ai-gateway.yaml'));
+const exampleApps = () => loadAllYaml(readExample('ai-gateway-prereqs.yaml'));
 
 // The page carries %%pin:KEY%% tokens that remark-pins fills in at build time, so
 // resolve them from versions.env here to read the manifests as readers see them.
@@ -272,6 +309,21 @@ describe('AI Gateway webhook TLS is cert-manager backed', () => {
     );
     expect(fromDocs).toEqual(fromExample);
     expect(fromDocs).toEqual(GATEWAY_VALUES);
+  });
+
+  it('the installation guide shows the three Applications exactly as the file holds them', () => {
+    // Section 4.2 is a copy of examples/ai-gateway-prereqs.yaml for readers;
+    // the helm values are compared as YAML, the rest field for field.
+    const normalized = (app) => {
+      const copy = structuredClone(app);
+      if (copy.spec.source.helm?.values) copy.spec.source.helm.values = yaml.load(copy.spec.source.helm.values);
+      return copy;
+    };
+    for (const name of ['envoy-ai-gateway-crds', 'gateway-api-inference-extension', 'envoy-ai-gateway']) {
+      const inline = findApp(installApps(), name);
+      expect(inline, name).toBeDefined();
+      expect(normalized(inline)).toEqual(normalized(findApp(exampleApps(), name)));
+    }
   });
 
   it('both pin the same chart version, and that version is AI_GATEWAY_VERSION from versions.env', () => {
@@ -466,8 +518,8 @@ describe('tracing page', () => {
     expect(existsSync(pagePath)).toBe(true);
     const page = readPage('tracing.mdx');
     expect(page).toContain("import Code from '../../components/ExampleCode.astro'");
-    expect(page).toContain("import gatewayExample from '../../../../examples/envoy-ai-gateway.yaml?raw'");
-    expect(page).toContain('<Code code={gatewayExample} lang="yaml" title="examples/envoy-ai-gateway.yaml" />');
+    expect(page).toContain("import gatewayExample from '../../../../examples/ai-gateway-prereqs.yaml?raw'");
+    expect(page).toContain('<Code code={gatewayExample} lang="yaml" title="examples/ai-gateway-prereqs.yaml" />');
   });
 
   it('covers the settings, backend, sessions, sampling and content opt-in', () => {

@@ -19,7 +19,8 @@
 #     and a Gateway-wide ClientTrafficPolicy on nebari-gateway
 #   - gateway tracing (#315): the collector monitoring/opentelemetry-collector
 #     (manifests/tracing-collector.yaml) and the AI Gateway extProc env from
-#     examples/envoy-ai-gateway.yaml plus OTEL_METRIC_EXPORT_INTERVAL=5000
+#     the envoy-ai-gateway Application of examples/ai-gateway-prereqs.yaml plus
+#     OTEL_METRIC_EXPORT_INTERVAL=5000
 #   - OpenMeter and the usage console (the openmeter subchart), unless
 #     WITH_OPENMETER=0, which removes them and records them as skipped
 #
@@ -280,7 +281,7 @@ $KUBECTL -n monitoring rollout status deploy/opentelemetry-collector --timeout=1
 AIEG_VERSION="$(sed -n 's/^AI_GATEWAY_VERSION=//p' ../versions.env)"
 # The chart values are a YAML string inside the Application: two yq steps.
 yq 'select(.metadata.name == "envoy-ai-gateway") | .spec.source.helm.values' \
-  ../examples/envoy-ai-gateway.yaml | yq '{"extProc": .extProc}' > "$WORK/aieg-values.yaml"
+  ../examples/ai-gateway-prereqs.yaml | yq '{"extProc": .extProc}' > "$WORK/aieg-values.yaml"
 yq -i '.extProc.extraEnvVars += [{"name": "OTEL_METRIC_EXPORT_INTERVAL", "value": "5000"}]' "$WORK/aieg-values.yaml"
 $HELM upgrade -i aieg oci://docker.io/envoyproxy/ai-gateway-helm --version "$AIEG_VERSION" \
   -n envoy-ai-gateway-system -f "$WORK/aieg-values.yaml" >/dev/null

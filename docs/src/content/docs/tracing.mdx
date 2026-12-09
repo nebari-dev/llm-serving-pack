@@ -2,7 +2,7 @@
 title: Tracing
 ---
 import Code from '../../components/ExampleCode.astro';
-import gatewayExample from '../../../../examples/envoy-ai-gateway.yaml?raw';
+import gatewayExample from '../../../../examples/ai-gateway-prereqs.yaml?raw';
 
 The Envoy AI Gateway can export a trace span for every model call and a set of GenAI metrics, using the OpenTelemetry GenAI conventions. The AI Gateway example in this repo turns that on and points it at the collector that Nebari Infrastructure Core (NIC) runs in the cluster. This page covers the gateway. Request content is never captured unless you opt in.
 
@@ -18,13 +18,13 @@ The Envoy AI Gateway can export a trace span for every model call and a set of G
 
 ## Turn it on
 
-The tracing settings are two environment variables on the extproc, set through the chart's `extProc.extraEnvVars` in the Helm values of the `envoy-ai-gateway` Application:
+The tracing settings are two environment variables on the extproc, set through the chart's `extProc.extraEnvVars` in the Helm values of the `envoy-ai-gateway` Application, the third Application of the AI Gateway prerequisites file:
 
-<Code code={gatewayExample} lang="yaml" title="examples/envoy-ai-gateway.yaml" />
+<Code code={gatewayExample} lang="yaml" title="examples/ai-gateway-prereqs.yaml" />
 
 `OTEL_EXPORTER_OTLP_ENDPOINT` points at NIC's collector (Service `opentelemetry-collector` in the `monitoring` namespace, OTLP/HTTP on port 4318). `AI_GATEWAY_TRACING_SEMCONV` selects the GenAI conventions. The example sets no protocol or metrics exporter variables.
 
-An existing install re-applies the updated `envoy-ai-gateway` Application, or merges the `extProc.extraEnvVars` block into the `values` of its own copy (see [Installation](/installation/)). After the sync, the AI Gateway controller rolls the Envoy pods on its own, because the extproc configuration hash changes. There is no manual restart step.
+An existing install re-applies the updated file, or merges the `extProc.extraEnvVars` block into the `values` of its own copy (see [Installation](/installation/)). After the sync, the AI Gateway controller rolls the Envoy pods on its own, because the extproc configuration hash changes. There is no manual restart step.
 
 If you installed the AI Gateway with Helm directly, put the same `extProc.extraEnvVars` block in a values file and upgrade your release. The release name is yours (the example's Application uses `envoy-ai-gateway`):
 

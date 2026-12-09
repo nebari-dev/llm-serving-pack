@@ -29,16 +29,11 @@ import (
 
 const pinFile = "versions.env"
 
-// outputs are the published examples, and the GIE kustomization the journey
-// install reads from the pack repository, rendered from templates kept outside
+// outputs are the published examples, rendered from templates kept outside
 // examples/.
 var outputs = []Output{
-	{Template: "operator/cmd/render-pins/templates/envoy-ai-gateway.yaml.tmpl", Dest: "examples/envoy-ai-gateway.yaml"},
+	{Template: "operator/cmd/render-pins/templates/ai-gateway-prereqs.yaml.tmpl", Dest: "examples/ai-gateway-prereqs.yaml"},
 	{Template: "operator/cmd/render-pins/templates/envoy-gateway.yaml.tmpl", Dest: "examples/envoy-gateway.yaml"},
-	{
-		Template: "operator/cmd/render-pins/templates/gie-kustomization.yaml.tmpl",
-		Dest:     "tests/journeys/install/gie/kustomization.yaml",
-	},
 }
 
 // imageFields are the chart image values written from a single pin each.

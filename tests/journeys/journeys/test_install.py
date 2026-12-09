@@ -16,8 +16,10 @@ from llm_journeys.target import (
     PACK_APPLICATIONS,
     application_problems,
     application_revision,
+    application_tag_revision,
     pack_image_problems,
     revision_mismatch,
+    tag_revision_mismatch,
 )
 
 
@@ -41,9 +43,15 @@ def test_pack_pods_run_recorded_images(target):
 @pytest.mark.journey
 @pytest.mark.release("after")
 def test_applications_at_recorded_revisions(target):
+    # The pack Application at exactly the recorded revision; the GIE CRDs
+    # Application at the recorded GIE tag, which Argo CD reports as the commit
+    # it resolves to.
     mismatches = [
         message
-        for name, want in ((NEBARI_RELEASE, target.chart_revision), (GIE_APPLICATION, target.gie_revision))
-        if (message := revision_mismatch(name, application_revision(target, name), want)) is not None
+        for message in (
+            revision_mismatch(NEBARI_RELEASE, application_revision(target, NEBARI_RELEASE), target.chart_revision),
+            tag_revision_mismatch(GIE_APPLICATION, application_tag_revision(target, GIE_APPLICATION), target.gie_revision),
+        )
+        if message is not None
     ]
     assert not mismatches, "\n".join(mismatches)

@@ -715,6 +715,19 @@ def test_application_revision_reads_three_fields():
     assert target.cluster.custom.gets[0] == ("argoproj.io", "argocd", "applications", PACK_APP)
 
 
+def test_application_tag_revision_reads_compared_to():
+    app = application(GIE_APP, "v1.5.0", "Synced", SHA_A)
+    app["status"]["sync"]["comparedTo"] = {"source": {"targetRevision": "v1.4.0"}}
+    target = argocd_target(app, application(PACK_APP, SHA_A, "Synced", SHA_A))
+    assert tgt.application_tag_revision(target, GIE_APP) == ("v1.5.0", "Synced", SHA_A, "v1.4.0")
+    assert tgt.application_tag_revision(target, PACK_APP) == (SHA_A, "Synced", SHA_A, "")
+
+
+def test_application_tag_revision_missing_names_application():
+    with pytest.raises(RuntimeError, match=f"argocd/{GIE_APP}"):
+        tgt.application_tag_revision(argocd_target(), GIE_APP)
+
+
 def test_application_revision_missing_names_application():
     with pytest.raises(RuntimeError, match=f"argocd/{PACK_APP}"):
         tgt.application_revision(argocd_target(), PACK_APP)
@@ -748,6 +761,51 @@ def test_revision_mismatch_none_when_synced_at_recorded_commit(name):
 def test_revision_mismatch_without_recorded_revision(want):
     message = tgt.revision_mismatch(PACK_APP, (SHA_A, "Synced", SHA_A), want)
     assert message is not None and "no recorded revision" in message
+
+
+GIE_TAG = "v1.5.0"
+
+
+@pytest.mark.parametrize(
+    ("observed", "want", "fragment"),
+    [
+        ((GIE_TAG, "Synced", SHA_A, GIE_TAG), GIE_TAG, None),  # the tag, resolved to a commit
+        (("v1.4.0", "Synced", SHA_A, "v1.4.0"), GIE_TAG, "targetRevision v1.4.0"),  # another tag
+        (("main", "Synced", SHA_A, "main"), GIE_TAG, "targetRevision main"),  # a branch name
+        ((GIE_TAG, "OutOfSync", SHA_A, GIE_TAG), GIE_TAG, "OutOfSync"),  # at the tag but not synced
+        ((GIE_TAG, "Synced", GIE_TAG, GIE_TAG), GIE_TAG, f"status.sync.revision {GIE_TAG}"),  # revision not a commit
+        ((GIE_TAG, "Synced", SHA_A[:12], GIE_TAG), GIE_TAG, f"status.sync.revision {SHA_A[:12]}"),  # a short SHA
+        ((GIE_TAG, "Synced", "A" * 40, GIE_TAG), GIE_TAG, f"status.sync.revision {'A' * 40}"),  # not lowercase hex
+        ((GIE_TAG, "Synced", "", GIE_TAG), GIE_TAG, "status.sync.revision (unset)"),  # never synced
+        ((GIE_TAG, "Synced", SHA_A, "v1.4.0"), GIE_TAG, "comparedTo.source.targetRevision v1.4.0"),  # not compared since the bump
+        ((GIE_TAG, "Synced", SHA_A, ""), GIE_TAG, "comparedTo.source.targetRevision (unset)"),  # never compared
+        ((GIE_TAG, "Synced", SHA_A, GIE_TAG), None, "no recorded revision"),  # nothing recorded
+        ((GIE_TAG, "Synced", SHA_A, GIE_TAG), "", "no recorded revision"),  # recorded empty
+    ],
+    ids=[
+        "synced-at-tag",
+        "other-tag",
+        "branch-name",
+        "out-of-sync",
+        "revision-is-tag",
+        "short-sha",
+        "uppercase-sha",
+        "no-revision",
+        "compared-old-tag",
+        "compared-unset",
+        "want-none",
+        "want-empty",
+    ],
+)
+def test_tag_revision_mismatch(observed, want, fragment):
+    """The GIE CRDs Application at the recorded tag: Synced, at that targetRevision, on a full commit SHA."""
+    message = tgt.tag_revision_mismatch(GIE_APP, observed, want)
+    if fragment is None:
+        assert message is None
+    else:
+        assert message is not None
+        assert GIE_APP in message
+        assert fragment in message
 
 
 def pod(name, labels, image, image_id, phase="Running"):
@@ -1193,11 +1251,9 @@ def test_application_problems_names_each_bad_application_with_its_conditions():
 
 
 def test_pack_applications_are_the_installed_ones():
-    """The four Applications make nebari-pack applies: the two of examples/envoy-ai-gateway.yaml and the two rendered ones."""
+    """The four Applications make nebari-pack applies: the three of examples/ai-gateway-prereqs.yaml and the pack one."""
     repo = Path(__file__).resolve().parents[3]
-    examples = [d["metadata"]["name"] for d in yaml.safe_load_all((repo / "examples/envoy-ai-gateway.yaml").read_text()) if d]
-    rendered = [
-        yaml.safe_load((repo / "tests/journeys/install" / f).read_text())["metadata"]["name"]
-        for f in ("gie-crds-application.yaml", "pack-application.yaml")
-    ]
-    assert tgt.PACK_APPLICATIONS == (*examples, *rendered)
+    examples = [d["metadata"]["name"] for d in yaml.safe_load_all((repo / "examples/ai-gateway-prereqs.yaml").read_text()) if d]
+    rendered = yaml.safe_load((repo / "tests/journeys/install/pack-application.yaml").read_text())["metadata"]["name"]
+    assert tgt.PACK_APPLICATIONS == (*examples, rendered)
+    assert tgt.GIE_APPLICATION in examples

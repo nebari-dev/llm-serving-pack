@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Render the journey pack Application and the GIE CRDs Application into the
-# run directory (spec: "Journey pack Application", Q93, Q95).
+# Render the journey pack Application into the run directory (spec: "Journey
+# pack Application", Q93, Q95). The AI Gateway prerequisites, the GIE CRDs
+# included, are not rendered here: dev/nic/nebari-pack.sh applies
+# examples/ai-gateway-prereqs.yaml as published.
 #
 #   dev/nic/render-pack-app.sh <sha> <domain> <image-tag> <out-dir> [<release-version>]
 #
-# Reads the templates tests/journeys/install/pack-application.yaml and
-# tests/journeys/install/gie-crds-application.yaml and writes
-# <out-dir>/pack-application.yaml and <out-dir>/gie-crds-application.yaml,
-# with <sha> as the targetRevision of both, <domain> as the platform domain and
+# Reads the template tests/journeys/install/pack-application.yaml and writes
+# <out-dir>/pack-application.yaml and nothing else, with <sha> as its
+# targetRevision, <domain> as the platform domain and
 # <image-tag> as the tag of the five images built from the commit. <out-dir> is
 # the git-ignored run directory dev/.nebari/; nothing is written under
 # tests/journeys/install, where an output would make the tree dirty for the
@@ -15,8 +16,8 @@
 #
 # <sha> must be a full commit SHA, never a branch name or an empty value, so
 # an Application cannot follow a moving ref. The same arguments give the same
-# bytes. Both outputs are removed before any check, so a refused call leaves
-# neither file behind for a later step to apply. Exit 0 when written, 1 when
+# bytes. The output is removed before any check, so a refused call leaves no
+# file behind for a later step to apply. Exit 0 when written, 1 when
 # refused, 2 for a usage error.
 #
 # PACK_RELEASE mode (Q79, Q93, Q95): with <release-version> (a chart version
@@ -24,10 +25,9 @@
 # tests/journeys/install/pack-application-release.yaml instead, the published
 # OCI chart at that version as installation.md 8.1 installs it, with
 # tests/journeys/install/values-release.yaml (domain filled in) as its
-# helm.values and no image tag; its targetRevision is the version. The GIE
-# CRDs file is the same as without it, at <sha>. The output names do not
-# change, so the same apply step and the same Application name serve both
-# modes.
+# helm.values and no image tag; its targetRevision is the version. The output
+# name does not change, so the same apply step and the same Application name
+# serve both modes.
 set -euo pipefail
 
 me="render-pack-app.sh"
@@ -39,7 +39,7 @@ sha="$1" domain="$2" tag="$3" out_dir="$4" release="${5:-}"
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 templates="$repo/tests/journeys/install"
-names=(pack-application.yaml gie-crds-application.yaml)
+names=(pack-application.yaml)
 
 for n in "${names[@]}"; do
   rm -f "$out_dir/$n"
@@ -58,8 +58,8 @@ refuse() { echo "$me: $1" >&2; exit 1; }
   refuse "release version '$release' is not a chart version (such as 0.2.0)"
 
 mkdir -p "$out_dir"
-# Both files are rendered and checked first and moved into place together, so
-# a refusal leaves neither.
+# The file is rendered and checked first and then moved into place, so a
+# refusal leaves none.
 trap 'for n in "${names[@]}"; do rm -f "$out_dir/.$n.tmp" "$out_dir/.$n.tmp.values"; done' EXIT
 # fill FILE: FILE without its leading comment block, the placeholders filled.
 # The values are checked above to hold no sed metacharacter (/, &, \).
