@@ -89,6 +89,16 @@ auth:
     # realm_access.roles.
     groupsClaimForm: path
     audience: ""
+  # trustedClients - other OIDC clients (such as an agent platform calling the
+  # models for its users) the pack trusts, each as {clientId, audience}. A
+  # token is a trusted client's only when its `azp` is clientId and its `aud`
+  # names that same entry's audience. The key manager accepts such a token on
+  # the model list (GET /api/models) and limits routes only, never on
+  # /api/keys or /api/me. Empty (default): no trusted clients. Example:
+  #   trustedClients:
+  #     - clientId: javo-javo
+  #       audience: llm-models
+  trustedClients: []
 
 envoyAIGateway:
   # install: if true, installs the Envoy AI Gateway (not yet implemented)

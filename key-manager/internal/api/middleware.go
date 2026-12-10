@@ -23,13 +23,56 @@ type UserInfo struct {
 
 type contextKey string
 
-const userContextKey contextKey = "user"
+const (
+	userContextKey    contextKey = "user"
+	trustedContextKey contextKey = "trusted-client"
+)
 
 // UserFromContext extracts the UserInfo from the request context.
 // Returns nil, false if no user has been set.
 func UserFromContext(ctx context.Context) (*UserInfo, bool) {
 	user, ok := ctx.Value(userContextKey).(*UserInfo)
 	return user, ok && user != nil
+}
+
+// TrustedClientFromContext returns the trusted client (oidc.Config.Trusted)
+// whose token authenticated the request, if it was one's. Such a request may
+// reach only the routes trustedRoute allows.
+func TrustedClientFromContext(ctx context.Context) (oidc.TrustedClient, bool) {
+	tc, ok := ctx.Value(trustedContextKey).(oidc.TrustedClient)
+	return tc, ok
+}
+
+// TrustedClassifier tells whether verified claims were accepted as a trusted
+// client's (oidc.Config.Trusted). *oidc.Validator implements it; a
+// TokenValidator that does not has no trusted clients.
+type TrustedClassifier interface {
+	AcceptedAsTrusted(claims map[string]interface{}) (oidc.TrustedClient, bool)
+}
+
+// trustedRoutes are the only method and path pairs a trusted client's token
+// may call (P14): the model list, the caller's own limit, and the limits
+// admin routes, where the limits handler still requires an admin group.
+// Paths match exactly, so a trailing slash, a dot segment or a deeper path
+// is refused.
+var trustedRoutes = map[string]bool{
+	"GET /api/models":           true,
+	"GET /api/limits/me":        true,
+	"GET /api/limits":           true,
+	"PUT /api/limits/default":   true,
+	"PUT /api/limits/groups":    true,
+	"DELETE /api/limits/groups": true,
+	"PUT /api/limits/people":    true,
+	"DELETE /api/limits/people": true,
+}
+
+// trustedRoute reports whether r may proceed: always for a token that is not
+// a trusted client's, and for a trusted client's only on trustedRoutes.
+func trustedRoute(r *http.Request) bool {
+	if _, ok := TrustedClientFromContext(r.Context()); !ok {
+		return true
+	}
+	return trustedRoutes[r.Method+" "+r.URL.Path]
 }
 
 // TokenValidator verifies a bearer token and returns its claims.
@@ -104,7 +147,17 @@ func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 
 			user := userInfoFromClaims(claims, cfg.GroupsClaim)
 			ctx := context.WithValue(r.Context(), userContextKey, user)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			if tv, ok := cfg.Validator.(TrustedClassifier); ok {
+				if tc, ok := tv.AcceptedAsTrusted(claims); ok {
+					ctx = context.WithValue(ctx, trustedContextKey, tc)
+				}
+			}
+			r = r.WithContext(ctx)
+			if !trustedRoute(r) {
+				http.Error(w, "forbidden: this client may not call this route", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
 		})
 	}
 }
