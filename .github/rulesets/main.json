@@ -1,0 +1,133 @@
+{
+  "name": "main",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "exclude": [],
+      "include": [
+        "~DEFAULT_BRANCH"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "type": "deletion"
+    },
+    {
+      "type": "non_fast_forward"
+    },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": false,
+        "required_reviewers": [],
+        "require_code_owner_review": true,
+        "dismissal_restriction": {
+          "enabled": false,
+          "allowed_actors": []
+        },
+        "require_last_push_approval": false,
+        "required_review_thread_resolution": false,
+        "require_extra_approval_for_unattributed_changes": true,
+        "allowed_merge_methods": [
+          "squash"
+        ]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          {
+            "context": "Lint operator",
+            "integration_id": 15368
+          },
+          {
+            "context": "Lint key-manager",
+            "integration_id": 15368
+          },
+          {
+            "context": "Lint shared Go module",
+            "integration_id": 15368
+          },
+          {
+            "context": "Lint frontend",
+            "integration_id": 15368
+          },
+          {
+            "context": "Lint Helm chart",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test provider discovery and verification",
+            "integration_id": 15368
+          },
+          {
+            "context": "Check default images",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test operator",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test key-manager",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test usage collector pipeline",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test openmeter-setup",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test shared Go module",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test usage console",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test frontend",
+            "integration_id": 15368
+          },
+          {
+            "context": "User journeys",
+            "integration_id": 15368
+          }
+        ]
+      }
+    },
+    {
+      "type": "merge_queue",
+      "parameters": {
+        "merge_method": "SQUASH",
+        "max_entries_to_build": 1,
+        "min_entries_to_merge": 1,
+        "min_entries_to_merge_wait_minutes": 0,
+        "max_entries_to_merge": 1,
+        "grouping_strategy": "ALLGREEN",
+        "check_response_timeout_minutes": 120
+      }
+    }
+  ],
+  "bypass_actors": [
+    {
+      "actor_id": null,
+      "actor_type": "OrganizationAdmin",
+      "bypass_mode": "always"
+    },
+    {
+      "actor_id": 5,
+      "actor_type": "RepositoryRole",
+      "bypass_mode": "pull_request"
+    }
+  ]
+}
