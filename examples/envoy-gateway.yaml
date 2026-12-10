@@ -34,12 +34,28 @@
 # Without (2), ext_proc never lands in the filter chain and
 # per-model requests 404 with "No matching route found".
 #
-# Config shape is taken verbatim from envoyproxy/ai-gateway v1.1.0:
+# The config block is taken verbatim from envoyproxy/ai-gateway v1.1.0
+# (global.images, below, is this pack's addition):
 #   https://github.com/envoyproxy/ai-gateway/blob/v1.1.0/manifests/envoy-gateway-values.yaml
 #
 # After first install or after changing these values, restart the
 # Envoy proxy pod so the AI Gateway admission webhook injects the
 # ai-gateway-extproc sidecar container.
+#
+# global.images.envoyProxy.image pins the Envoy proxy (data plane)
+# image by digest. Envoy Gateway's own built-in default at the
+# version pinned here ships a CA bundle that still trusts the
+# compromised eMudhra CAs (nebari-dev/llm-serving-pack#272). The pin
+# (ENVOY_PROXY_IMAGE in versions.env) follows that Envoy Gateway
+# release's Envoy minor line; change it with any Envoy Gateway upgrade.
+#
+# This value only sets Envoy Gateway's *default* proxy settings. An
+# EnvoyProxy that your GatewayClass or Gateway references through
+# parametersRef replaces those defaults wholesale unless it sets
+# spec.mergeType to StrategicMerge or JSONMerge (as
+# examples/usage-access-log.yaml does), so on any other attached
+# EnvoyProxy set spec.provider.kubernetes.envoyDeployment.container.image
+# too. See the installation guide, section 6.4.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -59,6 +75,10 @@ spec:
     helm:
       releaseName: envoy-gateway
       values: |
+        global:
+          images:
+            envoyProxy:
+              image: docker.io/envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994
         config:
           envoyGateway:
             gateway:

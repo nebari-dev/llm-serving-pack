@@ -16,6 +16,18 @@
 # access log. Keep (or add) your own entry for ordinary traffic next to this
 # one if you want it logged.
 #
+# Once the GatewayClass references an EnvoyProxy, that EnvoyProxy also decides
+# the proxy image. An EnvoyProxy without `spec.mergeType` replaces Envoy
+# Gateway's default proxy settings, including the patched image pinned by the
+# `global.images.envoyProxy.image` Helm value (installation guide, section 6.4),
+# and the proxies fall back to Envoy Gateway's unpatched built-in image. This
+# file therefore sets `mergeType: StrategicMerge`, so the Helm-pinned image
+# carries through when you use it as is. If you instead add the `settings`
+# entry to an EnvoyProxy you already have, that EnvoyProxy decides the image:
+# set `spec.provider.kubernetes.envoyDeployment.container.image` on it to the
+# patched image for your Envoy Gateway version (section 6.4), unless it already
+# sets `mergeType` to `StrategicMerge` or `JSONMerge`.
+#
 # What this entry does: for every request the Envoy AI Gateway recognised as a
 # model request, it sends one record to the pack's usage collector over OTLP
 # (chart value usage.enabled). The collector turns it into OpenMeter usage
@@ -45,6 +57,9 @@ metadata:
   name: nebari-gateway-proxy
   namespace: envoy-gateway-system
 spec:
+  # Merge over Envoy Gateway's defaults instead of replacing them, so the proxy
+  # keeps the patched image set by global.images.envoyProxy.image.
+  mergeType: StrategicMerge
   telemetry:
     accessLog:
       settings:
