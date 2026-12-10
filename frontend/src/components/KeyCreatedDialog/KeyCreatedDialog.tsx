@@ -61,8 +61,13 @@ export function KeyCreatedDialog() {
 
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
-            <Label htmlFor="created-client-id">Client ID</Label>
-            <Input id="created-client-id" value={clientId} readOnly className="font-mono text-xs" />
+            <Label htmlFor="created-key-client-id">Client ID</Label>
+            <Input
+              id="created-key-client-id"
+              value={clientId}
+              readOnly
+              className="font-mono text-xs"
+            />
           </div>
 
           <div className="flex flex-col gap-2">

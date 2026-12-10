@@ -25,7 +25,7 @@ export function KeysCard({ className }: { className?: string }) {
       <div className="flex items-center justify-between gap-4">
         <h2 className="font-semibold text-foreground text-lg">My API Keys</h2>
         <Button onClick={() => setDialog({ type: "create" })}>
-          <Plus className="size-4" /> Create key
+          <Plus className="size-4" /> Create new key
         </Button>
       </div>
 
