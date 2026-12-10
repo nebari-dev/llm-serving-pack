@@ -21,9 +21,13 @@ import (
 // as the key manager's limits.LimitsKey: the limits.Set as JSON.
 const LimitsKey = "limits.json"
 
-// retryDelay is the wait before listing again after a failed list or a
-// watch that ended.
-const retryDelay = time.Second
+// Waits before listing again: retryMin after a watch that ended normally,
+// and after a failed list or watch a wait that starts at retryMin and
+// doubles with each failure in a row up to retryMax.
+const (
+	retryMin = time.Second
+	retryMax = 30 * time.Second
+)
 
 // errNotLoaded is Current's answer before the ConfigMap has been read once
 // with a good Set.
@@ -72,16 +76,29 @@ func (l *Limits) Current(context.Context) (limits.Set, error) {
 }
 
 // Run lists the ConfigMap, then watches it from that list, and lists again
-// whenever the watch ends or fails, until ctx is done. Failures are logged
-// and retried; the last good Set is served meanwhile.
+// whenever the watch ends or fails, until ctx is done. The last good Set is
+// served meanwhile. A failure is logged once and retried after a capped
+// exponential backoff (retryMin doubling to retryMax), which a watch that
+// ends normally resets.
 func (l *Limits) Run(ctx context.Context) {
+	backoff := retryMin
 	for ctx.Err() == nil {
-		if err := l.listAndWatch(ctx); err != nil && ctx.Err() == nil {
-			slog.Default().Warn("limits watch failed; retrying", "namespace", l.namespace, "name", l.name, "error", err)
+		wait := retryMin
+		if err := l.listAndWatch(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			wait = backoff
+			backoff = min(2*backoff, retryMax)
+			slog.Default().Warn("limits watch failed; retrying", "namespace", l.namespace, "name", l.name, "retry_in", wait.String(), "error", err)
+		} else {
+			backoff = retryMin
 		}
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
-		case <-time.After(retryDelay):
+			t.Stop()
+		case <-t.C:
 		}
 	}
 }

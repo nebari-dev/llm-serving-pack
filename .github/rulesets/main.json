@@ -55,6 +55,10 @@
             "integration_id": 15368
           },
           {
+            "context": "Lint limit-checker",
+            "integration_id": 15368
+          },
+          {
             "context": "Lint frontend",
             "integration_id": 15368
           },
@@ -88,6 +92,10 @@
           },
           {
             "context": "Test shared Go module",
+            "integration_id": 15368
+          },
+          {
+            "context": "Test limit-checker",
             "integration_id": 15368
           },
           {
