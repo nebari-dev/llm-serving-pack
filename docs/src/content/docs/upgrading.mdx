@@ -101,7 +101,7 @@ describes:
 - **Envoy Gateway installed from `examples/envoy-gateway.yaml`:** add the
   `global.images.envoyProxy.image` value from the current example to your
   Envoy Gateway Helm values, using the image for the Envoy Gateway version you
-  run (the example's is for 1.8.x), then restart the controller. Don't re-apply
+  run (the example's is for 1.9.x), then restart the controller. Don't re-apply
   the whole example over a newer Envoy Gateway: it also pins `targetRevision`.
 - **A GatewayClass or Gateway that references an EnvoyProxy:** set
   `spec.provider.kubernetes.envoyDeployment.container.image` on that

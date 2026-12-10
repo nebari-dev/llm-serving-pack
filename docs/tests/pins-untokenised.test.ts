@@ -22,6 +22,7 @@ const pins = parsePins(readFileSync(join(docsDir, '..', 'versions.env'), 'utf8')
 //    bump.
 const ALLOW: Array<{ file: string; contains: string }> = [
   { file: 'installation.md', contains: 'The built-in images of Envoy Gateway v1.8.1 (`envoy:distroless-v1.38.1`)' },
+  { file: 'installation.md', contains: 'and v1.9.1 (`envoy:distroless-v1.39.1`, which NIC v0.15 to v0.19' },
   { file: 'troubleshooting.md', contains: "Envoy Gateway's built-in image (`envoy:distroless-v1.38.1` on Envoy Gateway 1.8.1)" },
   { file: 'upgrading.mdx', contains: 'The Envoy proxy images that Envoy Gateway 1.8.1 and 1.9.1 (the version NIC' },
   { file: 'upgrading.mdx', contains: 'ai-gateway/blob/v1.1.0/RELEASES.md' },

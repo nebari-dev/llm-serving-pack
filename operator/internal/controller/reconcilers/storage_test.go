@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	llmv1alpha1 "github.com/nebari-dev/nebari-llm-serving-pack/operator/api/v1alpha1"
+	llmv1alpha1 "github.com/nebari-dev/llm-serving-pack/operator/api/v1alpha1"
 )
 
 func boolPtr(b bool) *bool {
@@ -26,7 +26,12 @@ func makeHFModel(storage llmv1alpha1.StorageSpec) *llmv1alpha1.LLMModel {
 			Resources: llmv1alpha1.ResourceSpec{
 				GPU: llmv1alpha1.GPUSpec{Count: 1, Type: "nvidia"},
 			},
-			Access: llmv1alpha1.AccessSpec{},
+			// Default to a non-public model with one group so the internal
+			// SecurityPolicy always has a valid authorization block; matches
+			// the invariant the webhook enforces at admission time.
+			Access: llmv1alpha1.AccessSpec{
+				Groups: []string{"data-scientists"},
+			},
 		},
 	}
 }

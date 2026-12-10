@@ -13,7 +13,7 @@
 # Gateway install outright and nothing regenerates it - a standalone
 # deployment of this pack, or a cluster NIC does not manage.
 #
-# The nebari-llm-serving-pack relies on Envoy AI Gateway's ext_proc
+# The llm-serving-pack relies on Envoy AI Gateway's ext_proc
 # filter to extract the `model` field from OpenAI-style request bodies
 # and dispatch per-model. For that filter to be programmed into
 # Envoy's HCM, Envoy Gateway MUST be installed with:
@@ -71,14 +71,14 @@ spec:
   source:
     chart: gateway-helm
     repoURL: docker.io/envoyproxy
-    targetRevision: v1.8.1
+    targetRevision: v1.9.1
     helm:
       releaseName: envoy-gateway
       values: |
         global:
           images:
             envoyProxy:
-              image: docker.io/envoyproxy/envoy:distroless-v1.38.9@sha256:92a08e5ffc45e64c435d921218081a23da47958ced81148227957f2f4ee56e09
+              image: docker.io/envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994
         config:
           envoyGateway:
             gateway:

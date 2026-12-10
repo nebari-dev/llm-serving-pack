@@ -1055,8 +1055,8 @@ Envoy Gateway release's default:
 
 | Envoy Gateway | Patched proxy image |
 |---|---|
-| v1.8.x (the [supported version](/upgrading/#supported-gateway-versions)) | `%%pin:ENVOY_PROXY_IMAGE%%` (`ENVOY_PROXY_IMAGE` in `versions.env`) |
-| v1.9.x | `docker.io/envoyproxy/envoy:distroless-v1.39.6@sha256:1cac8b3a2f72d5a0918f54d7b49e68aae0b0ba325c2d50c8a9a3fff7a4d1f994` (the default of Envoy Gateway v1.9.4) |
+| v1.9.x (the [supported version](/upgrading/#supported-gateway-versions)) | `%%pin:ENVOY_PROXY_IMAGE%%` (`ENVOY_PROXY_IMAGE` in `versions.env`; the default of Envoy Gateway v1.9.4) |
+| v1.8.x | `docker.io/envoyproxy/envoy:distroless-v1.38.9@sha256:92a08e5ffc45e64c435d921218081a23da47958ced81148227957f2f4ee56e09` |
 
 An older Envoy Gateway, such as v1.6.2 on NIC releases before v0.15,
 has no patched image in the table: upgrade it (on NIC, upgrade NIC).

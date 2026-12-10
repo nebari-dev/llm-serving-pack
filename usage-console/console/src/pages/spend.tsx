@@ -16,7 +16,7 @@ import { int, money, unpricedNote } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { rangeLabel, type TimeRange, useApp } from '@/state/app-state'
 import { useLive } from '@/state/live'
-import { type Dim, dims, mockSpendView } from './spend-data'
+import { costPerRequest, type Dim, dims, mockSpendView } from './spend-data'
 
 // Spend. Two modes on one screen (trend / breakdown), every cell drills
 // through to the filtered traffic view, and projections always carry their
@@ -226,13 +226,6 @@ function UnpricedNote({ n }: { n: number }) {
       {unpricedNote(n)}.
     </dd>
   )
-}
-
-/** Cost per priced request; null (no price) when every served request in the row lacks one. */
-function costPerRequest(r: SpendRow) {
-  const priced = r.requests - (r.unpriced ?? 0)
-  if (r.unpriced && priced <= 0) return null
-  return priced > 0 ? r.spendUsd / priced : 0
 }
 
 const palette = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)']

@@ -127,6 +127,8 @@ setup: ## Create kind cluster and install dependencies
 teardown: ## Delete kind cluster
 	kind delete cluster --name $(CLUSTER_NAME)
 
+# Image builds use BuildKit, here and in integration-up.sh; nic/build-images.sh says why.
+build-images integration-up: export DOCKER_BUILDKIT := 1
 build-images: ## Build all Docker images
 	docker build -f ../operator/Dockerfile -t llm-operator:dev ../operator/
 	docker build -f ../key-manager/Dockerfile -t llm-key-manager:dev ../

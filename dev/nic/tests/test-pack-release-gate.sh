@@ -65,7 +65,7 @@ pins v1.5.0 v1.1.0 v1.8.1 v1.5.1
 release 0.4.0
 # 0.5.0: AI_GATEWAY_VERSION missing from the release's file
 pins v1.5.0 v1.1.0 v1.8.1 v1.5.1
-sed -i '/^AI_GATEWAY_VERSION=/d' "$repo/versions.env"
+sed -i.bak '/^AI_GATEWAY_VERSION=/d' "$repo/versions.env" && rm "$repo/versions.env.bak"
 release 0.5.0
 # The working tree: the current pins, uncommitted (the gate reads the file on disk).
 pins v1.5.0 v1.1.0 v1.8.1 v1.5.1
@@ -104,7 +104,7 @@ check "no such tag: names it" has "nebari-llm-serving-9.9.9"
 run "$repo" 'v0.4.0;x'
 check "not a version: refused" [ "$rc" -eq 1 ]
 
-sed -i '/^GIE_VERSION=/d' "$repo/versions.env"
+sed -i.bak '/^GIE_VERSION=/d' "$repo/versions.env" && rm "$repo/versions.env.bak"
 run "$repo" 0.4.0
 check "key missing from the working tree's versions.env: refused" [ "$rc" -eq 1 ]
 check "key missing from the working tree's versions.env: named" has "GIE_VERSION: release v1.5.0, working tree (not set)"

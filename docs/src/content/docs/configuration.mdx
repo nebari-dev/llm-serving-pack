@@ -132,7 +132,7 @@ The `openmeter` values configure the `nebari-openmeter` subchart; every key unde
 |-----|---------|-------------|
 | `openmeter.enabled` | `false` | Install OpenMeter and the usage console with the pack. |
 | `openmeter.namespace` | `""` | Where OpenMeter runs. Empty: the pack's namespace (`global.namespace`). Otherwise a namespace that exists, labelled `nebari.dev/managed=true` for the usage console's `NebariApp`. See [Single-namespace deployment model](/architecture/#single-namespace-deployment-model). |
-| `openmeter.modelResources` | `[{name: bedrock, provider: bedrock}]` | Model resources to price, each with the OpenMeter provider whose prices apply. |
+| `openmeter.modelResources` | `[{name: bedrock, provider: bedrock}]` | Model resources to price, each with the OpenMeter provider whose prices apply. The usage console counts tokens for every resource and shows one never listed here as having no price. |
 | `openmeter.prices` | `[]` | Manual prices (USD per token) for models no public price list has; stored under OpenMeter's form of the model ID. |
 | `openmeter.keepDataOnUninstall` | `true` | Keep the usage and billing data when the release is uninstalled. Only takes effect when OpenMeter's namespace outlives the release: a separate `openmeter.namespace`, or `createNamespace: false`. A namespace the chart created is deleted with everything in it. See [Uninstall and reinstall](/usage/#uninstall-and-reinstall). |
 | `openmeter.console.oidc.discoveryURL` | `""` | Where the usage console reads the issuer's discovery document and keys when it cannot reach the issuer (env `OIDC_DISCOVERY_URL`). Empty: the issuer URL. |

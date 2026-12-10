@@ -42,9 +42,7 @@ func totals(cells []cell) WindowTotals {
 	for _, c := range cells {
 		w.Requests += c.Requests
 		w.SpendUSD += c.USD
-		if c.Unpriced {
-			w.Unpriced += c.Requests
-		}
+		w.Unpriced += c.Unpriced
 	}
 	w.SpendUSD = roundUSD(w.SpendUSD)
 	return w

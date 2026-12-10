@@ -7,8 +7,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	llmv1alpha1 "github.com/nebari-dev/nebari-llm-serving-pack/operator/api/v1alpha1"
-	"github.com/nebari-dev/nebari-llm-serving-pack/operator/internal/config"
+	llmv1alpha1 "github.com/nebari-dev/llm-serving-pack/operator/api/v1alpha1"
+	"github.com/nebari-dev/llm-serving-pack/operator/internal/config"
 )
 
 // modelHeaderMatch extracts the `x-ai-eg-model` header matcher from the first
@@ -133,6 +133,12 @@ func defaultRoutingModel() *llmv1alpha1.LLMModel {
 			Model: llmv1alpha1.ModelSpec{
 				Name:   "mistralai/Mistral-7B-v0.1",
 				Source: llmv1alpha1.ModelSourceHuggingFace,
+			},
+			// Default to a non-public model with one group so the internal
+			// SecurityPolicy always has a valid authorization block; matches
+			// the invariant the webhook enforces at admission time.
+			Access: llmv1alpha1.AccessSpec{
+				Groups: []string{"data-scientists"},
 			},
 		},
 	}

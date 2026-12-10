@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for dev/nic/build-images.sh (spec "Images", Q78, Q80, Q81, Q89): the
-# six images are built from their own build contexts (as
+# six images are built with BuildKit from their own build contexts (as
 # .github/workflows/build-images.yaml builds the published ones), tagged with
 # the given tag, loaded into the kind cluster, and recorded by what
 # `crictl inspecti` reports on the kind node, never by `docker inspect`. With a
@@ -32,6 +32,7 @@ log="$work/calls"
 stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$1"; chmod +x "$1"; }
 # crictl inspecti answers with an id and a repo digest derived from the reference.
 stub "$work/bin/docker" "echo docker \"\$*\" >>'$log'
+[ \"\$1\" = build ] && echo \"DOCKER_BUILDKIT=\${DOCKER_BUILDKIT-unset}\" >>'$work/buildkit'
 [ \"\${DOCKER_FAIL:-}\" = \"\$*\" ] && exit 1
 if [ \"\$1\" = exec ]; then
   ref=\"\${@: -1}\"; h=\$(printf %s \"\$ref\" | sha256sum | cut -c1-64)
@@ -43,7 +44,7 @@ if [ \"\$1 \$2\" = 'get nodes' ]; then echo llm-pack-test-control-plane; fi"
 
 build() {
   : >"$log"
-  rm -f "$work/images.json"
+  rm -f "$work/images.json" "$work/buildkit"
   env PATH="$work/bin:$PATH" "$@" "$builder" "$root" "$TAG" llm-pack-test "$work/images.json" >"$work/out" 2>&1
   rc=$?
 }
@@ -73,6 +74,13 @@ ref_hash="$(printf %s "$GHCR/operator:$TAG" | sha256sum | cut -c1-64)"
 check "operator record: reference, and id from crictl" \
   eq "$(jq -r '.["app=nebari-llm-serving-operator"] | .reference + " " + .id' "$work/images.json")" "$GHCR/operator:$TAG sha256:$ref_hash"
 check "mock-vllm record: reference" eq "$(jq -r '.["app=mock-provider"].reference' "$work/images.json")" "mock-vllm:$TAG"
+
+# --- BuildKit: every build runs with DOCKER_BUILDKIT=1, even when the caller
+# set it to 0 (the legacy builder would build from the wrong context)
+build DOCKER_BUILDKIT=0
+check "BuildKit: exit 0" [ "$rc" -eq 0 ]
+check "BuildKit: six builds" eq "$(grep -c . "$work/buildkit")" 6
+check "BuildKit: each with DOCKER_BUILDKIT=1" eq "$(sort -u "$work/buildkit")" DOCKER_BUILDKIT=1
 
 # --- a failed build: non-zero, nothing loaded, no output file
 build DOCKER_FAIL="build -f $root/frontend/Dockerfile -t $GHCR/frontend:$TAG $root/frontend"

@@ -1,7 +1,7 @@
 ---
 title: Local Development
 ---
-This guide walks through setting up a local development environment using [kind](https://kind.sigs.k8s.io/) to test the nebari-llm-serving-pack without a full Nebari deployment.
+This guide walks through setting up a local development environment using [kind](https://kind.sigs.k8s.io/) to test the llm-serving-pack without a full Nebari deployment.
 
 > **Scope of this dev path.** The local `kind` setup exercises the
 > operator, key manager, CRD, webhook, and reconciler logic against a
@@ -21,7 +21,11 @@ Install the following tools before proceeding:
 - [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation) v0.20+
 - [kubectl](https://kubernetes.io/docs/tasks/tools/)
 - [helm](https://helm.sh/docs/intro/install/) v3.12+
-- [Docker](https://docs.docker.com/get-docker/) (or compatible container runtime)
+- [Docker](https://docs.docker.com/get-docker/) (or compatible container runtime) with the
+  [buildx](https://docs.docker.com/go/buildx/) plugin: the image builds use BuildKit
+  and stop without it. Docker Desktop includes it. With Colima and Homebrew's
+  `docker`, run `brew install docker-buildx`, then add the `cliPluginsExtraDirs`
+  entry from `brew info docker-buildx` to `~/.docker/config.json`
 - [Go](https://go.dev/doc/install) 1.26.10+ (the key manager, the `shared` module, the usage console and openmeter-setup require 1.26.10; the operator requires 1.24.5 - each builds with the version pinned in its own `go.mod`)
 
 ## 1. Clone the repo
@@ -64,8 +68,9 @@ before `make integration-up`.
 Dependency versions are pinned in `versions.env` at the repo root, which
 `dev/Makefile` reads. Override one for a single run with, for example,
 `make setup GIE_VERSION=%%pin:GIE_VERSION%%`. They move as a
-set: Envoy AI Gateway %%pin:AI_GATEWAY_VERSION%% uses Envoy Gateway %%pin:ENVOY_GATEWAY_VERSION%% and Gateway API
-%%pin:GATEWAY_API_VERSION%% (see the [compatibility matrix](https://aigateway.envoyproxy.io/docs/compatibility/)).
+set: Envoy AI Gateway %%pin:AI_GATEWAY_VERSION%% runs on Envoy Gateway %%pin:ENVOY_GATEWAY_VERSION%% and Gateway API
+%%pin:GATEWAY_API_VERSION%%, the versions the supported NIC release installs, so kind-dev tests the gateway
+NIC runs (see the [compatibility matrix](https://aigateway.envoyproxy.io/docs/compatibility/)).
 The Envoy proxy runs the patched image pinned as `ENVOY_PROXY_IMAGE` in
 `versions.env`, not Envoy Gateway's built-in one (see
 [Installation section 6.4](/installation/#64-run-a-patched-envoy-proxy-image)).
