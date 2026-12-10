@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
@@ -84,6 +86,12 @@ type TokenValidator interface {
 	ValidateToken(ctx context.Context, tokenString string) (map[string]interface{}, error)
 }
 
+// IdentityRecorder keeps each person's current groups and username (P17).
+// *identity.ConfigMapRecorder implements it.
+type IdentityRecorder interface {
+	Record(ctx context.Context, s identity.Seen) error
+}
+
 // AuthConfig configures the auth middleware.
 type AuthConfig struct {
 	// GroupsClaim is the JWT claim containing groups (default: "groups").
@@ -100,6 +108,12 @@ type AuthConfig struct {
 	// DevIdentity is the user injected into the request context when DevMode
 	// is on. Ignored when DevMode is false.
 	DevIdentity UserInfo
+	// Recorder, when set, is handed the sub, groups and username of every
+	// accepted token (P14, P17), a trusted client's included. A failed
+	// write is logged and never fails the request. Not used in DevMode.
+	Recorder IdentityRecorder
+	// Logger logs failed identity writes (default slog.Default()).
+	Logger *slog.Logger
 }
 
 // AuthMiddleware returns HTTP middleware that authenticates requests using a
@@ -109,6 +123,9 @@ type AuthConfig struct {
 func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 	if cfg.GroupsClaim == "" {
 		cfg.GroupsClaim = "groups"
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
 	return func(next http.Handler) http.Handler {
@@ -147,6 +164,7 @@ func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 			}
 
 			user := userInfoFromClaims(claims, cfg.GroupsClaim)
+			recordIdentity(r.Context(), cfg, user)
 			ctx := context.WithValue(r.Context(), userContextKey, user)
 			if tv, ok := cfg.Validator.(TrustedClassifier); ok {
 				if tc, ok := tv.AcceptedAsTrusted(claims); ok {
@@ -160,6 +178,20 @@ func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 			}
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+// recordIdentity hands an accepted token's identity to cfg.Recorder. The
+// username is UserInfo.Username, preferred_username or, without one, the
+// sub, the same name a key's creator is stored under, so a key with no
+// creator subject finds its owner by it. A token with no sub has no record.
+func recordIdentity(ctx context.Context, cfg AuthConfig, user *UserInfo) {
+	if cfg.Recorder == nil || user.Subject == "" {
+		return
+	}
+	err := cfg.Recorder.Record(ctx, identity.Seen{Subject: user.Subject, Username: user.Username, Groups: user.Groups})
+	if err != nil {
+		cfg.Logger.Error("recording identity failed", "subject", user.Subject, "error", err)
 	}
 }
 
