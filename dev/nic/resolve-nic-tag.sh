@@ -12,6 +12,7 @@
 # nebari_journeys helpers differ from the signatures pinned in
 # tests/journeys/tests_lib/test_nebari_journeys_api.py stops the run at that
 # guard, before any journey, and needs a suite change to run.
+
 set -euo pipefail
 
 if [ -n "${NIC_VERSION:-}" ]; then
