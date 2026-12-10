@@ -13,10 +13,10 @@
 #     first in every target; a refusal stops the target with the gate's
 #     message before any other call (this replaces the Slice 10 refusal);
 #   - an accepted release: the source check still runs, the pack file is the
-#     release-mode Application and the GIE file is at the commit, only
-#     mock-vllm is built, the access-log step and its refresh are skipped and
-#     recorded, and the record holds mode release:<version>, chart_revision the
-#     version and gie_revision the commit;
+#     release-mode Application, examples/ai-gateway-prereqs.yaml is applied as
+#     published, only mock-vllm is built, the access-log step and its refresh
+#     are skipped and recorded, and the record holds mode release:<version>,
+#     chart_revision the version and gie_revision GIE_VERSION of versions.env;
 #   - a plain run after a release run writes a record that holds only its own
 #     values (Design Risks row 40);
 #   - PACK_RELEASE needs a fresh cluster: `before` refuses, naming the cause
@@ -52,6 +52,7 @@ eq() { [ "$1" = "$2" ] || { echo "     got [$1], want [$2]" >&2; return 1; }; }
 
 SHA=0123456789abcdef0123456789abcdef01234567
 TAG="$SHA"
+GIE="$(sed -n 's/^GIE_VERSION=//p' "$repo/versions.env")"
 
 tree="$work/tree"
 mkdir -p "$tree/dev/nic" "$tree/tests/journeys/install" "$tree/examples" "$work/bin" "$work/home"
@@ -59,10 +60,10 @@ cp "$repo/dev/Makefile" "$tree/dev/Makefile"
 cp "$repo/versions.env" "$tree/versions.env"
 cp "$repo/dev/nic/nebari-pack.sh" "$repo/dev/nic/load-run-env.sh" "$repo/dev/nic/write-run-env.sh" \
   "$repo/dev/nic/render-pack-app.sh" "$tree/dev/nic/"
-cp "$repo/tests/journeys/install/pack-application.yaml" "$repo/tests/journeys/install/gie-crds-application.yaml" \
+cp "$repo/tests/journeys/install/pack-application.yaml" \
   "$repo/tests/journeys/install/pack-application-release.yaml" "$repo/tests/journeys/install/values-release.yaml" \
   "$tree/tests/journeys/install/"
-cp "$repo/examples/envoy-ai-gateway.yaml" "$repo/examples/envoy-gateway-overlay.yaml" \
+cp "$repo/examples/ai-gateway-prereqs.yaml" "$repo/examples/envoy-gateway-overlay.yaml" \
   "$repo/examples/usage-access-log.yaml" "$tree/examples/"
 printf 'project_name: llm-pack-test\ndomain: pack.test\n' >"$work/nic-config.yaml"
 run_dir="$tree/dev/.nebari"
@@ -152,8 +153,9 @@ check "release before: the source check still runs, with the Git repository and 
 check "release before: pack Application from the OCI chart at the version" \
   eq "$(yq '.spec.source.repoURL + " " + .spec.source.chart + " " + .spec.source.targetRevision' "$run_dir/pack-application.yaml")" \
   "quay.io/nebari/charts nebari-llm-serving 0.2.0"
-check "release before: GIE Application at the commit" \
-  eq "$(yq '.spec.source.targetRevision' "$run_dir/gie-crds-application.yaml")" "$SHA"
+check "release before: applies the AI Gateway prerequisites as published" \
+  grep -qxF "kubectl --context kind-llm-pack-test apply -f $tree/examples/ai-gateway-prereqs.yaml" "$log"
+check "release before: no GIE CRDs Application rendered" [ ! -e "$run_dir/gie-crds-application.yaml" ]
 check "release before: builds only mock-vllm" grep -qxE "build-images.sh $tree $TAG llm-pack-test [^ ]+ mock-vllm" "$log"
 check "release before: access-log entry skipped" bash -c "! grep -q '^add-access-log.sh' '$log'"
 check "release before: access-log refresh skipped" bash -c "! grep -q '^refresh-access-log.sh' '$log'"
@@ -162,7 +164,8 @@ check "release before: Keycloak group still made" grep -q '^keycloak-group.sh' "
 check "release before: says the access log is skipped" grep -q "skipped: access-log" "$work/out"
 check "release before: record mode" eq "$(jq -r .mode "$work/record.json")" "release:0.2.0"
 check "release before: record chart_revision is the version" eq "$(jq -r .chart_revision "$work/record.json")" "0.2.0"
-check "release before: record gie_revision is the commit" eq "$(jq -r .gie_revision "$work/record.json")" "$SHA"
+check "versions.env names a GIE_VERSION" [ -n "$GIE" ]
+check "release before: record gie_revision is GIE_VERSION" eq "$(jq -r .gie_revision "$work/record.json")" "$GIE"
 check "release before: record nic_tag" eq "$(jq -r .nic_tag "$work/record.json")" v0.19.0
 check "release before: record skipped names the access-log step" \
   bash -c "jq -e '[.skipped[] | select(test(\"access-log\"))] | length == 1' '$work/record.json' >/dev/null"
@@ -263,8 +266,9 @@ check "before: the source check comes next, with the template's repoURL and the 
 check "before: git rev-parse HEAD read once" eq "$(grep -c 'rev-parse HEAD' "$log")" 1
 check "before: rendered pack Application at the SHA" \
   eq "$(yq '.spec.source.targetRevision' "$run_dir/pack-application.yaml")" "$SHA"
-check "before: rendered GIE Application at the SHA" \
-  eq "$(yq '.spec.source.targetRevision' "$run_dir/gie-crds-application.yaml")" "$SHA"
+check "before: applies the AI Gateway prerequisites as published" \
+  grep -qxF "kubectl --context kind-llm-pack-test apply -f $tree/examples/ai-gateway-prereqs.yaml" "$log"
+check "before: no GIE CRDs Application rendered" [ ! -e "$run_dir/gie-crds-application.yaml" ]
 check "before: every kubectl call names the context" \
   bash -c "! grep '^kubectl ' '$log' | grep -v -- '--context kind-llm-pack-test'"
 check "before: the record is the last call" bash -c "tail -n1 '$log' | grep -q '^write-provision-record.sh kind-llm-pack-test '"
@@ -272,28 +276,37 @@ check "before: apply-pack-app.sh not called" bash -c "! grep -q '^apply-pack-app
 check "before: record mode" eq "$(jq -r .mode "$work/record.json")" working-tree
 check "before: record nic_tag" eq "$(jq -r .nic_tag "$work/record.json")" v0.19.0
 check "before: record chart_revision is the SHA" eq "$(jq -r .chart_revision "$work/record.json")" "$SHA"
-check "before: record gie_revision is the SHA" eq "$(jq -r .gie_revision "$work/record.json")" "$SHA"
+check "before: record gie_revision is GIE_VERSION" eq "$(jq -r .gie_revision "$work/record.json")" "$GIE"
 check "before: record images from build-images.sh" \
   eq "$(jq -r '.images["app=mock-provider"].reference' "$work/record.json")" "mock-vllm:$TAG"
 check "before: record lists the model-downloader deviation" \
   bash -c "jq -e '[.deviations[] | select(test(\"model-downloader\"))] | length == 1' '$work/record.json' >/dev/null"
 
-# --- a refused before removes the previous run's rendered files, so a
+# --- versions.env without GIE_VERSION: refused before the source check
+cp "$tree/versions.env" "$work/versions.env.bak"
+sed -i '/^GIE_VERSION=/d' "$tree/versions.env"
+run nebari-pack-before
+check "no GIE_VERSION: refused" [ "$rc" -ne 0 ]
+check "no GIE_VERSION: names it" grep -q "GIE_VERSION not found" "$work/out"
+check "no GIE_VERSION: no source check, nothing applied" bash -c "! grep -q -e '^check-source.sh' -e ' apply ' '$log'"
+cp "$work/versions.env.bak" "$tree/versions.env"
+run nebari-pack-before
+check "GIE_VERSION restored: before exits 0" [ "$rc" -eq 0 ]
+
+# --- a refused before removes the previous run's rendered file, so a
 # nebari-pack-apply on its own cannot apply the old commit's Application
-check "previous run left both rendered files" \
-  bash -c "[ -f '$run_dir/pack-application.yaml' ] && [ -f '$run_dir/gie-crds-application.yaml' ]"
+check "previous run left the rendered file" [ -f "$run_dir/pack-application.yaml" ]
 stub "$tree/dev/nic/check-source.sh" "echo check-source.sh \"\$*\" >>'$log'; echo 'check-source.sh: refused (1 finding(s))' >&2; exit 1"
 run nebari-pack-before
 check "refused before: fails" [ "$rc" -ne 0 ]
 check "refused before: the previous pack Application removed" [ ! -e "$run_dir/pack-application.yaml" ]
-check "refused before: the previous GIE CRDs Application removed" [ ! -e "$run_dir/gie-crds-application.yaml" ]
 run nebari-pack-apply
 check "apply after a refused before: refused" [ "$rc" -ne 0 ]
 check "apply after a refused before: names nebari-pack-before" grep -q "nebari-pack-before" "$work/out"
 check "apply after a refused before: nothing applied" bash -c "! grep -q '^apply-pack-app.sh' '$log'"
 
 # --- a failing source check stops the step before anything is rendered, built or applied
-rm -f "$run_dir/pack-application.yaml" "$run_dir/gie-crds-application.yaml"
+rm -f "$run_dir/pack-application.yaml"
 run nebari-pack
 check "source check refuses: nebari-pack fails" [ "$rc" -ne 0 ]
 check "source check refuses: only git and the check ran" \

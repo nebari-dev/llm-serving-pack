@@ -26,11 +26,11 @@
 # before its apply) is not refused: nothing of the pack is installed, and the
 # step rewrites the record. An accepted release changes `before` only: the source check still
 # runs; the pack file is rendered as the release-mode Application (the
-# published OCI chart at <version>, with the release chart's pinned images) and
-# the GIE file still at the commit; only mock-vllm is built; the access-log
-# step, its refresh and wait are skipped (Q79, Q97); the record says
-# release:<version>, chart_revision <version>, gie_revision the commit, and
-# lists what was skipped. `apply` applies it with the same apply-pack-app.sh
+# published OCI chart at <version>, with the release chart's pinned images);
+# only mock-vllm is built; the access-log step, its refresh and wait are
+# skipped (Q79, Q97); the record says release:<version>, chart_revision
+# <version>, gie_revision GIE_VERSION from versions.env, and lists what was
+# skipped. `apply` applies it with the same apply-pack-app.sh
 # step under the same Application name, so the plain `make nebari-pack` of
 # F13's upgrade step replaces its source in place (Q93) and rewrites the
 # record. `after` skips the mock provider when the record's mode is
@@ -38,12 +38,13 @@
 #
 # before: first removes the rendered files of an earlier run, so a refused or
 #   failed step leaves none for `apply`; reads HEAD once (`git rev-parse
-#   HEAD`: the chart revision, the GIE CRDs revision and the base of the
-#   image tag), runs the source check first
-#   against the repoURL of tests/journeys/install/pack-application.yaml (the
-#   one place the repository is named), renders the two Applications into
-#   dev/.nebari/, creates namespace llm-journeys, applies
-#   examples/envoy-ai-gateway.yaml and the GIE CRDs Application, commits the
+#   HEAD`: the chart revision and the base of the image tag), runs the source
+#   check first against the repoURL of
+#   tests/journeys/install/pack-application.yaml (the one place the repository
+#   is named), renders the pack Application into dev/.nebari/, creates
+#   namespace llm-journeys, applies the AI Gateway prerequisites
+#   examples/ai-gateway-prereqs.yaml as published (installation.md 4.1; its
+#   GIE CRDs Application reads upstream at GIE_VERSION), commits the
 #   envoy-gateway overlay and refreshes and waits on it, commits the
 #   access-log entry and refreshes and waits on it, makes sure the Keycloak
 #   group `llm` exists, builds and loads the six images, and writes the
@@ -56,8 +57,9 @@
 #   PassthroughModel CRD and operator are there (a bounded wait; when they do
 #   not come, it says so and does not apply it); then a bounded wait for the
 #   four Applications (Synced and Healthy, no operation Running or Terminating,
-#   no requested sync waiting, and the two rendered ones synced at their
-#   rendered targetRevision), printing their state and the recorded
+#   no requested sync waiting, the rendered pack Application synced at its
+#   rendered targetRevision, and the GIE CRDs Application last compared at
+#   the prerequisites file's targetRevision), printing their state and the recorded
 #   deviations, and exit 0 even when they have not converged (Q70: F1 judges
 #   it); then a bounded wait until Gateway envoy-gateway-system/nebari-gateway
 #   has the shared listeners llm-https and llm-internal-https, each with
@@ -95,7 +97,7 @@ release="${PACK_RELEASE:-}"
 KUBECTL=(kubectl --context "$NIC_CONTEXT")
 JOURNEYS_NS=llm-journeys
 pack_file="$run_dir/pack-application.yaml"
-gie_file="$run_dir/gie-crds-application.yaml"
+prereqs_file="$repo/examples/ai-gateway-prereqs.yaml"
 
 say() { echo "$me: $*"; }
 refuse() { echo "$me: $*" >&2; exit 1; }
@@ -136,25 +138,25 @@ release_needs_fresh_cluster() {
 }
 
 need_rendered() {
-  [ -f "$pack_file" ] && [ -f "$gie_file" ] ||
-    refuse "$pack_file or $gie_file not found; run make -C dev nebari-pack-before first"
+  [ -f "$pack_file" ] ||
+    refuse "$pack_file not found; run make -C dev nebari-pack-before first"
 }
 
 step_before() {
-  local sha repo_url gie_url tag collector_svc collector_ns work
-  # A previous run's rendered files go first, so a refused or failed step
+  local sha repo_url gie_revision tag collector_svc collector_ns work
+  # A previous run's rendered file goes first, so a refused or failed step
   # leaves none for nebari-pack-apply to apply at the old commit.
-  rm -f "$pack_file" "$gie_file"
+  rm -f "$pack_file"
   release_gate
   release_needs_fresh_cluster
   sha="$(git -C "$repo" rev-parse HEAD)"
   repo_url="$(yq '.spec.source.repoURL' "$install_dir/pack-application.yaml")"
-  gie_url="$(yq '.spec.source.repoURL' "$install_dir/gie-crds-application.yaml")"
-  [ "$gie_url" = "$repo_url" ] ||
-    refuse "the two Application templates name different repositories ($repo_url, $gie_url); the source check asks one"
+  # The GIE CRDs Application of the prerequisites file reads upstream at this
+  # tag (render-pins writes it from versions.env); the record carries it.
+  gie_revision="$(sed -n 's/^GIE_VERSION=//p' "$repo/versions.env")"
+  [ -n "$gie_revision" ] || refuse "GIE_VERSION not found in $repo/versions.env"
 
-  # The source check first: the GIE CRDs Application below already reads the
-  # commit from GitHub (Q94, Q95).
+  # The source check first, before anything is rendered or applied (Q94, Q95).
   timed "source check ($repo_url at $sha)" "$here/check-source.sh" "$repo" "$repo_url" "$sha"
 
   tag="$("$here/image-tag.sh" "$repo" "$sha")"
@@ -163,10 +165,9 @@ step_before() {
 
   "${KUBECTL[@]}" create namespace "$JOURNEYS_NS" --dry-run=client -o yaml | "${KUBECTL[@]}" apply -f - >/dev/null
 
-  # (1) Dependencies: the two AI Gateway Applications as published, then the
-  # GIE CRDs Application at the commit (installation.md 4.1).
-  "${KUBECTL[@]}" apply -f "$repo/examples/envoy-ai-gateway.yaml"
-  "${KUBECTL[@]}" apply -f "$gie_file"
+  # (1) Dependencies: the AI Gateway prerequisites as published
+  # (installation.md 4.1).
+  "${KUBECTL[@]}" apply -f "$prereqs_file"
 
   # (2) The two NIC-owned files (installation.md 6.1 to 6.3; usage.mdx).
   timed "envoy-gateway overlay" "$here/add-overlay.sh" "$NIC_GITOPS_DIR" envoy-gateway \
@@ -206,7 +207,7 @@ step_before() {
       "no GPU operator; models run the mock vLLM image"
       "mock provider for F9 (PassthroughModel mock-provider)"
       "model-downloader at its chart default"
-      "Applications applied with kubectl, not stored in pack-apps/ of the GitOps repo; the pack Application applied with a sync request as add-software-pack applies it; the GIE kustomization read from the pack repository, not the cluster-config repo"
+      "Applications applied with kubectl, not stored in pack-apps/ of the GitOps repo; the pack Application applied with a sync request as add-software-pack applies it"
     )
   else
     # The release chart's own pinned images; mock-vllm for the test's models.
@@ -218,7 +219,7 @@ step_before() {
       "platform.tls.clusterIssuer: nebari-ca-issuer"
       "storage class standard"
       "no GPU operator; models run the mock vLLM image (built from the commit, tag $tag, and loaded into kind)"
-      "Applications applied with kubectl, not stored in pack-apps/ of the GitOps repo; the pack Application applied with a sync request as add-software-pack applies it; the GIE kustomization read from the pack repository at the commit ($sha), not the cluster-config repo"
+      "Applications applied with kubectl, not stored in pack-apps/ of the GitOps repo; the pack Application applied with a sync request as add-software-pack applies it"
     )
   fi
 
@@ -226,9 +227,9 @@ step_before() {
   if [ -n "$NIC_VERSION_OVERRIDE" ]; then
     deviations+=("NIC_VERSION=$NIC_VERSION_OVERRIDE (override of the latest NIC release)")
   fi
-  jq -n --arg mode "$mode" --arg nic_tag "$NIC_TAG" --arg chart "$chart_revision" --arg sha "$sha" \
+  jq -n --arg mode "$mode" --arg nic_tag "$NIC_TAG" --arg chart "$chart_revision" --arg gie "$gie_revision" \
     --slurpfile images "$work/images.json" --argjson skipped "$(jq -n '$ARGS.positional' --args ${skipped[@]+"${skipped[@]}"})" \
-    '{mode: $mode, nic_tag: $nic_tag, chart_revision: $chart, gie_revision: $sha,
+    '{mode: $mode, nic_tag: $nic_tag, chart_revision: $chart, gie_revision: $gie,
       deviations: $ARGS.positional, skipped: $skipped, images: $images[0]}' \
     --args "${deviations[@]}" >"$work/record.json"
   "$repo/dev/write-provision-record.sh" "$NIC_CONTEXT" "$work/record.json"
@@ -304,19 +305,28 @@ mock_provider() {
   say "mock provider applied in $ns ($mock_image), CA ConfigMap mock-provider-ca"
 }
 
-# NAME=WANT...: one line per Application: name sync health phase revision
-# want-revision pending. WANT is the revision it must be synced at, empty for
-# any; pending is "yes" while a requested sync operation (`.operation`) has not
+# NAME=WANT=WANT_COMPARED...: one line per Application: name sync health
+# phase revision want-revision compared want-compared pending. WANT is the
+# revision it must be synced at (status.sync.revision), empty for any;
+# WANT_COMPARED the targetRevision Argo CD must have compared last
+# (status.sync.comparedTo.source.targetRevision), empty for any: a Git tag
+# syncs at the commit it resolves to, and after `kubectl apply` moves the tag
+# the status reads Synced for the old one until Argo CD compares again.
+# pending is "yes" while a requested sync operation (`.operation`) has not
 # been taken up.
 app_states() {
-  local arg
+  local arg name want want_compared
   for arg in "$@"; do
-    "${KUBECTL[@]}" -n argocd get application "${arg%%=*}" -o json 2>/dev/null |
-      jq -r --arg want "${arg#*=}" \
+    IFS='=' read -r name want want_compared <<<"$arg"
+    "${KUBECTL[@]}" -n argocd get application "$name" -o json 2>/dev/null |
+      jq -r --arg want "$want" --arg want_compared "$want_compared" \
         '[.metadata.name, (.status.sync.status // "-"), (.status.health.status // "-"),
           (.status.operationState.phase // "-"), (.status.sync.revision // "-"),
-          (if $want == "" then "-" else $want end), (if .operation then "yes" else "no" end)] | @tsv' ||
-      printf '%s\tNotFound\t-\t-\t-\t-\tno\n' "${arg%%=*}"
+          (if $want == "" then "-" else $want end),
+          (.status.sync.comparedTo.source.targetRevision // "-"),
+          (if $want_compared == "" then "-" else $want_compared end),
+          (if .operation then "yes" else "no" end)] | @tsv' ||
+      printf '%s\tNotFound\t-\t-\t-\t-\t-\t-\tno\n' "$name"
   done
 }
 
@@ -356,7 +366,8 @@ wait_shared_listeners() {
 step_after() {
   release_gate
   need_rendered
-  local ns release_name mock_image mode timeout="${NEBARI_PACK_WAIT_TIMEOUT:-600}" start apps=() app states
+  local ns release_name mock_image mode timeout="${NEBARI_PACK_WAIT_TIMEOUT:-600}" start apps=() states
+  local prereq_names gie_target pack_app name
   ns="$(yq '.spec.destination.namespace' "$pack_file")"
   release_name="$(yq '.spec.source.helm.releaseName' "$pack_file")"
   [[ "$ns" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || refuse "pack namespace '$ns' in $pack_file is not a DNS label"
@@ -375,18 +386,31 @@ step_after() {
 
   # Bounded wait for the Applications; report, never fail (Q70). Converged:
   # Synced and Healthy, no operation Running or Terminating and no requested
-  # sync waiting, and the two rendered Applications synced at their rendered
-  # targetRevision. On a re-run at a new commit the status still reads Synced
-  # and Healthy for the previous revision until Argo CD has compared again.
-  # A read loop, not mapfile: macOS ships bash 3.2, which has no mapfile.
-  while IFS= read -r app || [ -n "$app" ]; do apps+=("$app"); done < <(yq -N '.metadata.name + "="' "$repo/examples/envoy-ai-gateway.yaml")
-  apps+=("$(yq '.metadata.name + "=" + .spec.source.targetRevision' "$gie_file")"
-    "$(yq '.metadata.name + "=" + .spec.source.targetRevision' "$pack_file")")
+  # sync waiting, the rendered pack Application synced at its rendered
+  # targetRevision, and the GIE CRDs Application last compared at the
+  # prerequisites file's targetRevision (a tag: Argo CD reports it synced at
+  # the commit the tag resolves to, so the tag is checked against
+  # status.sync.comparedTo). On a re-run at a new commit or GIE_VERSION the
+  # status still reads Synced and Healthy for the previous revision until
+  # Argo CD has compared again. The two AI Gateway Applications have no wanted
+  # revision. Each read is a plain assignment, so a yq failure fails the step.
+  prereq_names="$(yq -N '.metadata.name' "$prereqs_file")"
+  gie_target="$(yq 'select(.metadata.name == "gateway-api-inference-extension") | .spec.source.targetRevision' "$prereqs_file")"
+  [ -n "$gie_target" ] || refuse "$prereqs_file has no gateway-api-inference-extension Application with a targetRevision"
+  pack_app="$(yq '.metadata.name + "=" + .spec.source.targetRevision + "="' "$pack_file")"
+  while IFS= read -r name; do
+    if [ "$name" = gateway-api-inference-extension ]; then
+      apps+=("$name==$gie_target")
+    else
+      apps+=("$name==")
+    fi
+  done <<<"$prereq_names"
+  apps+=("$pack_app")
   start=$SECONDS
   while :; do
     states="$(app_states "${apps[@]}")"
     if ! awk -F'\t' '$2 != "Synced" || $3 != "Healthy" || $4 == "Running" || $4 == "Terminating" ||
-        ($6 != "-" && $5 != $6) || $7 != "no" { bad = 1 } END { exit bad }' <<<"$states"; then
+        ($6 != "-" && $5 != $6) || ($8 != "-" && $7 != $8) || $9 != "no" { bad = 1 } END { exit bad }' <<<"$states"; then
       if [ $((SECONDS - start)) -ge "$timeout" ]; then
         say "Applications NOT converged within ${timeout}s; exiting 0, F1 reports it (Q70):"
         break
@@ -397,7 +421,7 @@ step_after() {
     say "Applications Synced and Healthy after $((SECONDS - start))s:"
     break
   done
-  { printf 'NAME\tSYNC\tHEALTH\tOPERATION\tREVISION\tWANT\tSYNC-REQUESTED\n'; printf '%s\n' "$states"; } |
+  { printf 'NAME\tSYNC\tHEALTH\tOPERATION\tREVISION\tWANT\tCOMPARED\tWANT-COMPARED\tSYNC-REQUESTED\n'; printf '%s\n' "$states"; } |
     column -t -s $'\t' | sed 's/^/  /'
   "${KUBECTL[@]}" -n "$ns" get passthroughmodel,llmmodel 2>/dev/null | sed 's/^/  /' || true
 

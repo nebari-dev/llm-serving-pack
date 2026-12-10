@@ -5,9 +5,9 @@
 # empty and the guarded branch is never taken.
 #
 # CHART_VERSION is AI_GATEWAY_VERSION from versions.env, the same pin the
-# example is rendered from. Keep VALUES in sync with
-# examples/envoy-ai-gateway.yaml; the docs test suite enforces that, it is not
-# left to reviewer diligence.
+# example is rendered from. Keep VALUES in sync with the envoy-ai-gateway
+# Application of examples/ai-gateway-prereqs.yaml; the docs test suite
+# enforces that, it is not left to reviewer diligence.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -1,9 +1,0 @@
-# Generated from operator/cmd/render-pins/templates/gie-kustomization.yaml.tmpl, do not edit.
-# The Gateway API Inference Extension CRDs at GIE_VERSION, read by the journey
-# install's GIE CRDs Application (tests/journeys/install/gie-crds-application.yaml)
-# from the pack repository at the commit under test. Same content as the
-# kustomization of docs/src/content/docs/installation.md section 4.1.
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.5.0/manifests.yaml

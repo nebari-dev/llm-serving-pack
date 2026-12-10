@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Tests for dev/nic/render-pack-app.sh, which renders the journey pack
-# Application and the GIE CRDs Application into the run directory (spec Test
-# approach row "Journey pack Application and GIE CRDs Application"; Q93, Q95).
+# Application into the run directory (spec Test approach row "Journey pack
+# Application and GIE CRDs Application"; Q93, Q95). The GIE CRDs Application
+# is no longer rendered: nebari-pack.sh applies examples/ai-gateway-prereqs.yaml
+# as published.
 #
 #   bash dev/nic/tests/test-render-pack-app.sh
 #
@@ -37,9 +39,8 @@ out="$work/out"
 rc=$?
 check "render: exit 0" [ "$rc" -eq 0 ]
 pack="$out/pack-application.yaml"
-gie="$out/gie-crds-application.yaml"
-check "both files land in the given directory" [ -f "$pack" ] && [ -f "$gie" ]
-check "nothing else lands in the given directory" eq "$(ls "$out" | tr '\n' ' ')" "gie-crds-application.yaml pack-application.yaml "
+check "the pack file lands in the given directory" [ -f "$pack" ]
+check "nothing else lands in the given directory" eq "$(ls "$out" | tr '\n' ' ')" "pack-application.yaml "
 
 # --- the pack Application: the add-software-pack input rules
 check "pack: exactly one document" eq "$(yq ea '[.] | length' "$pack")" "1"
@@ -99,24 +100,11 @@ section_yaml() { # section_yaml "### 8.1"
   ' "$docs" | sed -E 's/%%pin:[A-Z_]+%%/pin/g'
 }
 section_yaml "### 8.1" | yq 'select(.metadata.name == "nebari-llm-serving")' >"$work/doc-pack.yaml"
-section_yaml "### 4.1" | yq 'select(.metadata.name == "gateway-api-inference-extension")' >"$work/doc-gie.yaml"
 same_as_doc() { # same_as_doc FILE DOCFILE EXPR
   eq "$(yq -o json -I0 "$3" "$1")" "$(yq -o json -I0 "$3" "$2")"
 }
 for expr in .metadata .spec.project .spec.destination .spec.syncPolicy .spec.source.helm.releaseName; do
   check "pack: $expr as installation.md 8.1" same_as_doc "$pack" "$work/doc-pack.yaml" "$expr"
-done
-
-# --- the GIE CRDs Application
-check "gie: exactly one document" eq "$(yq ea '[.] | length' "$gie")" "1"
-check "gie: kind Application" eq "$(yq '.kind' "$gie")" "Application"
-check "gie: targetRevision is the same commit" eq "$(yq '.spec.source.targetRevision' "$gie")" "$sha"
-check "gie: source is the pack repository" eq "$(yq '.spec.source.repoURL' "$gie")" "$repo_url"
-check "gie: path tests/journeys/install/gie" eq "$(yq '.spec.source.path' "$gie")" "tests/journeys/install/gie"
-check "gie: kustomization exists at that path" [ -f "$repo/tests/journeys/install/gie/kustomization.yaml" ]
-check "gie: no placeholder left" bash -c "! grep -q '%%' '$gie'"
-for expr in .metadata .spec.project .spec.destination .spec.syncPolicy; do
-  check "gie: $expr as installation.md 4.1" same_as_doc "$gie" "$work/doc-gie.yaml" "$expr"
 done
 
 # --- the chart renders with these values (the template stays installable)
@@ -130,7 +118,6 @@ fi
 # --- the same inputs give the same bytes
 "$render" "$sha" "$domain" "$tag" "$work/out2" >/dev/null 2>&1
 check "same inputs, same bytes (pack)" cmp -s "$pack" "$work/out2/pack-application.yaml"
-check "same inputs, same bytes (gie)" cmp -s "$gie" "$work/out2/gie-crds-application.yaml"
 cp "$pack" "$work/pack.first"
 "$render" "$sha" "$domain" "$tag" "$out" >/dev/null 2>&1
 check "re-render into the same directory: same bytes" cmp -s "$work/pack.first" "$pack"
@@ -141,7 +128,7 @@ refused() { # refused NAME SHA DOMAIN TAG
   "$render" "$2" "$3" "$4" "$d" >"$work/log" 2>&1
   local r=$?
   check "$1: refused" [ "$r" -ne 0 ]
-  check "$1: nothing written" bash -c "[ ! -e '$d/pack-application.yaml' ] && [ ! -e '$d/gie-crds-application.yaml' ]"
+  check "$1: nothing written" bash -c "[ ! -e '$d/pack-application.yaml' ]"
 }
 refused "empty revision" "" "$domain" "$tag"
 refused "branch name as revision" "main" "$domain" "$tag"
@@ -155,20 +142,19 @@ check "two arguments: usage error (exit 2)" [ "$?" -eq 2 ]
 
 # --- a refused re-render removes the files an earlier render left
 "$render" "" "$domain" "$tag" "$out" >/dev/null 2>&1
-check "refused re-render leaves no stale file" bash -c "[ ! -e '$pack' ] && [ ! -e '$gie' ]"
+check "refused re-render leaves no stale file" bash -c "[ ! -e '$pack' ]"
 
 # --- PACK_RELEASE mode (Q79, Q93, Q95): a fifth argument, the release
 # version, makes the pack file the release-mode Application (the published OCI
 # chart at that version, as installation.md 8.1) with the minimal release
-# values; the GIE file is still at the commit.
+# values.
 version="0.2.0"
 rel="$work/rel"
 "$render" "$sha" "$domain" "$tag" "$rel" "$version" >"$work/log" 2>&1
 rc=$?
 check "release: exit 0" [ "$rc" -eq 0 ] || sed 's/^/     out: /' "$work/log" >&2
 rpack="$rel/pack-application.yaml"
-rgie="$rel/gie-crds-application.yaml"
-check "release: both files, nothing else" eq "$(ls "$rel" 2>/dev/null | tr '\n' ' ')" "gie-crds-application.yaml pack-application.yaml "
+check "release: the pack file, nothing else" eq "$(ls "$rel" 2>/dev/null | tr '\n' ' ')" "pack-application.yaml "
 check "release: pack exactly one document" eq "$(yq ea '[.] | length' "$rpack")" "1"
 check "release: pack kind Application" eq "$(yq '.kind' "$rpack")" "Application"
 check "release: pack one spec.source, no spec.sources" eq "$(yq '.spec.source | type' "$rpack")/$(yq '.spec | has("sources")' "$rpack")" "!!map/false"
@@ -208,8 +194,6 @@ chart_paths="$(yq -o json '.' "$repo/charts/nebari-llm-serving/values.yaml" |
 unknown="$(yq -o json '.' "$work/rvalues.yaml" | jq -r 'paths(scalars) | map(tostring) | join(".")' |
   sort -u | comm -23 - <(printf '%s\n' "$chart_paths"))"
 check "release values: every key is a chart value" eq "$unknown" ""
-check "release: GIE file at the commit, not the release" eq "$(yq '.spec.source.targetRevision' "$rgie")" "$sha"
-check "release: GIE file the same as the working-tree render" cmp -s "$rgie" "$work/out2/gie-crds-application.yaml"
 if helm template nebari-llm-serving "$repo/charts/nebari-llm-serving" \
   --namespace "$(yq '.spec.destination.namespace' "$rpack")" -f "$work/rvalues.yaml" >/dev/null 2>"$work/helm.err"; then
   pass "release: the chart at this commit renders with the release values"
@@ -223,7 +207,7 @@ refused_release() { # refused_release NAME VERSION
   "$render" "$sha" "$domain" "$tag" "$d" "$2" >"$work/log" 2>&1
   local r=$?
   check "$1: refused (exit 1)" [ "$r" -eq 1 ]
-  check "$1: nothing written" bash -c "[ ! -e '$d/pack-application.yaml' ] && [ ! -e '$d/gie-crds-application.yaml' ]"
+  check "$1: nothing written" bash -c "[ ! -e '$d/pack-application.yaml' ]"
 }
 refused_release "release version with a v prefix" "v0.2.0"
 refused_release "release version with a slash" "0.2/0"
@@ -232,7 +216,7 @@ refused_release "release version a branch name" "main"
 check "six arguments: usage error (exit 2)" [ "$?" -eq 2 ]
 # A refused release render removes what an earlier render left.
 "$render" "$sha" "$domain" "$tag" "$rel" "v0.2.0" >/dev/null 2>&1
-check "refused release re-render leaves no stale file" bash -c "[ ! -e '$rpack' ] && [ ! -e '$rgie' ]"
+check "refused release re-render leaves no stale file" bash -c "[ ! -e '$rpack' ]"
 
 # --- nothing is written under tests/journeys/install
 check "tests/journeys/install unchanged" eq "$(snapshot)" "$before"

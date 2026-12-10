@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Make a committed envoy-gateway overlay take effect on a NIC cluster
-# (spec Q95, Q97, Q102; installation.md 4.2, 5.2 and 6.1 to 6.3).
+# (spec Q95, Q97, Q102; installation.md 5.1, 5.2 and 6.1 to 6.3).
 #
 #   dev/nic/refresh-envoy-gateway.sh <kube-context>
 #
@@ -9,7 +9,7 @@
 #   1. sets argocd.argoproj.io/refresh=hard on NIC's Application envoy-gateway
 #      (6.1), so Argo CD reads the commit while the verb waits, and prints the
 #      Application's operation phase and retryCount (Design Risks row 37);
-#   2. waits until the CRDs of installation.md 4.2 are Established;
+#   2. waits until the CRDs of installation.md 5.1 are Established;
 #   3. waits until the rollout of deployment ai-gateway-controller in
 #      envoy-ai-gateway-system has finished (5.2);
 #   4. waits until the key envoy-gateway.yaml of ConfigMap envoy-gateway-config
@@ -45,7 +45,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 overlay="$(cd "$here/../.." && pwd)/examples/envoy-gateway-overlay.yaml"
 want=$(yq '.config.envoyGateway.extensionManager.service.fqdn | .hostname + ":" + (.port | tostring)' "$overlay")
 
-# installation.md 4.2: the aigateway.envoyproxy.io CRDs it lists, and the GIE
+# installation.md 5.1: the aigateway.envoyproxy.io CRDs it lists, and the GIE
 # InferencePool CRD.
 crds=(
   aigatewayroutes.aigateway.envoyproxy.io

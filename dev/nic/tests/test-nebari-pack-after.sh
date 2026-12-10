@@ -10,8 +10,9 @@
 #   - the Applications are waited on with a bound, their state and the
 #     recorded deviations printed, and the step exits 0 converged or not;
 #   - converged needs, besides Synced and Healthy, no operation Running and no
-#     sync operation waiting, and the two rendered Applications synced at
-#     their rendered targetRevision (a re-run at a new commit);
+#     sync operation waiting, and the rendered pack Application synced at
+#     its rendered targetRevision (a re-run at a new commit); the Applications
+#     of examples/ai-gateway-prereqs.yaml have no wanted revision;
 #   - a record without the mock image is refused;
 #   - a record in release:<version> mode (PACK_RELEASE) skips the mock
 #     provider and still waits on the Applications.
@@ -37,10 +38,11 @@ tree="$work/tree"
 mkdir -p "$tree/dev/nic" "$tree/tests/journeys/install" "$tree/examples" "$work/bin" "$work/home"
 cp "$repo/dev/nic/nebari-pack.sh" "$repo/dev/nic/load-run-env.sh" "$repo/dev/nic/write-run-env.sh" \
   "$repo/dev/nic/render-pack-app.sh" "$tree/dev/nic/"
-cp "$repo/tests/journeys/install/pack-application.yaml" "$repo/tests/journeys/install/gie-crds-application.yaml" \
+cp "$repo/tests/journeys/install/pack-application.yaml" \
   "$repo/tests/journeys/install/pack-application-release.yaml" "$repo/tests/journeys/install/values-release.yaml" \
   "$repo/tests/journeys/install/mock-provider.yaml.tmpl" "$tree/tests/journeys/install/"
-cp "$repo/examples/envoy-ai-gateway.yaml" "$tree/examples/"
+cp "$repo/examples/ai-gateway-prereqs.yaml" "$tree/examples/"
+GIE_TAG="$(yq 'select(.metadata.name == "gateway-api-inference-extension") | .spec.source.targetRevision' "$tree/examples/ai-gateway-prereqs.yaml")"
 printf 'project_name: llm-pack-test\ndomain: pack.test\n' >"$work/nic-config.yaml"
 run_dir="$tree/dev/.nebari"
 "$tree/dev/nic/write-run-env.sh" v0.19.0 "$work/nic-config.yaml" "$run_dir" >/dev/null
@@ -85,7 +87,10 @@ case "\$args" in
     # PACK_APP_REV: the pack Application's synced revision (a release version).
     [ "\$name" = nebari-llm-serving ] && [ -n "\${PACK_APP_REV:-}" ] && rev="\$PACK_APP_REV"
     op=; [ "\$name" = "\${PENDING_OP_APP:-}" ] && op=',"operation":{"sync":{}}'
-    printf '{"metadata":{"name":"%s"},"status":{"sync":{"status":"Synced","revision":"%s"},"health":{"status":"%s"},"operationState":{"phase":"%s"}}%s}' "\$name" "\$rev" "\${HEALTH:-Healthy}" "\${PHASE:-Succeeded}" "\$op" ;;
+    # The targetRevision Argo CD last compared: the GIE tag of the prerequisites
+    # file for the GIE CRDs Application unless GIE_COMPARED says otherwise.
+    cmp=; [ "\$name" = gateway-api-inference-extension ] && cmp="\${GIE_COMPARED-$GIE_TAG}"
+    printf '{"metadata":{"name":"%s"},"status":{"sync":{"status":"Synced","revision":"%s","comparedTo":{"source":{"targetRevision":"%s"}}},"health":{"status":"%s"},"operationState":{"phase":"%s"}}%s}' "\$name" "\$rev" "\$cmp" "\${HEALTH:-Healthy}" "\${PHASE:-Succeeded}" "\$op" ;;
 esac
 exit 0
 STUB
@@ -133,13 +138,26 @@ check "not converged: prints the state" grep -q "Progressing" "$work/out"
 # --- a re-run at a new commit, before Argo CD has caught up: Synced and
 # Healthy for the previous revision, or with the sync still running or not yet
 # taken up, is not converged
-for app in nebari-llm-serving gateway-api-inference-extension; do
-  after STALE_APP="$app"
-  check "$app synced at another revision: exit 0" [ "$rc" -eq 0 ]
-  check "$app synced at another revision: NOT converged" grep -q "NOT converged" "$work/out"
-done
+after STALE_APP=nebari-llm-serving
+check "nebari-llm-serving synced at another revision: exit 0" [ "$rc" -eq 0 ]
+check "nebari-llm-serving synced at another revision: NOT converged" grep -q "NOT converged" "$work/out"
 after STALE_APP=envoy-ai-gateway
 check "an AI Gateway Application at its own chart revision: converged" grep -q "Synced and Healthy" "$work/out"
+# Argo CD reports the GIE tag as the commit it resolves to, so the GIE CRDs
+# Application has no wanted revision in this wait.
+after STALE_APP=gateway-api-inference-extension
+check "the GIE CRDs Application at the commit its tag resolves to: converged" grep -q "Synced and Healthy" "$work/out"
+# A GIE_VERSION bump on a re-used cluster: kubectl apply moved the tag, but
+# Argo CD has not compared since and still reads Synced for the old tag.
+check "the prerequisites file names a GIE tag" [ -n "$GIE_TAG" ]
+after GIE_COMPARED=v0.0.1-old
+check "GIE targetRevision changed, comparedTo still the old tag: exit 0" [ "$rc" -eq 0 ]
+check "GIE targetRevision changed, comparedTo still the old tag: NOT converged" grep -q "NOT converged" "$work/out"
+check "GIE targetRevision changed, comparedTo still the old tag: prints the old tag" grep -q "v0.0.1-old" "$work/out"
+after GIE_COMPARED=
+check "GIE never compared: NOT converged" grep -q "NOT converged" "$work/out"
+after GIE_COMPARED="$GIE_TAG"
+check "GIE comparedTo equals the tag: converged" grep -q "Synced and Healthy" "$work/out"
 after PHASE=Running
 check "operation Running: NOT converged" grep -q "NOT converged" "$work/out"
 check "operation Running: prints the phase" grep -q "Running" "$work/out"

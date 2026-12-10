@@ -352,7 +352,7 @@ GenAI metrics, so the tracing journey (`make tracing-e2e`) can read them (epic
 #315). It applies a stand-in collector, `dev/manifests/tracing-collector.yaml`,
 as Service `opentelemetry-collector` in namespace `monitoring`: the same name and
 ports (`:4317`, `:4318`) as the collector NIC runs, so the OTLP endpoint in
-`examples/envoy-ai-gateway.yaml` works unchanged. It writes everything it
+`examples/ai-gateway-prereqs.yaml` works unchanged. It writes everything it
 receives to its own log (every span, and of the metrics only the
 `gen_ai.client.token.usage` data points of token type `input`, so the log stays
 small enough that Kubernetes does not rotate a span out of it mid-test). Then it upgrades the `aieg` Helm release with the
@@ -507,9 +507,9 @@ target of its own (CI runs the first and the last around `add-software-pack`):
 - `make nebari-pack-before`: removes the rendered files of an earlier run
   (so a refused run leaves nothing for `make nebari-pack-apply` to apply),
   the source check (below), then renders the pack
-  Application and the GIE CRDs Application at `HEAD` into `dev/.nebari/`;
-  applies the AI Gateway Applications (`examples/envoy-ai-gateway.yaml`) and
-  the GIE CRDs Application; commits the envoy-gateway values overlay and the
+  Application at `HEAD` into `dev/.nebari/`;
+  applies the AI Gateway prerequisites (`examples/ai-gateway-prereqs.yaml`,
+  as published, the same file the installation guide applies); commits the envoy-gateway values overlay and the
   access-log entry to `~/.nic/gitops/llm-nebari` (only when they changed,
   unsigned, as `llm-serving-pack journeys <journeys@nebari.invalid>`, so no
   git identity of yours is needed),
@@ -526,9 +526,9 @@ target of its own (CI runs the first and the last around `add-software-pack`):
 - `make nebari-pack-after`: once the pack's namespace and operator are up,
   deploys the mock provider and its PassthroughModel; then waits (up to
   `NEBARI_PACK_WAIT_TIMEOUT`, 600 s) for the Applications to be Synced and
-  Healthy with no sync still running or requested, and the pack and GIE CRDs
-  Applications synced at the rendered commit (on a second run at a new
-  commit, Argo CD reports the old commit as Synced for a while), and prints
+  Healthy with no sync still running or requested, and the pack Application
+  synced at the rendered commit (on a second run at a new commit, Argo CD
+  reports the old commit as Synced for a while), and prints
   their state and the deviations. It exits 0 even when they have not converged:
   the journey suite's F1 reports that. It then waits (up to
   `NEBARI_PACK_LISTENER_TIMEOUT`, 300 s) for the Gateway's shared listeners

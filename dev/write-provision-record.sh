@@ -11,8 +11,9 @@
 #   chart_revision  string: the targetRevision the journey pack Application
 #               is rendered with (the full commit SHA in working-tree mode);
 #               empty on kind-dev, which installs no chart
-#   gie_revision    string: the commit written into the GIE CRDs Application
-#               (a full commit SHA); empty on kind-dev
+#   gie_revision    string: the targetRevision of the GIE CRDs Application of
+#               examples/ai-gateway-prereqs.yaml (the GIE_VERSION tag of
+#               versions.env); empty on kind-dev
 #   deviations  list of strings
 #   skipped     list of strings
 #   images      object: pod label selector -> {"reference", "id", "repo_digests"}
