@@ -122,8 +122,16 @@ func main() {
 		}
 	}()
 
+	// The record of each person's current groups and username (P17): the
+	// auth middleware writes it, the key-owner lookup reads it.
+	var names identity.Recorder
+	if identitiesConfigMap != "" {
+		names = identity.NewConfigMapRecorder(k8sClient, apiKeysNamespace, identitiesConfigMap, time.Now)
+		logger.Info("recording current groups and usernames", "configMap", apiKeysNamespace+"/"+identitiesConfigMap)
+	}
+
 	startCustomerSync(ctx, secretsMgr, logger)
-	startIdentityLookup(ctx, secretsMgr, logger)
+	startIdentityLookup(ctx, secretsMgr, names, logger)
 
 	// 7. Start audit if userinfo URL is configured.
 	if oidcUserinfoURL != "" {
@@ -145,10 +153,7 @@ func main() {
 		GroupsClaim: groupsClaim,
 		DevMode:     devMode,
 		Logger:      logger,
-	}
-	if identitiesConfigMap != "" {
-		authConfig.Recorder = identity.NewConfigMapRecorder(k8sClient, apiKeysNamespace, identitiesConfigMap, time.Now)
-		logger.Info("recording current groups and usernames", "configMap", apiKeysNamespace+"/"+identitiesConfigMap)
+		Recorder:    names,
 	}
 	var validator *oidc.Validator
 	if devMode {
