@@ -21,6 +21,8 @@ export interface RawModelInfo {
   Groups: string[] | null;
   Passthrough: boolean;
   Provider: string;
+  /** Model ids this entry serves: an LLMModel's name, or a PassthroughModel's declared ids. */
+  Models?: string[];
 }
 
 /** Normalized model the UI works with. */
