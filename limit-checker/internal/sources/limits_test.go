@@ -1,13 +1,20 @@
 package sources
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -188,4 +195,99 @@ func TestLimitsMalformedFirst(t *testing.T) {
 			waitFor(t, l, want, func(s limits.Set, err error) bool { return err == nil && setJSON(t, s) == want })
 		})
 	}
+}
+
+// scriptedClient answers List from a script (true: an empty list, false: an
+// error) and records when each List came. A Watch after a good List ends at
+// once, so that round counts as a success.
+type scriptedClient struct {
+	client.WithWatch
+	script []bool
+	calls  []time.Time
+}
+
+func (s *scriptedClient) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	ok := len(s.calls) < len(s.script) && s.script[len(s.calls)]
+	s.calls = append(s.calls, time.Now())
+	if !ok {
+		return errors.New("apiserver unavailable")
+	}
+	list.(*corev1.ConfigMapList).ResourceVersion = "1"
+	return nil
+}
+
+func (s *scriptedClient) Watch(context.Context, client.ObjectList, ...client.ListOption) (watch.Interface, error) {
+	w := watch.NewFake()
+	w.Stop()
+	return w, nil
+}
+
+// A failing list or watch is retried after 1s, doubling to 30s, and the
+// wait goes back to 1s after a round that succeeds. Each failure is logged
+// once.
+func TestLimitsRunBackoff(t *testing.T) {
+	tests := []struct {
+		name      string
+		script    []bool // List outcomes; past the end, every List fails
+		wantGaps  []time.Duration
+		wantWarns int
+	}{
+		{
+			name:      "failures double to the cap",
+			wantGaps:  secs(1, 2, 4, 8, 16, 30, 30),
+			wantWarns: 7,
+		},
+		{
+			name:      "a success resets the wait",
+			script:    []bool{false, false, false, true, false, false},
+			wantGaps:  secs(1, 2, 4, 1, 1, 2),
+			wantWarns: 5,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			synctest.Test(t, func(t *testing.T) {
+				c := &scriptedClient{script: tt.script}
+				l := NewLimits(c, testNS, testName)
+				ctx, cancel := context.WithCancel(context.Background())
+				done := make(chan struct{})
+				go func() { defer close(done); l.Run(ctx) }()
+
+				var total time.Duration
+				for _, g := range tt.wantGaps {
+					total += g
+				}
+				time.Sleep(total + 500*time.Millisecond)
+				synctest.Wait()
+				cancel()
+				<-done
+
+				var gaps []time.Duration
+				for i := 1; i < len(c.calls); i++ {
+					gaps = append(gaps, c.calls[i].Sub(c.calls[i-1]))
+				}
+				if !slices.Equal(gaps, tt.wantGaps) {
+					t.Errorf("gaps between lists = %v, want %v", gaps, tt.wantGaps)
+				}
+				// The last list fails, and its warning is written before
+				// the wait that cancel ends.
+				if n := strings.Count(buf.String(), "limits watch failed"); n != tt.wantWarns+1 {
+					t.Errorf("warnings = %d, want %d:\n%s", n, tt.wantWarns+1, buf.String())
+				}
+			})
+		})
+	}
+}
+
+func secs(s ...int) []time.Duration {
+	out := make([]time.Duration, len(s))
+	for i, v := range s {
+		out[i] = time.Duration(v) * time.Second
+	}
+	return out
 }
