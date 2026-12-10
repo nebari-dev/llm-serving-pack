@@ -126,13 +126,13 @@ def _collected_for(target: str, feature: str) -> list[str]:
 
 @pytest.mark.parametrize("target", ["kind-dev", "nebari"])
 def test_f10_request_counts_and_tokens_are_separate_tests(target):
-    """Request counts have a test of their own that no known failure covers; only the token test carries #308."""
+    """Request counts and tokens are separate tests, and no known failure covers either."""
     collected = _collected_for(target, "F10")
     assert F10_REQUESTS_TEST in collected and F10_TOKENS_TEST in collected
     assert "journeys/test_usage.py::test_usage_recorded_per_user_and_team" not in collected
     listed = {entry.test for entry in load_known_failures(FEATURES_TOML)}
     assert F10_REQUESTS_TEST not in listed
-    assert F10_TOKENS_TEST in listed
+    assert F10_TOKENS_TEST not in listed
 
 
 def test_shipped_known_failures_are_exactly_the_accepted_ones():
@@ -147,12 +147,6 @@ def test_shipped_known_failures_are_exactly_the_accepted_ones():
             test="journeys/test_usage.py::test_large_body_http1",
             issue="nebari-dev/llm-serving-pack#278",
             since="2026-11-26",
-            targets=("nebari",),
-        ),
-        KnownFailure(  # console counts no tokens for unpriced model resources (user decision 2026-12-02)
-            test="journeys/test_usage.py::test_usage_tokens_per_user_and_team",
-            issue="nebari-dev/llm-serving-pack#308",
-            since="2026-12-02",
             targets=("nebari",),
         ),
         KnownFailure(  # AI Gateway v1.1.0 never ends the span of a client-cancelled stream (user decision 2026-12-04)

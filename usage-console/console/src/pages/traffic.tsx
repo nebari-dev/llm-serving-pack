@@ -1,9 +1,9 @@
 import { Columns3, Link2, Pause, Play, Plus, RotateCw, Rows3, X } from 'lucide-react'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Duration, Money, TokenCount } from '@/components/gw/numbers'
+import { Duration, TokenCount } from '@/components/gw/numbers'
 import { EmptyState } from '@/components/gw/page'
-import { failedAfterAllowed, toneBar, toneText, verdictMeta } from '@/components/gw/verdict'
+import { failedAfterAllowed, ReceiptCost, toneBar, toneText, verdictMeta } from '@/components/gw/verdict'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -630,7 +630,7 @@ const TrafficRow = memo(function TrafficRow({
           case 'cost':
             return (
               <td key={c} className={cn(cell, 'text-right text-xs')}>
-                <Money value={r.costUsd} precision="micro" unknown={r.inFlight || blocked} />
+                <ReceiptCost r={r} />
               </td>
             )
           case 'ms':

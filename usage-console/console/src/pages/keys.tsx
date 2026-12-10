@@ -141,9 +141,10 @@ function KeyDetail({ k, onBack }: { k: ApiKey; onBack: () => void }) {
       const g = m.get(r.resolvedModel) ?? { model: r.resolvedModel, n: 0, tokens: 0, cost: 0, unpriced: 0, ms: [] }
       g.n++
       g.tokens += r.inputTokens + r.outputTokens + r.reasoningTokens
-      // Unpriced requests aren't in spend either; the cell says how many.
-      if (r.costUsd === null) g.unpriced++
-      else g.cost += r.costUsd
+      // Only an allowed request is priced. One with no price isn't in spend
+      // either, and the cell says how many.
+      if (r.verdict === 'allowed' && r.costUsd === null) g.unpriced++
+      else g.cost += r.costUsd ?? 0
       g.ms.push(r.durationMs)
       m.set(r.resolvedModel, g)
     }

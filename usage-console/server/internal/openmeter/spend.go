@@ -57,9 +57,7 @@ func (s *Server) spend(r *http.Request) (any, error) {
 	}
 	out.Rows = spendRows(by, cur, prev)
 	for _, c := range cur {
-		if c.Unpriced {
-			out.Unpriced += c.Requests
-		}
+		out.Unpriced += c.Unpriced
 	}
 	if out.Trend, err = s.spendTrend(ctx, name, by, now); err != nil {
 		return nil, err
@@ -111,9 +109,7 @@ func (s *Server) spendTrend(ctx context.Context, rangeName, by string, now time.
 			g := group(c, field)
 			tr.Points[i].Values[g] = roundUSD(tr.Points[i].Values[g] + c.USD)
 		}
-		if c.Unpriced {
-			tr.Unpriced += c.Requests
-		}
+		tr.Unpriced += c.Unpriced
 	}
 	// Rank groups by 30 days of spend so each keeps its color across ranges.
 	month, err := s.usage(ctx, now.Add(-30*24*time.Hour), now, nil)
@@ -155,9 +151,7 @@ func (s *Server) projection(ctx context.Context, now time.Time) (Projection, err
 	}
 	for _, c := range mtd {
 		p.MonthToDateUSD += c.USD
-		if c.Unpriced {
-			p.Unpriced += c.Requests
-		}
+		p.Unpriced += c.Unpriced
 	}
 	trailing, err := s.usage(ctx, now.Add(-projectionDays*24*time.Hour), now, nil)
 	if err != nil {
@@ -187,9 +181,7 @@ func spendRows(by string, cur, prev []cell) []SpendRow {
 		x.SpendUSD += c.USD
 		x.Requests += c.Requests
 		x.Tokens += c.Tokens
-		if c.Unpriced {
-			x.Unpriced += c.Requests
-		}
+		x.Unpriced += c.Unpriced
 	}
 	for _, c := range prev {
 		row(group(c, field)).PrevSpendUSD += c.USD

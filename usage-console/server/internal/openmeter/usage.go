@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -23,8 +24,9 @@ type cell struct {
 	// Provider is the price feature's provider for Resource.
 	Provider string
 	USD      float64
-	// Unpriced: the cell's tokens have no price, so USD leaves them out.
-	Unpriced bool
+	// Unpriced counts the requests that reported tokens when no cost query
+	// priced the cell's tokens: USD leaves them out.
+	Unpriced int
 	Requests int
 	Tokens   int
 }
@@ -55,7 +57,6 @@ type meterRow struct {
 }
 
 type costRow struct {
-	Usage      string             `json:"usage"`
 	Cost       *string            `json:"cost"`
 	Dimensions map[string]*string `json:"dimensions"`
 	From       time.Time          `json:"from"`
@@ -96,9 +97,13 @@ func (c *Client) costQuery(ctx context.Context, featureID string, from, to time.
 	return out.Data, c.Do(ctx, http.MethodPost, "/api/v3/openmeter/features/"+url.PathEscape(featureID)+"/cost/query", nil, body, &out)
 }
 
-// usage is [from, to) as cells, in windows of w (nil: one window). Cost and
-// tokens come from each priced feature's cost query, requests from the
-// llm_requests meter.
+// usage is [from, to) as cells, in windows of w (nil: one window). Requests
+// and tokens come from the llm_requests and llm_tokens meters, so every model
+// resource has both; cost comes from each priced feature's cost query. A
+// cell's tokens are unpriced when no cost query priced them: their resource
+// has no priced feature, or OpenMeter has no price for their model. Only the
+// requests that reported tokens count as unpriced, so a 429 or a cancelled
+// stream never does, whatever cell it shares.
 func (s *Server) usage(ctx context.Context, from, to time.Time, w *window) ([]cell, error) {
 	fs, err := s.Client.Features(ctx)
 	if err != nil {
@@ -129,6 +134,17 @@ func (s *Server) usage(ctx context.Context, from, to time.Time, w *window) ([]ce
 		}
 		return by[k]
 	}
+	// Tokens are read before cost: events only arrive, so a request stored
+	// between the reads has cost and no tokens until the next read, never
+	// tokens with no price.
+	toks, err := s.Client.meterQuery(ctx, "llm_tokens", from, to, w, dims)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range toks {
+		at(r.WindowStart, r.GroupBy).Tokens += int(r.Value)
+	}
+	priced := map[*cell]bool{}
 	for _, f := range fs {
 		if f.UnitCost == nil || f.UnitCost.Type != "llm" {
 			continue
@@ -139,26 +155,33 @@ func (s *Server) usage(ctx context.Context, from, to time.Time, w *window) ([]ce
 		}
 		for _, r := range rows {
 			c := at(r.From, r.Dimensions)
-			n, _ := strconv.ParseFloat(r.Usage, 64)
-			c.Tokens += int(n)
 			if r.Cost == nil {
-				c.Unpriced = true
 				continue
 			}
 			usd, _ := strconv.ParseFloat(*r.Cost, 64)
 			c.USD += usd
+			priced[c] = true
 		}
 	}
-	reqs, err := s.Client.meterQuery(ctx, "llm_requests", from, to, w, dims)
+	reqs, err := s.Client.meterQuery(ctx, "llm_requests", from, to, w, slices.Concat(dims, []string{"usage_reported"}))
 	if err != nil {
 		return nil, err
 	}
+	reported := map[*cell]int{}
 	for _, r := range reqs {
-		at(r.WindowStart, r.GroupBy).Requests += int(r.Value)
+		c := at(r.WindowStart, r.GroupBy)
+		c.Requests += int(r.Value)
+		if u := r.GroupBy["usage_reported"]; u == nil || *u != "false" {
+			reported[c] += int(r.Value)
+		}
 	}
 	out := make([]cell, 0, len(order))
 	for _, k := range order {
-		out = append(out, *by[k])
+		c := by[k]
+		if c.Tokens > 0 && !priced[c] {
+			c.Unpriced = reported[c]
+		}
+		out = append(out, *c)
 	}
 	return out, nil
 }

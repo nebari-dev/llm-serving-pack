@@ -4,7 +4,7 @@
 // hand-tuned shares, so the breakdown and the trend reconcile to the same
 // totals.
 
-import { dataMode, keys, modelById, now, seedRates, type SpendDim, type SpendView, spendSeries, teams } from '@/data/catalog'
+import { dataMode, keys, modelById, now, seedRates, type SpendDim, type SpendRow, type SpendView, spendSeries, teams } from '@/data/catalog'
 import { keyModels } from '@/data/mock'
 import type { TimeRange } from '@/state/app-state'
 
@@ -23,6 +23,16 @@ export function spendDims(mode: 'api' | 'mock'): { value: Dim; label: string }[]
 }
 
 export const dims = spendDims(dataMode)
+
+/**
+ * Cost per request the row's spend covers. Null (no price) when the row has
+ * unpriced requests and no priced spend, as in its spend cell.
+ */
+export function costPerRequest(r: SpendRow): number | null {
+  if (r.unpriced && !r.spendUsd) return null
+  const priced = r.requests - (r.unpriced ?? 0)
+  return priced > 0 ? r.spendUsd / priced : 0
+}
 
 /** One attribution cell: a key × model pair and its share of the team's daily spend. */
 export interface Cell {
