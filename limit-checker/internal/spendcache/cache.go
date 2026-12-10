@@ -5,6 +5,7 @@ package spendcache
 
 import (
 	"context"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
@@ -53,7 +54,11 @@ func (c *Cache) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		_ = c.refresh(ctx) // a failure keeps the last totals; Age shows it
+		// A failure keeps the last totals. spend errors carry OpenMeter's
+		// status only, never its body or a credential.
+		if err := c.refresh(ctx); err != nil && ctx.Err() == nil {
+			slog.Default().Warn("spend refresh failed; keeping the last totals", "error", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -85,7 +90,7 @@ func (c *Cache) Spent(subject string) (limits.Amount, time.Duration, bool) {
 		return limits.Amount{}, 0, false
 	}
 	now := c.now()
-	age := now.Sub(s.at)
+	age := since(now, s.at)
 	if start, _ := limits.Period(now); !s.period.Equal(start) {
 		return limits.Amount{}, age, false
 	}
@@ -99,5 +104,13 @@ func (c *Cache) Age() (age time.Duration, ok bool) {
 	if s == nil {
 		return 0, false
 	}
-	return c.now().Sub(s.at), true
+	return since(c.now(), s.at), true
+}
+
+// since is now - t, or 0 when the clock has stepped back before t.
+func since(now, t time.Time) time.Duration {
+	if d := now.Sub(t); d > 0 {
+		return d
+	}
+	return 0
 }

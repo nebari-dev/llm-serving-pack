@@ -3,6 +3,8 @@ package spendcache
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -21,6 +23,9 @@ type fakeCosts struct {
 	featureCalls int
 	from, to     time.Time
 	ctxs         []context.Context
+	// cancel, when set, is called by Features, which then fails with the
+	// context's error: a shutdown that lands during a refresh.
+	cancel context.CancelFunc
 }
 
 func (f *fakeCosts) Features(ctx context.Context) ([]spend.Feature, error) {
@@ -28,6 +33,10 @@ func (f *fakeCosts) Features(ctx context.Context) ([]spend.Feature, error) {
 	defer f.mu.Unlock()
 	f.featureCalls++
 	f.ctxs = append(f.ctxs, ctx)
+	if f.cancel != nil {
+		f.cancel()
+		return nil, ctx.Err()
+	}
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -137,6 +146,13 @@ func TestCacheSpent(t *testing.T) {
 				{at: "2026-12-10T12:10:00Z", subject: "alice", wantAmount: "1", wantAge: 10 * time.Minute, wantLoaded: true},
 				{at: "2026-12-10T12:10:00Z", refresh: true, by: map[string]string{"alice": "2"}},
 				{at: "2026-12-10T12:10:05Z", subject: "alice", wantAmount: "2", wantAge: 5 * time.Second, wantLoaded: true},
+			},
+		},
+		{
+			name: "a clock stepped back before the last refresh gives age 0",
+			steps: []step{
+				{at: "2026-12-10T12:00:00Z", refresh: true, by: map[string]string{"alice": "4"}},
+				{at: "2026-12-10T11:59:00Z", subject: "alice", wantAmount: "4", wantAge: 0, wantLoaded: true},
 			},
 		},
 		{
@@ -262,6 +278,87 @@ func TestCacheRun(t *testing.T) {
 					t.Fatal("Run did not return after its context ended")
 				}
 			})
+		})
+	}
+}
+
+// recorder is a slog.Handler that keeps every record.
+type recorder struct {
+	mu      sync.Mutex
+	records []slog.Record
+}
+
+func (r *recorder) Enabled(context.Context, slog.Level) bool { return true }
+func (r *recorder) Handle(_ context.Context, rec slog.Record) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.records = append(r.records, rec.Clone())
+	return nil
+}
+func (r *recorder) WithAttrs([]slog.Attr) slog.Handler { return r }
+func (r *recorder) WithGroup(string) slog.Handler      { return r }
+
+func TestCacheRunLogsFailedRefresh(t *testing.T) {
+	tests := []struct {
+		name         string
+		err          error
+		cancelInside bool
+		wantWarns    int
+		wantInError  string
+	}{
+		{name: "a failed refresh logs one warn line naming the error", err: errors.New("spend: list features: openmeter answered 503 Service Unavailable"), wantWarns: 1, wantInError: "503 Service Unavailable"},
+		{name: "a successful refresh logs nothing", wantWarns: 0},
+		{name: "a refresh cut short by shutdown logs nothing", cancelInside: true, wantWarns: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &recorder{}
+			prev := slog.Default()
+			slog.SetDefault(slog.New(rec))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				costs := &fakeCosts{by: map[string]limits.Amount{}, err: tt.err}
+				if tt.cancelInside {
+					costs.cancel = cancel
+				}
+				c := &Cache{Costs: costs, Every: time.Minute, Now: time.Now}
+				done := make(chan struct{})
+				go func() {
+					c.Run(ctx)
+					close(done)
+				}()
+				synctest.Wait() // the first refresh has run
+				cancel()
+				<-done
+			})
+
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			var warns []slog.Record
+			for _, r := range rec.records {
+				if r.Level == slog.LevelWarn {
+					warns = append(warns, r)
+				}
+			}
+			if len(warns) != tt.wantWarns || len(rec.records) != tt.wantWarns {
+				t.Fatalf("logged %d records, %d at warn; want %d warn and nothing else", len(rec.records), len(warns), tt.wantWarns)
+			}
+			if tt.wantWarns == 0 {
+				return
+			}
+			var gotErr string
+			warns[0].Attrs(func(a slog.Attr) bool {
+				if a.Key == "error" {
+					gotErr = a.Value.String()
+				}
+				return true
+			})
+			if !strings.Contains(gotErr, tt.wantInError) {
+				t.Errorf("warn error attribute = %q, want it to name %q", gotErr, tt.wantInError)
+			}
 		})
 	}
 }
