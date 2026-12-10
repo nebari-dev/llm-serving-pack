@@ -3,6 +3,7 @@ package identity
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -59,7 +60,7 @@ func (f *fakeKeys) add(k secrets.KeyInfo) {
 
 func lookupAPI(keys *fakeKeys) http.Handler {
 	mux := http.NewServeMux()
-	NewHandler(keys).RegisterRoutes(mux)
+	NewHandler(keys, nil).RegisterRoutes(mux)
 	return mux
 }
 
@@ -161,7 +162,7 @@ func TestConcurrentUnknownLookupsShareOneKeyStoreRead(t *testing.T) {
 // answers 503, so the caller retries rather than taking the key as unknown.
 func TestUnknownLookupsReadTheKeyStoreAtMostOncePerInterval(t *testing.T) {
 	keys := &fakeKeys{}
-	h := NewHandler(keys)
+	h := NewHandler(keys, nil)
 	h.minInterval = time.Hour
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
@@ -207,7 +208,7 @@ func TestKeyRevokedBeforeARestartStillNamesItsOwner(t *testing.T) {
 
 	// A new handler: nothing remembered from before the restart.
 	mux := http.NewServeMux()
-	NewHandler(keys).RegisterRoutes(mux)
+	NewHandler(keys, nil).RegisterRoutes(mux)
 	code, owner := getOwner(t, mux, created.ClientID)
 
 	if code != http.StatusOK || owner.Subject != "sub-alice" || owner.Username != "alice" || strings.Join(owner.Groups, ",") != "team-a" {
@@ -231,5 +232,179 @@ func TestKeyMintedDuringARead(t *testing.T) {
 
 	if code != http.StatusOK || owner.Subject != "sub-bob" {
 		t.Errorf("lookup of a key minted during a read = %d %+v, want 200 with sub-bob", code, owner)
+	}
+}
+
+// fakeRecords is the identity record: what the key manager last saw each
+// person's token carry.
+type fakeRecords struct {
+	bySubject map[string]Seen
+	err       error
+}
+
+func (f fakeRecords) Record(context.Context, Seen) error { return errors.New("not used") }
+
+func (f fakeRecords) Lookup(_ context.Context, subject string) (Seen, bool, error) {
+	if f.err != nil {
+		return Seen{}, false, f.err
+	}
+	s, ok := f.bySubject[subject]
+	return s, ok, nil
+}
+
+func (f fakeRecords) ByUsername(_ context.Context, username string) (Seen, bool, error) {
+	if f.err != nil {
+		return Seen{}, false, f.err
+	}
+	for _, s := range f.bySubject {
+		if username != "" && s.Username == username {
+			return s, true, nil
+		}
+	}
+	return Seen{}, false, nil
+}
+
+// The limit checker limits an API-key call by the owner's groups as the key
+// manager last saw them, not as they were when the key was minted, and the
+// collector bills a key minted before creator subjects were stored to the
+// person its creator's username names (P13, P17, Q59).
+func TestKeyOwnerAnswersCurrentGroups(t *testing.T) {
+	recordedAt := time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)
+	alice := Seen{Subject: "sub-alice", Username: "alice", Groups: []string{"team-b"}, RecordedAt: recordedAt}
+	renamed := Seen{Subject: "sub-alice", Username: "alice.smith", Groups: []string{"team-b"}, RecordedAt: recordedAt}
+	noGroups := Seen{Subject: "sub-alice", Username: "alice", Groups: []string{}, RecordedAt: recordedAt}
+
+	tests := []struct {
+		name    string
+		key     secrets.KeyInfo
+		records fakeRecords
+		noNames bool // the handler has no identity record at all
+
+		wantCode          int
+		wantSubject       string
+		wantUsername      string
+		wantGroups        string // mint-time groups, comma-joined
+		wantCurrentGroups []string
+		wantRecorded      bool
+		wantRecordedAt    *time.Time
+	}{
+		{
+			name:     "owner seen: current groups beside the mint-time ones",
+			key:      secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorSubject: "sub-alice", CreatorGroups: []string{"team-a"}},
+			records:  fakeRecords{bySubject: map[string]Seen{"sub-alice": alice}},
+			wantCode: http.StatusOK, wantSubject: "sub-alice", wantUsername: "alice", wantGroups: "team-a",
+			wantCurrentGroups: []string{"team-b"}, wantRecorded: true, wantRecordedAt: &recordedAt,
+		},
+		{
+			name:     "owner seen with no groups: recorded, current groups left out",
+			key:      secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorSubject: "sub-alice", CreatorGroups: []string{"team-a"}},
+			records:  fakeRecords{bySubject: map[string]Seen{"sub-alice": noGroups}},
+			wantCode: http.StatusOK, wantSubject: "sub-alice", wantUsername: "alice", wantGroups: "team-a",
+			wantRecorded: true, wantRecordedAt: &recordedAt,
+		},
+		{
+			name:     "owner renamed since minting: the recorded username",
+			key:      secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorSubject: "sub-alice", CreatorGroups: []string{"team-a"}},
+			records:  fakeRecords{bySubject: map[string]Seen{"sub-alice": renamed}},
+			wantCode: http.StatusOK, wantSubject: "sub-alice", wantUsername: "alice.smith", wantGroups: "team-a",
+			wantCurrentGroups: []string{"team-b"}, wantRecorded: true, wantRecordedAt: &recordedAt,
+		},
+		{
+			name:     "owner never seen: not recorded, neither field",
+			key:      secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorSubject: "sub-alice", CreatorGroups: []string{"team-a"}},
+			records:  fakeRecords{bySubject: map[string]Seen{"sub-bob": {Subject: "sub-bob", Username: "bob", RecordedAt: recordedAt}}},
+			wantCode: http.StatusOK, wantSubject: "sub-alice", wantUsername: "alice", wantGroups: "team-a",
+		},
+		{
+			name:     "key with no creator subject: the recorded username's subject",
+			key:      secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorGroups: []string{"team-a"}},
+			records:  fakeRecords{bySubject: map[string]Seen{"sub-alice": alice}},
+			wantCode: http.StatusOK, wantSubject: "sub-alice", wantUsername: "alice", wantGroups: "team-a",
+			wantCurrentGroups: []string{"team-b"}, wantRecorded: true, wantRecordedAt: &recordedAt,
+		},
+		{
+			name:     "key with no creator subject and no record: an empty subject as today",
+			key:      secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorGroups: []string{"team-a"}},
+			records:  fakeRecords{bySubject: map[string]Seen{"sub-bob": {Subject: "sub-bob", Username: "bob", RecordedAt: recordedAt}}},
+			wantCode: http.StatusOK, wantSubject: "", wantUsername: "alice", wantGroups: "team-a",
+		},
+		{
+			name:     "no identity record configured: the answer of today",
+			key:      secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorGroups: []string{"team-a"}},
+			noNames:  true,
+			wantCode: http.StatusOK, wantSubject: "", wantUsername: "alice", wantGroups: "team-a",
+		},
+		{
+			name:     "identity record unreadable: 503, so the caller retries",
+			key:      secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorSubject: "sub-alice", CreatorGroups: []string{"team-a"}},
+			records:  fakeRecords{err: errors.New("configmaps is forbidden")},
+			wantCode: http.StatusServiceUnavailable,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var names Recorder = tt.records
+			if tt.noNames {
+				names = nil
+			}
+			mux := http.NewServeMux()
+			NewHandler(&fakeKeys{keys: []secrets.KeyInfo{tt.key}}, names).RegisterRoutes(mux)
+			rr := httptest.NewRecorder()
+			mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/internal/v1/key-owners/k1", nil))
+
+			if rr.Code != tt.wantCode {
+				t.Fatalf("status = %d, want %d (body %s)", rr.Code, tt.wantCode, rr.Body.String())
+			}
+			if tt.wantCode != http.StatusOK {
+				if strings.Contains(rr.Body.String(), "forbidden") {
+					t.Errorf("body %q carries the internal error", rr.Body.String())
+				}
+				return
+			}
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(rr.Body.Bytes(), &raw); err != nil {
+				t.Fatalf("decoding %s: %v", rr.Body.String(), err)
+			}
+			for field, want := range map[string]bool{
+				"currentGroups":    tt.wantCurrentGroups != nil,
+				"groupsRecordedAt": tt.wantRecordedAt != nil,
+				"groupsRecorded":   true,
+			} {
+				if _, ok := raw[field]; ok != want {
+					t.Errorf("field %q present = %v, want %v (body %s)", field, ok, want, rr.Body.String())
+				}
+			}
+			var o Owner
+			if err := json.Unmarshal(rr.Body.Bytes(), &o); err != nil {
+				t.Fatal(err)
+			}
+			if o.ClientID != "k1" || o.Subject != tt.wantSubject || o.Username != tt.wantUsername || strings.Join(o.Groups, ",") != tt.wantGroups {
+				t.Errorf("owner = %+v, want subject %q, username %q, groups %q", o, tt.wantSubject, tt.wantUsername, tt.wantGroups)
+			}
+			if !slices.Equal(o.CurrentGroups, tt.wantCurrentGroups) || o.GroupsRecorded != tt.wantRecorded {
+				t.Errorf("currentGroups %v recorded %v, want %v %v", o.CurrentGroups, o.GroupsRecorded, tt.wantCurrentGroups, tt.wantRecorded)
+			}
+			if (o.GroupsRecordedAt == nil) != (tt.wantRecordedAt == nil) || (o.GroupsRecordedAt != nil && !o.GroupsRecordedAt.Equal(*tt.wantRecordedAt)) {
+				t.Errorf("groupsRecordedAt = %v, want %v", o.GroupsRecordedAt, tt.wantRecordedAt)
+			}
+		})
+	}
+}
+
+// Owners are remembered for good, but a person's current groups change: a
+// second lookup of the same key answers the record as it is now.
+func TestKeyOwnerCurrentGroupsAreNotRemembered(t *testing.T) {
+	recordedAt := time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)
+	records := fakeRecords{bySubject: map[string]Seen{"sub-alice": {Subject: "sub-alice", Username: "alice", Groups: []string{"team-a"}, RecordedAt: recordedAt}}}
+	mux := http.NewServeMux()
+	NewHandler(&fakeKeys{keys: []secrets.KeyInfo{{ClientID: "k1", Creator: "alice", CreatorSubject: "sub-alice"}}}, records).RegisterRoutes(mux)
+	if _, o := getOwner(t, mux, "k1"); !slices.Equal(o.CurrentGroups, []string{"team-a"}) {
+		t.Fatalf("first lookup currentGroups = %v, want [team-a]", o.CurrentGroups)
+	}
+
+	records.bySubject["sub-alice"] = Seen{Subject: "sub-alice", Username: "alice", Groups: []string{"team-b"}, RecordedAt: recordedAt.Add(time.Hour)}
+
+	if _, o := getOwner(t, mux, "k1"); !slices.Equal(o.CurrentGroups, []string{"team-b"}) {
+		t.Errorf("second lookup currentGroups = %v, want [team-b]", o.CurrentGroups)
 	}
 }

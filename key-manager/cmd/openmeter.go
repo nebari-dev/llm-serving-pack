@@ -48,16 +48,16 @@ func startCustomerSync(ctx context.Context, keys *secrets.Manager, logger *slog.
 }
 
 // startIdentityLookup serves the API-key owner lookup (package identity) on
-// LLM_INTERNAL_LISTEN_ADDR when it is set. It has no authentication, so it
-// listens apart from the public key API and is reached only inside the
-// cluster.
-func startIdentityLookup(ctx context.Context, keys *secrets.Manager, logger *slog.Logger) {
+// LLM_INTERNAL_LISTEN_ADDR when it is set, answering owners' current groups
+// from names when it is not nil. It has no authentication, so it listens
+// apart from the public key API and is reached only inside the cluster.
+func startIdentityLookup(ctx context.Context, keys *secrets.Manager, names identity.Recorder, logger *slog.Logger) {
 	addr := os.Getenv("LLM_INTERNAL_LISTEN_ADDR")
 	if addr == "" {
 		return
 	}
 	mux := http.NewServeMux()
-	identity.NewHandler(keys).RegisterRoutes(mux)
+	identity.NewHandler(keys, names).RegisterRoutes(mux)
 	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
