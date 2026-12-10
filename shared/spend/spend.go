@@ -30,7 +30,9 @@ type Costs interface {
 	BySubject(ctx context.Context, featureID string, from, to time.Time) (map[string]limits.Amount, error)
 }
 
-// All sums every priced feature's cost per subject.
+// All sums every priced feature's cost per subject. The "" subject (spend
+// from before the dimension existed, or with no subject) is not a person and
+// is left out, so Total can never count it.
 func All(ctx context.Context, c Costs, from, to time.Time) (map[string]limits.Amount, error) {
 	fs, err := c.Features(ctx)
 	if err != nil {
@@ -46,6 +48,9 @@ func All(ctx context.Context, c Costs, from, to time.Time) (map[string]limits.Am
 			return nil, err
 		}
 		for subject, a := range by {
+			if subject == "" {
+				continue
+			}
 			total[subject] = total[subject].Add(a)
 		}
 	}

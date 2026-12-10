@@ -170,3 +170,82 @@ func TestOpenMeter(t *testing.T) {
 		})
 	}
 }
+
+type errAfter struct {
+	fake
+	failID string
+}
+
+func (e errAfter) BySubject(ctx context.Context, id string, f, t time.Time) (map[string]limits.Amount, error) {
+	if id == e.failID {
+		return nil, errors.New("by subject failed")
+	}
+	return e.fake.BySubject(ctx, id, f, t)
+}
+
+func TestAllBySubjectFails(t *testing.T) {
+	f := errAfter{
+		fake: fake{t: t, features: []spend.Feature{{ID: "a", Priced: true}, {ID: "b", Priced: true}},
+			costs: map[string]map[string]string{"a": {"alice": "1"}}},
+		failID: "b",
+	}
+	if _, err := spend.All(context.Background(), f, from, to); err == nil {
+		t.Fatal("All: want error")
+	}
+	if _, err := spend.Total(context.Background(), f, "alice", from, to); err == nil {
+		t.Fatal("Total: want error, not a partial sum")
+	}
+}
+
+func TestUnattributedSpendLeftOut(t *testing.T) {
+	f := fake{t: t, features: []spend.Feature{{ID: "a", Priced: true}},
+		costs: map[string]map[string]string{"a": {"": "5", "alice": "1"}}}
+	all, err := spend.All(context.Background(), f, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := all[""]; ok || len(all) != 1 {
+		t.Fatalf("All = %v, want only alice", all)
+	}
+	got, err := spend.Total(context.Background(), f, "", from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Cmp(amt(t, "0")) != 0 {
+		t.Fatalf("Total of empty subject = %s, want 0", got)
+	}
+}
+
+func TestBySubjectAnswers(t *testing.T) {
+	tests := []struct {
+		name    string
+		answer  string
+		wantErr bool
+		want    map[string]string
+	}{
+		{"bad amount", `{"data":[{"cost":"abc","dimensions":{"subject":"alice"}}]}`, true, nil},
+		{"negative amount", `{"data":[{"cost":"-1","dimensions":{"subject":"alice"}}]}`, true, nil},
+		{"empty subject row", `{"data":[{"cost":"2","dimensions":{"subject":""}},{"cost":"1","dimensions":{"subject":"alice"}}]}`, false, map[string]string{"": "2", "alice": "1"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(tc.answer)) }))
+			defer srv.Close()
+			got, err := spend.NewOpenMeter(openmeterapi.New(srv.URL, "", nil)).BySubject(context.Background(), "f", from, to)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), `"f"`) {
+					t.Fatalf("err = %v, want one naming the feature", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range tc.want {
+				if g, ok := got[k]; !ok || g.Cmp(amt(t, v)) != 0 {
+					t.Errorf("subject %q = %v, want %s", k, g, v)
+				}
+			}
+		})
+	}
+}
