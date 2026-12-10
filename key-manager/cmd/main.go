@@ -24,6 +24,7 @@ import (
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/api"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/audit"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
@@ -60,6 +61,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid LLM_TRUSTED_CLIENTS: %v", err)
 	}
+	// The ConfigMap, in the key manager's own namespace, where each person's
+	// current groups and username are recorded (the chart's
+	// <fullname>-identities). Unset: nothing is recorded.
+	identitiesConfigMap := os.Getenv("LLM_IDENTITIES_CONFIGMAP")
 
 	auditInterval, err := time.ParseDuration(auditIntervalStr)
 	if err != nil {
@@ -139,6 +144,11 @@ func main() {
 	authConfig := api.AuthConfig{
 		GroupsClaim: groupsClaim,
 		DevMode:     devMode,
+		Logger:      logger,
+	}
+	if identitiesConfigMap != "" {
+		authConfig.Recorder = identity.NewConfigMapRecorder(k8sClient, apiKeysNamespace, identitiesConfigMap, time.Now)
+		logger.Info("recording current groups and usernames", "configMap", apiKeysNamespace+"/"+identitiesConfigMap)
 	}
 	var validator *oidc.Validator
 	if devMode {

@@ -1,0 +1,207 @@
+package identity
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// IdentitiesKey is the identities ConfigMap's one data key (contract P17): a
+// JSON object from `sub` to {"username", "groups", "recordedAt"}.
+const IdentitiesKey = "identities.json"
+
+// recordRefresh is how old a stored record may get before a token that
+// carries the same groups and name rewrites it, so a person's repeated
+// requests write at most once a day and a record stays fresh while the
+// person keeps coming.
+const recordRefresh = 24 * time.Hour
+
+// Seen is what the key manager last saw a person's token carry (P17).
+type Seen struct {
+	Subject    string    `json:"-"` // the map key in identities.json
+	Username   string    `json:"username"`
+	Groups     []string  `json:"groups"`
+	RecordedAt time.Time `json:"recordedAt"` // the last time a token confirmed this record
+}
+
+// Recorder keeps each person's current groups and username, from the tokens
+// the key manager sees. Its production implementation is ConfigMapRecorder.
+type Recorder interface {
+	// Record stores s when it differs from what is stored or the stored
+	// record is more than a day old. s.RecordedAt is ignored: the recorder
+	// stamps the time of the write.
+	Record(ctx context.Context, s Seen) error
+	Lookup(ctx context.Context, subject string) (Seen, bool, error)
+	// ByUsername finds the record for a username, for keys with no creator
+	// subject. When two subjects carry the name, the newer record wins.
+	ByUsername(ctx context.Context, username string) (Seen, bool, error)
+}
+
+// ConfigMapRecorder is a Recorder over one ConfigMap (the chart's
+// `<fullname>-identities`). A missing ConfigMap is an empty record. Writes
+// read the ConfigMap, change one entry, and update it with the
+// resourceVersion read, retrying on a conflict.
+type ConfigMapRecorder struct {
+	c         client.Client
+	namespace string
+	name      string
+	now       func() time.Time
+
+	mu sync.Mutex
+	// known holds, per subject, the record as this recorder last read or
+	// wrote it, so a token that confirms a fresh record costs no API call.
+	known map[string]Seen
+}
+
+var _ Recorder = (*ConfigMapRecorder)(nil)
+
+// NewConfigMapRecorder returns a ConfigMapRecorder for the ConfigMap
+// namespace/name. now is the clock (time.Now when nil).
+func NewConfigMapRecorder(c client.Client, namespace, name string, now func() time.Time) *ConfigMapRecorder {
+	if now == nil {
+		now = time.Now
+	}
+	return &ConfigMapRecorder{c: c, namespace: namespace, name: name, now: now, known: map[string]Seen{}}
+}
+
+// Record implements Recorder.
+func (r *ConfigMapRecorder) Record(ctx context.Context, s Seen) error {
+	if s.Subject == "" {
+		return errors.New("identity record: no subject")
+	}
+	groups := s.Groups
+	if groups == nil {
+		groups = []string{}
+	}
+	now := r.now()
+
+	r.mu.Lock()
+	k, ok := r.known[s.Subject]
+	r.mu.Unlock()
+	if ok && current(k, s.Username, groups, now) {
+		return nil
+	}
+
+	var result Seen
+	err := retry.OnError(retry.DefaultRetry, retriable, func() error {
+		cm, records, err := r.read(ctx)
+		if err != nil {
+			return err
+		}
+		if old, ok := records[s.Subject]; ok && current(old, s.Username, groups, now) {
+			result = old
+			return nil
+		}
+		result = Seen{Subject: s.Subject, Username: s.Username, Groups: groups, RecordedAt: now}
+		records[s.Subject] = result
+		data, err := json.Marshal(records)
+		if err != nil {
+			return fmt.Errorf("identity record: encoding %s: %w", IdentitiesKey, err)
+		}
+		if cm == nil {
+			cm = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: r.name, Namespace: r.namespace}}
+			cm.Data = map[string]string{IdentitiesKey: string(data)}
+			return r.c.Create(ctx, cm)
+		}
+		if cm.Data == nil {
+			cm.Data = map[string]string{}
+		}
+		cm.Data[IdentitiesKey] = string(data)
+		return r.c.Update(ctx, cm)
+	})
+	if err != nil {
+		return fmt.Errorf("identity record: writing %s/%s: %w", r.namespace, r.name, err)
+	}
+	r.mu.Lock()
+	r.known[s.Subject] = result
+	r.mu.Unlock()
+	return nil
+}
+
+// Lookup implements Recorder.
+func (r *ConfigMapRecorder) Lookup(ctx context.Context, subject string) (Seen, bool, error) {
+	_, records, err := r.read(ctx)
+	if err != nil {
+		return Seen{}, false, err
+	}
+	s, ok := records[subject]
+	return s, ok, nil
+}
+
+// ByUsername implements Recorder.
+func (r *ConfigMapRecorder) ByUsername(ctx context.Context, username string) (Seen, bool, error) {
+	if username == "" {
+		return Seen{}, false, nil
+	}
+	_, records, err := r.read(ctx)
+	if err != nil {
+		return Seen{}, false, err
+	}
+	var best Seen
+	found := false
+	for _, s := range records {
+		if s.Username != username {
+			continue
+		}
+		if !found || s.RecordedAt.After(best.RecordedAt) || (s.RecordedAt.Equal(best.RecordedAt) && s.Subject < best.Subject) {
+			best, found = s, true
+		}
+	}
+	return best, found, nil
+}
+
+// read gets the ConfigMap and decodes its records, each with its Subject
+// filled from its key. A missing ConfigMap is (nil, empty map, nil).
+func (r *ConfigMapRecorder) read(ctx context.Context) (*corev1.ConfigMap, map[string]Seen, error) {
+	var cm corev1.ConfigMap
+	err := r.c.Get(ctx, client.ObjectKey{Namespace: r.namespace, Name: r.name}, &cm)
+	if apierrors.IsNotFound(err) {
+		return nil, map[string]Seen{}, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("identity record: reading %s/%s: %w", r.namespace, r.name, err)
+	}
+	records := map[string]Seen{}
+	if raw := cm.Data[IdentitiesKey]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &records); err != nil {
+			return nil, nil, fmt.Errorf("identity record: decoding %s in %s/%s: %w", IdentitiesKey, r.namespace, r.name, err)
+		}
+	}
+	for sub, s := range records {
+		s.Subject = sub
+		records[sub] = s
+	}
+	return &cm, records, nil
+}
+
+// current reports whether stored already says username and groups (in any
+// order) and was confirmed no more than a day before now.
+func current(stored Seen, username string, groups []string, now time.Time) bool {
+	return stored.Username == username && sameGroups(stored.Groups, groups) && now.Sub(stored.RecordedAt) <= recordRefresh
+}
+
+func sameGroups(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
+// retriable is a write lost to another writer: an update with a stale
+// resourceVersion, or a create that another writer beat.
+func retriable(err error) bool {
+	return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
+}
