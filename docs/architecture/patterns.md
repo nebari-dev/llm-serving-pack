@@ -73,11 +73,11 @@ Each test runs the real script with stub commands first on `PATH` and a temporar
 **Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
 
 ### A key-manager setting is an `LLM_*` environment variable read once in `main.go`, set on the Deployment from a chart value
-`key-manager/cmd/main.go` reads each `LLM_*` variable once at start (`getEnvOrDefault` or `os.Getenv`) and passes the values on; the Deployment template sets the variable from a chart value, an optional one only when the value is set. See `key-manager/cmd/main.go:30-53` and `charts/nebari-llm-serving/templates/key-manager-deployment.yaml:65-70`.
+`key-manager/cmd/main.go` reads each `LLM_*` variable once at start (`getEnvOrDefault` or `os.Getenv`) and passes the values on; the Deployment template sets the variable from a chart value, an optional one only when the value is set. See `key-manager/cmd/main.go:30-53` and `charts/nebari-llm-serving/templates/key-manager-deployment.yaml:63-70`.
 **Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
 
 ### Key-manager handlers are stdlib `http.ServeMux` routes on a `Handler` that depends on narrow interfaces; errors are plain-text `http.Error`
-`api.Handler` holds a `ModelLister` and a `KeyManager`, each an interface of only the methods the handler calls, and registers its routes with `RegisterRoutes(mux)` using method-and-path patterns such as `GET /api/keys`. A failure is `http.Error` with a plain-text message and a status. The key-owner lookup (`key-manager/internal/identity`) follows the same shape. See `key-manager/internal/api/handler.go:30-56`.
+`api.Handler` holds a `ModelLister` and a `KeyManager`, each an interface of only the methods the handler calls, and registers its routes with `RegisterRoutes(mux)` using method-and-path patterns such as `GET /api/keys`. A failure is `http.Error` with a plain-text message and a status. The key-owner lookup (`key-manager/internal/identity`) follows the same shape. See `key-manager/internal/api/handler.go:14-56`.
 **Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
 
 ### A pack pod that calls OpenMeter carries the label `llm.nebari.dev/openmeter-client: "true"`, which the pack's NetworkPolicy admits
