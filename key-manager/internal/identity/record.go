@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 	"time"
@@ -60,6 +61,11 @@ type ConfigMapRecorder struct {
 	namespace string
 	name      string
 	now       func() time.Time
+	logger    *slog.Logger
+
+	// writeMu is held around each read, change and update, so this
+	// process's writes never conflict with each other.
+	writeMu sync.Mutex
 
 	mu sync.Mutex
 	// known holds, per subject, the record as this recorder last read or
@@ -69,16 +75,12 @@ type ConfigMapRecorder struct {
 	// snapMu is held while the snapshot is read or replaced, so lookups that
 	// miss it together share one API read.
 	snapMu sync.Mutex
-	// snap is the identities ConfigMap as last read for Lookup and
-	// ByUsername, reused for SnapshotTTL; nil when there is none to reuse.
-	snap *snapshot
-}
-
-// snapshot is one parsed read of the identities ConfigMap. Its records are
-// never changed once read.
-type snapshot struct {
-	records map[string]Seen
-	readAt  time.Time
+	// snap is the last good read of the identities ConfigMap for Lookup and
+	// ByUsername; nil until one succeeds. Its records are never changed.
+	snap map[string]Seen
+	// nextRead is when the next lookup reads the ConfigMap again: SnapshotTTL
+	// after the last read, good or failed; zero after a write.
+	nextRead time.Time
 }
 
 var _ Recorder = (*ConfigMapRecorder)(nil)
@@ -89,7 +91,7 @@ func NewConfigMapRecorder(c client.Client, namespace, name string, now func() ti
 	if now == nil {
 		now = time.Now
 	}
-	return &ConfigMapRecorder{c: c, namespace: namespace, name: name, now: now, known: map[string]Seen{}}
+	return &ConfigMapRecorder{c: c, namespace: namespace, name: name, now: now, logger: slog.Default(), known: map[string]Seen{}}
 }
 
 // Record implements Recorder.
@@ -110,6 +112,8 @@ func (r *ConfigMapRecorder) Record(ctx context.Context, s Seen) error {
 		return nil
 	}
 
+	r.writeMu.Lock()
+	defer r.writeMu.Unlock()
 	var result Seen
 	err := retry.OnError(retry.DefaultRetry, retriable, func() error {
 		cm, records, err := r.read(ctx)
@@ -143,10 +147,10 @@ func (r *ConfigMapRecorder) Record(ctx context.Context, s Seen) error {
 	r.mu.Lock()
 	r.known[s.Subject] = result
 	r.mu.Unlock()
-	// The snapshot may predate the write: drop it, so this replica's next
+	// The snapshot may predate the write: expire it, so this replica's next
 	// lookup reads what was just written.
 	r.snapMu.Lock()
-	r.snap = nil
+	r.nextRead = time.Time{}
 	r.snapMu.Unlock()
 	return nil
 }
@@ -185,21 +189,30 @@ func (r *ConfigMapRecorder) ByUsername(ctx context.Context, username string) (Se
 	return best, found, nil
 }
 
-// snapshot returns the records as read at most SnapshotTTL ago, reading the
-// ConfigMap when there is no such read. A failed read is not kept, so the
-// next call reads again. The map returned is shared and must not be changed.
+// snapshot returns the records of the last good read of the ConfigMap,
+// reading it again when SnapshotTTL has passed since the last read or a
+// write expired it. When that read fails and there was a good read before,
+// it logs a warning and serves the older records (each carries its own
+// recordedAt), trying again after SnapshotTTL; only with no good read ever
+// does it return the error, and then the next call reads again. The map
+// returned is shared and must not be changed.
 func (r *ConfigMapRecorder) snapshot(ctx context.Context) (map[string]Seen, error) {
 	r.snapMu.Lock()
 	defer r.snapMu.Unlock()
 	now := r.now()
-	if r.snap != nil && now.Sub(r.snap.readAt) < SnapshotTTL {
-		return r.snap.records, nil
+	if r.snap != nil && now.Before(r.nextRead) {
+		return r.snap, nil
 	}
 	_, records, err := r.read(ctx)
 	if err != nil {
-		return nil, err
+		if r.snap == nil {
+			return nil, err
+		}
+		r.logger.Warn("reading identity records failed; serving the last good read", "error", err)
+		r.nextRead = now.Add(SnapshotTTL)
+		return r.snap, nil
 	}
-	r.snap = &snapshot{records: records, readAt: now}
+	r.snap, r.nextRead = records, now.Add(SnapshotTTL)
 	return records, nil
 }
 

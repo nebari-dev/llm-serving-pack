@@ -1,10 +1,14 @@
 package identity
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -423,10 +427,12 @@ func TestConfigMapRecorderSnapshot(t *testing.T) {
 		failGets   int           // the next Gets fail
 		concurrent int           // lookups run at once (1 when 0)
 		byUsername bool
-		record     *Seen // a Record instead of a lookup
+		record     *Seen    // a Record instead of a lookup
+		external   []string // first, another writer sets alice's groups in the ConfigMap
 		wantErr    bool
 		wantGroups []string // what the lookup answers
 		wantGets   int      // Gets so far, Record's own included
+		wantWarns  int      // failed-refresh warnings logged so far
 	}
 	tests := []struct {
 		name  string
@@ -457,10 +463,29 @@ func TestConfigMapRecorderSnapshot(t *testing.T) {
 			},
 		},
 		{
-			name: "a read error is not kept",
+			name: "never read and a failing read: the error, retried on the next call",
 			steps: []step{
 				{failGets: 1, wantErr: true, wantGets: 1},
 				{wantGroups: []string{"/llm"}, wantGets: 2},
+			},
+		},
+		{
+			name: "a warm snapshot and a failing read: the old data, no error",
+			steps: []step{
+				{wantGroups: []string{"/llm"}, wantGets: 1},
+				{advance: SnapshotTTL, failGets: 1, external: []string{"/team-b"}, wantGroups: []string{"/llm"}, wantGets: 2, wantWarns: 1},
+				// The failed read waits SnapshotTTL before the next try.
+				{concurrent: 5, advance: SnapshotTTL - time.Millisecond, wantGroups: []string{"/llm"}, wantGets: 2, wantWarns: 1},
+				{advance: time.Millisecond, failGets: 1, wantGroups: []string{"/llm"}, wantGets: 3, wantWarns: 2},
+			},
+		},
+		{
+			name: "after an outage a good read serves the new data",
+			steps: []step{
+				{wantGroups: []string{"/llm"}, wantGets: 1},
+				{advance: SnapshotTTL, failGets: 1, wantGroups: []string{"/llm"}, wantGets: 2, wantWarns: 1},
+				{advance: SnapshotTTL, external: []string{"/team-b"}, wantGroups: []string{"/team-b"}, wantGets: 3, wantWarns: 1},
+				{byUsername: true, wantGroups: []string{"/team-b"}, wantGets: 3, wantWarns: 1},
 			},
 		},
 	}
@@ -476,11 +501,19 @@ func TestConfigMapRecorderSnapshot(t *testing.T) {
 			}
 			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(identitiesCM(t, records)).WithInterceptorFuncs(gets.funcs()).Build()
 			r := NewConfigMapRecorder(kube, recNamespace, recName, clock)
+			var logs syncBuffer
+			r.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
 			for i, st := range tc.steps {
 				mu.Lock()
 				now = now.Add(st.advance)
 				mu.Unlock()
+				if st.external != nil {
+					changed := map[string]Seen{"sub-alice": {Username: "alice", Groups: st.external, RecordedAt: t0}}
+					if err := kube.Update(context.Background(), identitiesCM(t, changed)); err != nil {
+						t.Fatalf("step %d: changing the ConfigMap: %v", i, err)
+					}
+				}
 				gets.failNext(st.failGets)
 				if st.record != nil {
 					if err := r.Record(context.Background(), *st.record); err != nil {
@@ -522,6 +555,77 @@ func TestConfigMapRecorderSnapshot(t *testing.T) {
 				if got := gets.count(); got != st.wantGets {
 					t.Errorf("step %d: %d Gets so far, want %d", i, got, st.wantGets)
 				}
+				if got := strings.Count(logs.String(), "level=WARN"); got != st.wantWarns {
+					t.Errorf("step %d: %d warnings logged, want %d:\n%s", i, got, st.wantWarns, logs.String())
+				}
+				if strings.Contains(logs.String(), "/team-b") || strings.Contains(logs.String(), "alice") {
+					t.Errorf("step %d: the log carries record content:\n%s", i, logs.String())
+				}
+			}
+		})
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for concurrent writers.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// Many people signing in at once: one replica's writes never conflict with
+// each other, so none of them needs a retry and none is lost.
+func TestConfigMapRecorderConcurrentRecords(t *testing.T) {
+	tests := []struct {
+		name    string
+		people  int
+		missing bool
+	}{
+		{name: "20 people, no ConfigMap yet", people: 20, missing: true},
+		{name: "20 people, existing ConfigMap", people: 20},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var objs []client.Object
+			if !tc.missing {
+				objs = append(objs, identitiesCM(t, map[string]Seen{}))
+			}
+			w := &writeCounter{}
+			kube := newFakeKube(t, w, objs...)
+			r := NewConfigMapRecorder(kube, recNamespace, recName, func() time.Time { return t0 })
+
+			errs := make(chan error, tc.people)
+			var wg sync.WaitGroup
+			for i := range tc.people {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					errs <- r.Record(context.Background(), Seen{Subject: fmt.Sprintf("sub-%d", i), Username: fmt.Sprintf("user-%d", i), Groups: []string{"/llm"}})
+				}()
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				if err != nil {
+					t.Errorf("record: %v", err)
+				}
+			}
+			if w.creates+w.updates != tc.people {
+				t.Errorf("%d creates and %d updates, want %d writes in all (no retries)", w.creates, w.updates, tc.people)
+			}
+			if got := len(stored(t, kube)); got != tc.people {
+				t.Errorf("%d records stored, want %d", got, tc.people)
 			}
 		})
 	}
