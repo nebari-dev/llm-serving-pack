@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sharedlimits "github.com/nebari-dev/llm-serving-pack/shared/limits"
+	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
 const (
@@ -363,6 +364,81 @@ func TestConfigMapStoreDelete(t *testing.T) {
 				t.Errorf("stored %s, want %s", g, want)
 			}
 		})
+	}
+}
+
+// DeleteGroup removes the group under its normalised key and under any key
+// that normalises to it in form (an entry stored before a change of
+// groupsClaimForm), all in one update; a deeper group is kept.
+func TestConfigMapStoreDeleteGroup(t *testing.T) {
+	g := func(key string) sharedlimits.Entry {
+		return sharedlimits.Entry{Kind: sharedlimits.KindGroup, Key: key, Limit: amount(t, "1")}
+	}
+	tests := []struct {
+		name        string
+		existing    *sharedlimits.Set // nil: no ConfigMap
+		group       string
+		form        oidc.GroupForm
+		wantUpdates int
+		want        *sharedlimits.Set // nil: still no ConfigMap
+	}{
+		{name: "no ConfigMap", group: "/team-a", form: oidc.GroupFormPath},
+		{
+			name:     "absent writes nothing",
+			existing: &sharedlimits.Set{Groups: map[string]sharedlimits.Entry{"/team-b": g("/team-b")}},
+			group:    "/team-a", form: oidc.GroupFormPath,
+			want: &sharedlimits.Set{Groups: map[string]sharedlimits.Entry{"/team-b": g("/team-b")}},
+		},
+		{
+			name:     "a key stored in another form is removed",
+			existing: &sharedlimits.Set{Groups: map[string]sharedlimits.Entry{"team-a": g("team-a"), "/team-a-b": g("/team-a-b")}},
+			group:    "/team-a", form: oidc.GroupFormPath, wantUpdates: 1,
+			want: &sharedlimits.Set{Groups: map[string]sharedlimits.Entry{"/team-a-b": g("/team-a-b")}},
+		},
+		{
+			name: "every spelling goes in one update",
+			existing: &sharedlimits.Set{Groups: map[string]sharedlimits.Entry{
+				"team-a": g("team-a"), "/team-a": g("/team-a"), "//team-a/": g("//team-a/"), "/team-b": g("/team-b")}},
+			group: "/team-a", form: oidc.GroupFormPath, wantUpdates: 1,
+			want: &sharedlimits.Set{Groups: map[string]sharedlimits.Entry{"/team-b": g("/team-b")}},
+		},
+		{
+			name:     "name form matches as written",
+			existing: &sharedlimits.Set{Groups: map[string]sharedlimits.Entry{"/team-a": g("/team-a"), "team-a": g("team-a")}},
+			group:    "team-a", form: oidc.GroupFormName, wantUpdates: 1,
+			want: &sharedlimits.Set{Groups: map[string]sharedlimits.Entry{"/team-a": g("/team-a")}},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &writeCounter{}
+			var objs []client.Object
+			if tc.existing != nil {
+				objs = append(objs, limitsCM(t, *tc.existing))
+			}
+			kube := newFakeKube(t, w.funcs(), objs...)
+			s := NewConfigMapStore(kube, storeNamespace, storeName)
+			if err := s.DeleteGroup(context.Background(), tc.group, tc.form); err != nil {
+				t.Fatalf("DeleteGroup: %v", err)
+			}
+			if w.creates != 0 || w.updates != tc.wantUpdates {
+				t.Errorf("writes: %d creates, %d updates; want 0, %d", w.creates, w.updates, tc.wantUpdates)
+			}
+			if tc.want == nil {
+				var cm corev1.ConfigMap
+				err := kube.Get(context.Background(), client.ObjectKey{Namespace: storeNamespace, Name: storeName}, &cm)
+				if !apierrors.IsNotFound(err) {
+					t.Errorf("ConfigMap after DeleteGroup: err %v, want not found", err)
+				}
+				return
+			}
+			if got, want := setJSON(t, storedSet(t, kube)), setJSON(t, *tc.want); got != want {
+				t.Errorf("stored %s, want %s", got, want)
+			}
+		})
+	}
+	if err := NewConfigMapStore(newFakeKube(t, interceptor.Funcs{}), storeNamespace, storeName).DeleteGroup(context.Background(), "", oidc.GroupFormPath); err == nil {
+		t.Error("DeleteGroup with no group: want an error")
 	}
 }
 

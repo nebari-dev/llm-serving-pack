@@ -6,7 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/api"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
@@ -56,6 +59,18 @@ func (s *memStore) Delete(_ context.Context, kind sharedlimits.Kind, key string)
 		return s.putErr
 	}
 	s.deletes = append(s.deletes, string(kind)+":"+key)
+	return nil
+}
+
+// DeleteGroup records "group:<group>"; the matching across forms is the
+// ConfigMapStore's (TestDeleteGroupAcrossForms).
+func (s *memStore) DeleteGroup(_ context.Context, group string, _ oidc.GroupForm) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.putErr != nil {
+		return s.putErr
+	}
+	s.deletes = append(s.deletes, "group:"+group)
 	return nil
 }
 
@@ -365,6 +380,16 @@ func TestPutLimits(t *testing.T) {
 		{name: "group of only slashes", form: oidc.GroupFormPath, target: "/api/limits/groups", body: `{"group":"//","limit":"5"}`, status: 400},
 		{name: "subject missing", target: "/api/limits/people", body: `{"limit":"5","name":"alice"}`, status: 400},
 		{name: "subject blank", target: "/api/limits/people", body: `{"subject":"  ","limit":"5"}`, status: 400},
+		{
+			name: "padded subject is trimmed", target: "/api/limits/people", body: `{"subject":"  sub-a\t","limit":"5","name":" alice "}`, status: 200,
+			wantEntry: &sharedlimits.Entry{Kind: sharedlimits.KindPerson, Key: "sub-a", Name: "alice", Limit: amount(t, "5")},
+			wantBody:  map[string]any{"subject": "sub-a", "name": "alice", "limit": "5"},
+		},
+		{name: "trailing JSON value", target: "/api/limits/default", body: `{"limit":"5"}{"limit":"500"}`, status: 400},
+		{name: "trailing garbage", target: "/api/limits/default", body: `{"limit":"5"} x`, status: 400},
+		{name: "trailing space is fine", target: "/api/limits/default", body: "{\"limit\":\"5\"}\n ", status: 200,
+			wantEntry: &sharedlimits.Entry{Kind: sharedlimits.KindDefault, Limit: amount(t, "5")},
+			wantBody:  map[string]any{"limit": "5"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -409,6 +434,7 @@ func TestDeleteLimits(t *testing.T) {
 		name   string
 		form   oidc.GroupForm
 		target string
+		body   string
 		status int
 		want   string // "kind:key" deleted, "" for none
 	}{
@@ -421,7 +447,9 @@ func TestDeleteLimits(t *testing.T) {
 		{name: "group missing", target: "/api/limits/groups", status: 400},
 		{name: "group empty", target: "/api/limits/groups?group=", status: 400},
 		{name: "subject missing", target: "/api/limits/people", status: 400},
-		{name: "subject in the body is not read", target: "/api/limits/people", status: 400},
+		{name: "subject in the body is not read", target: "/api/limits/people", body: `{"subject":"sub-a"}`, status: 400},
+		{name: "padded subject is trimmed", target: "/api/limits/people?subject=%20sub-a%09", status: 204, want: "person:sub-a"},
+		{name: "blank subject", target: "/api/limits/people?subject=%20%20", status: 400},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -431,11 +459,7 @@ func TestDeleteLimits(t *testing.T) {
 			}
 			store := &memStore{}
 			h := NewHandler(store, &fakeCosts{}, nil, []string{"llm-usage-admins"}, form, time.Now)
-			body := ""
-			if tc.name == "subject in the body is not read" {
-				body = `{"subject":"sub-a"}`
-			}
-			rec := serve(t, h, admin, "DELETE", tc.target, body)
+			rec := serve(t, h, admin, "DELETE", tc.target, tc.body)
 			if rec.Code != tc.status {
 				t.Fatalf("status %d, want %d: %s", rec.Code, tc.status, rec.Body)
 			}
@@ -454,6 +478,7 @@ func TestWriteFailures(t *testing.T) {
 	tests := []struct{ method, target, body string }{
 		{"PUT", "/api/limits/default", `{"limit":"5"}`},
 		{"DELETE", "/api/limits/people?subject=s", ""},
+		{"DELETE", "/api/limits/groups?group=g", ""},
 		{"GET", "/api/limits", ""},
 	}
 	for _, tc := range tests {
@@ -643,6 +668,94 @@ func TestOneSpanPerLimitsRequest(t *testing.T) {
 				if s, ok := v.(string); ok && (strings.Contains(s, "sub-") || strings.Contains(s, "Bearer")) {
 					t.Errorf("span attribute %s carries an identity: %q", k, s)
 				}
+			}
+		})
+	}
+}
+
+// A group stored in another form (before a change of groupsClaimForm) is
+// still removed by DELETE, through the real ConfigMapStore.
+func TestDeleteGroupAcrossForms(t *testing.T) {
+	g := func(key string) sharedlimits.Entry {
+		return sharedlimits.Entry{Kind: sharedlimits.KindGroup, Key: key, Limit: amount(t, "1")}
+	}
+	tests := []struct {
+		name   string
+		stored []string
+		form   oidc.GroupForm
+		query  string
+		want   []string // group keys left
+	}{
+		{name: "stored without the slash, path form", stored: []string{"team-a", "/team-a-b"}, form: oidc.GroupFormPath, query: "team-a", want: []string{"/team-a-b"}},
+		{name: "stored both ways, path form", stored: []string{"team-a", "/team-a"}, form: oidc.GroupFormPath, query: "/team-a", want: []string{}},
+		{name: "name form leaves the path spelling", stored: []string{"team-a", "/team-a"}, form: oidc.GroupFormName, query: "team-a", want: []string{"/team-a"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			set := sharedlimits.Set{Groups: map[string]sharedlimits.Entry{}}
+			for _, k := range tc.stored {
+				set.Groups[k] = g(k)
+			}
+			kube := newFakeKube(t, interceptor.Funcs{}, limitsCM(t, set))
+			store := NewConfigMapStore(kube, storeNamespace, storeName)
+			h := NewHandler(store, &fakeCosts{}, nil, []string{"llm-usage-admins"}, tc.form, time.Now)
+			rec := serve(t, h, admin, "DELETE", "/api/limits/groups?group="+url.QueryEscape(tc.query), "")
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status %d: %s", rec.Code, rec.Body)
+			}
+			left := []string{}
+			for k := range storedSet(t, kube).Groups {
+				left = append(left, k)
+			}
+			sort.Strings(left)
+			if !reflect.DeepEqual(left, tc.want) {
+				t.Errorf("groups left %v, want %v", left, tc.want)
+			}
+		})
+	}
+}
+
+// blockingCosts answers only when its context ends.
+type blockingCosts struct{}
+
+func (blockingCosts) Features(ctx context.Context) ([]spend.Feature, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (blockingCosts) BySubject(ctx context.Context, _ string, _, _ time.Time) (map[string]sharedlimits.Amount, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A slow OpenMeter is cut off by the spend deadline and answered 503, well
+// inside the server's WriteTimeout.
+func TestMyLimitSpendDeadline(t *testing.T) {
+	if spendTimeout >= 30*time.Second {
+		t.Fatalf("spendTimeout %s is not below the server's 30s WriteTimeout", spendTimeout)
+	}
+	tests := []struct {
+		name     string
+		deadline time.Duration
+	}{
+		{name: "short deadline", deadline: 50 * time.Millisecond},
+		{name: "longer deadline", deadline: 200 * time.Millisecond},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(&memStore{}, blockingCosts{}, nil, nil, oidc.GroupFormPath, time.Now)
+			if h.spendTimeout != spendTimeout {
+				t.Fatalf("default spend deadline %s, want %s", h.spendTimeout, spendTimeout)
+			}
+			h.spendTimeout = tc.deadline
+			start := time.Now()
+			rec := serve(t, h, person, "GET", "/api/limits/me", "")
+			took := time.Since(start)
+			if rec.Code != http.StatusServiceUnavailable || strings.TrimSpace(rec.Body.String()) != "spend unavailable" {
+				t.Fatalf("got %d %q, want 503 spend unavailable", rec.Code, rec.Body)
+			}
+			if took < tc.deadline || took > tc.deadline+time.Second {
+				t.Errorf("answered after %s with a %s deadline", took, tc.deadline)
 			}
 		})
 	}

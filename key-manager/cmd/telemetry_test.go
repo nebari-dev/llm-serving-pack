@@ -24,6 +24,9 @@ type emptyStore struct{}
 func (emptyStore) Load(context.Context) (sharedlimits.Set, error)          { return sharedlimits.Set{}, nil }
 func (emptyStore) Put(context.Context, sharedlimits.Entry) error           { return nil }
 func (emptyStore) Delete(context.Context, sharedlimits.Kind, string) error { return nil }
+func (emptyStore) DeleteGroup(context.Context, string, oidc.GroupForm) error {
+	return nil
+}
 
 type noCosts struct{}
 

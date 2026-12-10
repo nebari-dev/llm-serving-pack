@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	sharedlimits "github.com/nebari-dev/llm-serving-pack/shared/limits"
+	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
 // LimitsKey is the limits ConfigMap's one data key (contract P9): the
@@ -31,6 +32,12 @@ type Store interface {
 	// Delete removes the entry of kind and key; an absent entry is no error.
 	// key is "" for the default.
 	Delete(ctx context.Context, kind sharedlimits.Kind, key string) error
+	// DeleteGroup removes, in one write, every group entry whose key is
+	// group or normalises to group in form, so an entry stored in another
+	// spelling (before a change of the groups claim form) is removed too.
+	// group should already be in form's normal form; nothing found is no
+	// error.
+	DeleteGroup(ctx context.Context, group string, form oidc.GroupForm) error
 }
 
 // ConfigMapStore is a Store over one ConfigMap (the chart's
@@ -112,6 +119,23 @@ func (s *ConfigMapStore) Delete(ctx context.Context, kind sharedlimits.Kind, key
 			delete(set.People, key)
 		}
 		return true
+	})
+}
+
+// DeleteGroup implements Store.
+func (s *ConfigMapStore) DeleteGroup(ctx context.Context, group string, form oidc.GroupForm) error {
+	if err := checkKey(sharedlimits.KindGroup, group); err != nil {
+		return err
+	}
+	return s.write(ctx, func(set *sharedlimits.Set) bool {
+		changed := false
+		for key := range set.Groups {
+			if key == group || form.Normalize(key) == group {
+				delete(set.Groups, key)
+				changed = true
+			}
+		}
+		return changed
 	})
 }
 

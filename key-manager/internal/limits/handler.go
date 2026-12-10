@@ -2,7 +2,10 @@ package limits
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
@@ -28,6 +31,11 @@ const tracerName = "github.com/nebari-dev/llm-serving-pack/key-manager/internal/
 // maxBody caps a PUT body; a limit entry is a few hundred bytes.
 const maxBody = 64 << 10
 
+// spendTimeout bounds reading the caller's spend from OpenMeter, below the
+// key manager's 30s WriteTimeout, so a slow OpenMeter is answered 503 rather
+// than cut off with no answer.
+const spendTimeout = 20 * time.Second
+
 // Handler serves the limits API (contract P8): GET /api/limits/me for anyone
 // signed in, and the admin routes for a person in one of the admin groups.
 // It is registered only when limits are enabled; the routes must sit behind
@@ -40,6 +48,8 @@ type Handler struct {
 	form   oidc.GroupForm
 	now    func() time.Time
 	logger *slog.Logger
+
+	spendTimeout time.Duration // bounds spend.Total; spendTimeout by default
 }
 
 // NewHandler returns a Handler. costs nil answers GET /api/limits/me with
@@ -53,7 +63,7 @@ func NewHandler(store Store, costs spend.Costs, names identity.Recorder, adminGr
 			admins[n] = struct{}{}
 		}
 	}
-	return &Handler{store: store, costs: costs, names: names, admins: admins, form: form, now: now, logger: slog.Default()}
+	return &Handler{store: store, costs: costs, names: names, admins: admins, form: form, now: now, logger: slog.Default(), spendTimeout: spendTimeout}
 }
 
 // RegisterRoutes registers the limits API on mux, each route in one span.
@@ -109,7 +119,9 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "spend unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	spent, err := spend.Total(r.Context(), h.costs, user.Subject, start, end)
+	ctx, cancel := context.WithTimeout(r.Context(), h.spendTimeout)
+	defer cancel()
+	spent, err := spend.Total(ctx, h.costs, user.Subject, start, end)
 	if err != nil {
 		h.logger.Error("reading spend failed", "error", err)
 		http.Error(w, "spend unavailable", http.StatusServiceUnavailable)
@@ -227,11 +239,17 @@ type putBody struct {
 }
 
 // readPut decodes a PUT body and its limit: a decimal string, or null for
-// "no limit". A JSON number, a negative or unparseable amount, or a missing
-// limit is answered 400 and ok is false.
+// "no limit". A body that is not one JSON object (trailing data included),
+// a JSON number, a negative or unparseable amount, or a missing limit is
+// answered 400 and ok is false.
 func readPut(w http.ResponseWriter, r *http.Request) (b putBody, limit *sharedlimits.Amount, ok bool) {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&b); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody))
+	if err := dec.Decode(&b); err != nil {
 		http.Error(w, "bad request: invalid JSON body", http.StatusBadRequest)
+		return b, nil, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		http.Error(w, "bad request: trailing data after the JSON body", http.StatusBadRequest)
 		return b, nil, false
 	}
 	raw := bytes.TrimSpace(b.Limit)
@@ -282,15 +300,16 @@ func (h *Handler) putPerson(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if strings.TrimSpace(b.Subject) == "" {
+	subject := strings.TrimSpace(b.Subject)
+	if subject == "" {
 		http.Error(w, "bad request: subject is required", http.StatusBadRequest)
 		return
 	}
 	name := strings.TrimSpace(b.Name)
-	if !h.put(w, r, sharedlimits.Entry{Kind: sharedlimits.KindPerson, Key: b.Subject, Name: name, Limit: limit}) {
+	if !h.put(w, r, sharedlimits.Entry{Kind: sharedlimits.KindPerson, Key: subject, Name: name, Limit: limit}) {
 		return
 	}
-	writeJSON(w, http.StatusOK, personEntry{Subject: b.Subject, Name: name, Limit: limit})
+	writeJSON(w, http.StatusOK, personEntry{Subject: subject, Name: name, Limit: limit})
 }
 
 // put stores e, answering 500 when the store refuses.
@@ -313,12 +332,19 @@ func (h *Handler) deleteGroup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request: query parameter group is required", http.StatusBadRequest)
 		return
 	}
-	h.delete(w, r, sharedlimits.KindGroup, group)
+	// Also removes an entry stored under another spelling of the group, so
+	// one written before a change of the groups claim form can be removed.
+	if err := h.store.DeleteGroup(r.Context(), group, h.form); err != nil {
+		h.logger.Error("removing limit failed", "kind", sharedlimits.KindGroup, "error", err)
+		http.Error(w, "removing limit failed", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) deletePerson(w http.ResponseWriter, r *http.Request) {
-	subject := r.URL.Query().Get("subject")
-	if strings.TrimSpace(subject) == "" {
+	subject := strings.TrimSpace(r.URL.Query().Get("subject"))
+	if subject == "" {
 		http.Error(w, "bad request: query parameter subject is required", http.StatusBadRequest)
 		return
 	}
