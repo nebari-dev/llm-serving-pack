@@ -9,10 +9,15 @@ way: rolling back past it needs each meter's old groupBy put back first
 (docs usage.mdx).
 
 A pre-upgrade hook, so it runs before Helm applies the release's resources;
-Argo CD runs it as PreSync, on every sync including the first, when there is
-no API yet and it exits 0. Because the release's config ConfigMap still holds
-the old meters then, the new ones come in OPENMETER_METERS, rendered from the
-same om.meters as config.yaml. The pod carries the bootstrap Job's labels:
+Argo CD runs it as PreSync, on every sync including the first. On a first
+sync the Job's namespace must already exist (the Application's
+CreateNamespace=true sync option, or a namespace made beforehand): PreSync
+runs before the chart's own Namespace is applied. With no API Service yet it
+exits 0 at once; when the Service has no endpoints (no API yet, or the API
+pod down) it retries for most of its timeout, then exits 0 with a warning
+that the stored meters were not checked. Because the release's config
+ConfigMap still holds the old meters then, the new ones come in
+OPENMETER_METERS, rendered from the same om.meters as config.yaml. The pod carries the bootstrap Job's labels:
 the API's NetworkPolicy of the release being upgraded already admits them.
 */ -}}
 {{- $api := include "om.name" (dict "root" . "component" "api") }}

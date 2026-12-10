@@ -33,7 +33,8 @@ The chart (`nebari-openmeter`) deploys:
   once, and `meters`, a pre-upgrade hook, adds new `groupBy` keys to the
   stored meters before the new config reaches OpenMeter, which otherwise
   refuses to start (`group by mismatch`). It fails the upgrade if a stored
-  meter differs in any other way, and does nothing when there is no API yet.
+  meter differs in any other way, does nothing when there is no API yet, and
+  warns, without failing, when the API does not answer for most of its timeout.
 - **The console**: Stargate's console (`usage-console/console`) on
   `openmeter-api` (`usage-console/server/cmd/openmeter-api`), which answers
   the console's read API from OpenMeter. It keeps no data of its own.

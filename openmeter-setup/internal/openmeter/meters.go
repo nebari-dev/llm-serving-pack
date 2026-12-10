@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
 )
@@ -30,10 +31,21 @@ type Meter struct {
 // MetersResult is what UpdateMeters did.
 type MetersResult struct {
 	// APIAbsent: OpenMeter's API is not installed yet (its name does not
-	// resolve, or nothing answers behind it), so there was nothing to update.
+	// resolve), so there was nothing to update.
 	APIAbsent bool
+	// APIRefused: the API's connection was refused for as long as Retry
+	// allowed (a Service with no endpoints: not installed yet, or its pod
+	// down), so the stored meters were NOT checked.
+	APIRefused bool
 	// Updated lists, in config order, the meters whose groupBy gained keys.
 	Updated []string
+}
+
+// Retry is how long UpdateMeters keeps retrying when the API's connection
+// is refused, and how long it waits between tries.
+type Retry struct {
+	For   time.Duration
+	Every time.Duration
 }
 
 // storedMeter is a meter as GET /api/v1/meters/{slug} answers.
@@ -71,22 +83,34 @@ type meterUpdate struct {
 // path, another aggregation, event type or value property) is an error
 // naming the meter and the difference, and then no meter is changed.
 //
-// When the first request finds no API (the name does not resolve, or the
-// connection is refused, as for a Service with no endpoints), the result is
-// APIAbsent and no error: a first install has no meters to update.
-func UpdateMeters(ctx context.Context, c *Client, meters []Meter) (MetersResult, error) {
+// When the API's name does not resolve (no Service), the result is
+// APIAbsent at once and no error: a first install has no meters to update.
+// When its connection is refused (a Service with no endpoints: not
+// installed yet, or the API pod restarting), the first request is retried
+// every retry.Every for retry.For; if it is still refused then, the result
+// is APIRefused and no error, and nothing was checked.
+func UpdateMeters(ctx context.Context, c *Client, meters []Meter, retry Retry) (MetersResult, error) {
+	if len(meters) > 0 {
+		refused, absent, err := waitForAPI(ctx, c, meters[0].Slug, retry)
+		switch {
+		case err != nil:
+			return MetersResult{}, err
+		case absent:
+			return MetersResult{APIAbsent: true}, nil
+		case refused:
+			return MetersResult{APIRefused: true}, nil
+		}
+	}
 	var (
 		res     MetersResult
 		updates []meterUpdate
 		slugs   []string
 		diffs   []error
 	)
-	for i, m := range meters {
+	for _, m := range meters {
 		var s storedMeter
 		err := c.Get(ctx, "/api/v1/meters/"+url.PathEscape(m.Slug), nil, &s)
 		switch {
-		case i == 0 && apiAbsent(err):
-			return MetersResult{APIAbsent: true}, nil
 		case errors.Is(err, openmeterapi.ErrNotFound):
 			continue
 		case err != nil:
@@ -144,18 +168,30 @@ func compareMeter(m Meter, s storedMeter) (bool, error) {
 	return len(m.GroupBy) > len(s.GroupBy), nil
 }
 
-// apiAbsent reports whether err says nothing serves OpenMeter's API: its
-// host name does not resolve (no Service), or the connection is refused (a
-// Service with no endpoints, which kube-proxy rejects).
-func apiAbsent(err error) bool {
-	if err == nil {
-		return false
+// waitForAPI GETs the meter slug until the connection is not refused, for
+// at most retry.For. It reports refused when that time ran out, and absent
+// at once when the API's host name does not resolve (no Service). Any other
+// answer or error (a 404 or a 5xx too) is left for UpdateMeters to read
+// again and judge.
+func waitForAPI(ctx context.Context, c *Client, slug string, retry Retry) (refused, absent bool, err error) {
+	deadline := time.Now().Add(retry.For)
+	for {
+		getErr := c.Get(ctx, "/api/v1/meters/"+url.PathEscape(slug), nil, nil)
+		var dns *net.DNSError
+		switch {
+		case errors.As(getErr, &dns) && dns.IsNotFound:
+			return false, true, nil
+		case !errors.Is(getErr, syscall.ECONNREFUSED):
+			return false, false, nil
+		case !time.Now().Before(deadline):
+			return true, false, nil
+		}
+		select {
+		case <-ctx.Done():
+			return false, false, fmt.Errorf("waiting for OpenMeter's API: %w", ctx.Err())
+		case <-time.After(min(retry.Every, time.Until(deadline))):
+		}
 	}
-	var dns *net.DNSError
-	if errors.As(err, &dns) && dns.IsNotFound {
-		return true
-	}
-	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func deref(p *string) string {

@@ -384,6 +384,34 @@ other way (a `groupBy` key removed or changed, or another aggregation, event
 type or value property), the Job fails, naming the meter and the difference,
 and so does the upgrade; the running OpenMeter is left as it was.
 
+Under Argo CD, an install with the bundled OpenMeter needs the
+`CreateNamespace=true` sync option (or the namespace made beforehand): the
+Job runs as a PreSync hook, before the chart's own `Namespace` is applied,
+and cannot start in a namespace that does not exist yet.
+
+If OpenMeter's API is down when the Job runs (its pod restarting or
+rescheduled), the Job retries for about a minute and a half. If the API
+still does not answer, the Job succeeds anyway and logs a `WARN` line saying
+the stored meters were NOT checked, so the upgrade goes on. To see whether
+that left the API unable to start, read its log:
+
+```sh
+kubectl -n <namespace> logs job/<release>-openmeter-meters
+kubectl -n <namespace> logs deploy/<release>-openmeter-api | grep "group by mismatch"
+```
+
+If the API reports `group by mismatch`, get an API running on the config
+that matches the stored meters: roll back to the previous release (`helm
+rollback`, or the previous revision in Argo CD), or wait until the old API
+pod, which a stuck rollout keeps, serves again. Then run the upgrade again,
+so the Job finds the API and adds the keys.
+
+If the upgrade does not complete after the Job succeeded (it failed or was
+interrupted later), finish the upgrade, or put the old `groupBy` back as
+below, before OpenMeter's API next restarts: until then the stored meters
+have keys the old config lacks, and an API pod started from the old config
+refuses to start.
+
 The update is one way. To roll back to a release from before the meters
 gained `surface`, `agent`, `instance` and `subject`, first put each meter's
 old `groupBy` back through the API, for example for `llm_tokens`, with

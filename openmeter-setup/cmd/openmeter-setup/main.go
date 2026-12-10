@@ -102,8 +102,11 @@ func bootstrap(args []string) {
 
 // meters adds the config's new groupBy keys to OpenMeter's stored meters,
 // before an upgrade rolls the new config out (the chart's pre-upgrade hook).
-// It exits 0 when OpenMeter's API is not installed yet, and 1 when the API
-// errors or a stored meter differs in any other way.
+// It exits 0 when OpenMeter's API is not installed yet (no Service), and
+// also, with a warning, when the API's connection is still refused after
+// retrying for most of -timeout (no endpoints: not installed yet, or the API
+// down); it exits 1 when the API errors or a stored meter differs in any
+// other way.
 func meters(args []string) {
 	fs := flag.NewFlagSet("meters", flag.ExitOnError)
 	omURL := fs.String("openmeter-url", cmp.Or(os.Getenv("OPENMETER_URL"), "http://localhost:8888"), "OpenMeter's API ($OPENMETER_URL); its token, if any, is $OPENMETER_TOKEN")
@@ -119,12 +122,17 @@ func meters(args []string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
-	res, err := openmeter.UpdateMeters(ctx, openmeter.NewClient(*omURL, os.Getenv("OPENMETER_TOKEN")), ms)
+	retry := openmeter.Retry{For: *timeout * 4 / 5, Every: 5 * time.Second}
+	res, err := openmeter.UpdateMeters(ctx, openmeter.NewClient(*omURL, os.Getenv("OPENMETER_TOKEN")), ms, retry)
 	switch {
 	case err != nil:
 		log.Fatalf("meters: %v", err)
 	case res.APIAbsent:
 		log.Printf("meters: no OpenMeter API at %s (not installed yet); nothing to update", *omURL)
+	case res.APIRefused:
+		log.Printf("WARN meters: OpenMeter's API at %s refused connections for %s (no endpoints: not installed yet, or down); "+
+			"the stored meters were NOT checked or updated. If the API then fails to start with \"group by mismatch\", "+
+			"follow \"Meters on upgrade\" in the usage docs (docs/src/content/docs/usage.mdx).", *omURL, retry.For)
 	case len(res.Updated) == 0:
 		log.Printf("meters: %d meters match the config or are not stored yet; nothing to update", len(ms))
 	default:

@@ -7,9 +7,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/nebari-dev/llm-serving-pack/openmeter-setup/internal/openmeter"
 	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
@@ -106,20 +110,29 @@ func TestUpdateMeters(t *testing.T) {
 	newKeys := []string{"surface", "agent", "instance", "subject"}
 
 	// A server that was listening and is gone: connecting is refused, as it
-	// is for a Service with no endpoints.
+	// is for a Service with no endpoints or an API pod that is restarting.
 	closed := httptest.NewServer(http.NotFoundHandler())
 	refusedURL := closed.URL
 	closed.Close()
 
+	// How long the tests keep retrying a refused connection, and how often.
+	retry := openmeter.Retry{For: 300 * time.Millisecond, Every: 10 * time.Millisecond}
+
 	for _, tc := range []struct {
 		name string
-		// stored are OpenMeter's meters; nil with clientFor set means no API.
+		// stored are OpenMeter's meters, served by the fake at fakeURL;
+		// clientFor, when set, makes the client instead.
 		stored    map[string]map[string]any
 		status    int
-		clientFor func(t *testing.T) *openmeter.Client
+		clientFor func(t *testing.T, fakeURL string) *openmeter.Client
+		// retry, when set, replaces the default retry.
+		retry *openmeter.Retry
 		// want: the result, the PUTs by slug with their groupBy, and words the
-		// error must hold (none: no error).
+		// error must hold (none: no error). wantQuick: it returns well
+		// before the retry time is up.
 		wantAbsent  bool
+		wantRefused bool
+		wantQuick   bool
 		wantUpdated []string
 		wantPuts    map[string]map[string]string
 		wantErr     []string
@@ -202,25 +215,50 @@ func TestUpdateMeters(t *testing.T) {
 			wantErr: []string{"500"},
 		},
 		{
-			name: "API not installed, no endpoints: connection refused, nothing to do",
-			clientFor: func(t *testing.T) *openmeter.Client {
+			name: "refused throughout the retries: nothing checked, nothing PUT, no error",
+			clientFor: func(t *testing.T, _ string) *openmeter.Client {
 				return openmeter.NewClient(refusedURL, "")
 			},
-			wantAbsent: true,
+			wantRefused: true,
 		},
 		{
-			name: "API not installed, no Service: its name does not resolve, nothing to do",
-			clientFor: func(t *testing.T) *openmeter.Client {
+			name: "refused, with tries further apart than the retry time: gives up at the retry time, inside the caller's deadline",
+			clientFor: func(t *testing.T, _ string) *openmeter.Client {
+				return openmeter.NewClient(refusedURL, "")
+			},
+			retry:       &openmeter.Retry{For: 300 * time.Millisecond, Every: time.Minute},
+			wantRefused: true,
+		},
+		{
+			name:   "refused, then the API answers: proceeds and PUTs",
+			stored: map[string]map[string]any{"llm_tokens": stored(tokens, newKeys, nil), "llm_requests": stored(requests, nil, nil)},
+			clientFor: func(t *testing.T, fakeURL string) *openmeter.Client {
+				var calls atomic.Int32
+				hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if calls.Add(1) <= 3 {
+						return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+					}
+					return http.DefaultTransport.RoundTrip(r)
+				})}
+				return &openmeter.Client{Client: openmeterapi.New(fakeURL, "", hc)}
+			},
+			wantUpdated: []string{"llm_tokens"},
+			wantPuts:    map[string]map[string]string{"llm_tokens": tokens.GroupBy},
+		},
+		{
+			name: "API not installed, no Service: its name does not resolve, nothing to do at once",
+			clientFor: func(t *testing.T, _ string) *openmeter.Client {
 				hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: r.URL.Hostname(), IsNotFound: true}}
 				})}
 				return &openmeter.Client{Client: openmeterapi.New("http://release-openmeter-api", "", hc)}
 			},
 			wantAbsent: true,
+			wantQuick:  true,
 		},
 		{
 			name: "a DNS failure that is not 'no such host': error",
-			clientFor: func(t *testing.T) *openmeter.Client {
+			clientFor: func(t *testing.T, _ string) *openmeter.Client {
 				hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "server misbehaving", Name: r.URL.Hostname(), IsTemporary: true}}
 				})}
@@ -231,14 +269,21 @@ func TestUpdateMeters(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeMeters{meters: tc.stored, status: tc.status}
-			var c *openmeter.Client
+			fakeURL := f.server(t).URL
+			c := openmeter.NewClient(fakeURL, "")
 			if tc.clientFor != nil {
-				c = tc.clientFor(t)
-			} else {
-				c = openmeter.NewClient(f.server(t).URL, "")
+				c = tc.clientFor(t, fakeURL)
 			}
 
-			got, err := openmeter.UpdateMeters(context.Background(), c, cfg)
+			r := retry
+			if tc.retry != nil {
+				r = *tc.retry
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			start := time.Now()
+			got, err := openmeter.UpdateMeters(ctx, c, cfg, r)
+			took := time.Since(start)
 
 			if len(tc.wantErr) > 0 {
 				if err == nil {
@@ -257,8 +302,14 @@ func TestUpdateMeters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got.APIAbsent != tc.wantAbsent {
-				t.Errorf("APIAbsent %v, want %v", got.APIAbsent, tc.wantAbsent)
+			if got.APIAbsent != tc.wantAbsent || got.APIRefused != tc.wantRefused {
+				t.Errorf("APIAbsent %v APIRefused %v, want %v %v", got.APIAbsent, got.APIRefused, tc.wantAbsent, tc.wantRefused)
+			}
+			if tc.wantRefused && (took < r.For || took > r.For+time.Second) {
+				t.Errorf("gave up after %s, want retries for about %s", took, r.For)
+			}
+			if tc.wantQuick && took >= retry.For/2 {
+				t.Errorf("took %s, want an answer at once, not after retries", took)
 			}
 			if !reflect.DeepEqual(got.Updated, tc.wantUpdated) {
 				t.Errorf("Updated %v, want %v", got.Updated, tc.wantUpdated)
