@@ -1,6 +1,7 @@
 import { Ban, Check, Hourglass, Scissors } from 'lucide-react'
-import type { Verdict } from '@/data/catalog'
+import type { Receipt, Verdict } from '@/data/catalog'
 import { cn } from '@/lib/utils'
+import { Money, Unknown } from './numbers'
 
 // A verdict is never conveyed by color alone: every verdict carries a
 // glyph and a text label. Truncated shares the degraded hue but has its own
@@ -52,6 +53,30 @@ export const toneFill: Record<Tone, string> = {
  */
 export function failedAfterAllowed(r: { verdict: Verdict; status: number; inFlight?: boolean }): boolean {
   return !r.inFlight && r.verdict !== 'blocked' && r.verdict !== 'throttled' && r.status >= 400
+}
+
+/**
+ * The note under a receipt's cost. Only an allowed request can lack a price:
+ * a refused one never reached the model, and a truncated one has no token
+ * counts to price.
+ */
+export function costNote(r: Pick<Receipt, 'verdict' | 'costUsd' | 'inFlight' | 'resolvedModel' | 'backend'>): string {
+  if (r.verdict === 'blocked' || r.verdict === 'throttled')
+    return `${r.verdict === 'throttled' ? 'Throttled' : 'Blocked'} before the upstream call: nothing was billed.`
+  if (r.verdict === 'truncated') return 'No token counts, so this request has no cost.'
+  if (r.inFlight) return 'Priced when the stream ends and usage arrives.'
+  if (r.costUsd === null)
+    return `${r.resolvedModel} on ${r.backend} has no price, so this request has no cost. Costing it needs ${r.backend} in openmeter.modelResources and an OpenMeter price for ${r.resolvedModel} that covers every token type it used.`
+  return "Priced at OpenMeter's prices in effect now, not the price when the request ran: OpenMeter keeps no price history."
+}
+
+/**
+ * A receipt's cost. Only an allowed request is priced, so any other shows
+ * "-" rather than "No price", and costNote says why.
+ */
+export function ReceiptCost({ r, className }: { r: Pick<Receipt, 'verdict' | 'costUsd' | 'inFlight'>; className?: string }) {
+  if (!r.inFlight && r.verdict !== 'allowed') return <Unknown label="no cost" className={className} />
+  return <Money value={r.costUsd} precision="micro" unknown={r.inFlight} className={className} />
 }
 
 export function VerdictBadge({

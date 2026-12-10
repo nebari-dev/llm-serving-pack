@@ -15,7 +15,9 @@
 #     of nebari-up on its own cluster, which holds the ports);
 #   - the steps run in order and write-run-env.sh gets $(NIC_VERSION) as its
 #     fourth argument (empty when unset).
-# Needs Linux (127.0.0.2 on the loopback interface), python3, yq and make.
+# Needs python3, yq and make. The 127.0.0.2 case also needs that address on
+# the loopback interface: Linux has it, macOS only as an lo0 alias, so on
+# macOS without the alias that case is skipped.
 set -uo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,7 +26,7 @@ repo="$(cd "$here/../../.." && pwd)"
 work="$(mktemp -d)"
 pids=()
 cleanup() {
-  for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
+  for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null; done
   wait 2>/dev/null
   rm -rf "$work"
 }
@@ -55,7 +57,7 @@ time.sleep(600)
   return 1
 }
 stop_listeners() {
-  for p in "${pids[@]}"; do kill "$p" 2>/dev/null; done
+  for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null; done
   wait 2>/dev/null
   pids=()
 }
@@ -98,7 +100,9 @@ up() {
 }
 
 # --- a listener on another address does not stop it
-if listen 127.0.0.2 "$http_port" && listen 127.0.0.2 "$https_port"; then
+if [ "$(uname -s)" = Darwin ] && [[ "$(ifconfig lo0)" != *"inet 127.0.0.2 "* ]]; then
+  echo "skip listener on 127.0.0.2 only: lo0 has no 127.0.0.2 (sudo ifconfig lo0 alias 127.0.0.2 adds it)"
+elif listen 127.0.0.2 "$http_port" && listen 127.0.0.2 "$https_port"; then
   up
   check "listener on 127.0.0.2 only: exit 0" [ "$rc" -eq 0 ]
   check "listener on 127.0.0.2 only: nic deploy ran" grep -qx "nic deploy -f nic/nic-config.yaml" "$log"

@@ -9,8 +9,8 @@ import { ago, clock } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { receiptStream, useApp, useReceipts } from '@/state/app-state'
 import { useLive } from '@/state/live'
-import { Duration, Money, TokenCount } from './numbers'
-import { failedAfterAllowed, VerdictBadge } from './verdict'
+import { Duration, TokenCount } from './numbers'
+import { costNote, failedAfterAllowed, ReceiptCost, VerdictBadge } from './verdict'
 
 // Request receipt. A drawer, deep-linkable (?receipt=id), printable and
 // exportable as JSON.
@@ -98,9 +98,6 @@ function ReceiptBody({ r }: { r: Receipt }) {
     { label: 'Output', tok: Math.max(r.outputTokens - r.reasoningTokens, 0) },
     { label: 'Reasoning', tok: r.reasoningTokens },
   ]
-  // Refused before the upstream call: blocked, or throttled for now.
-  const blocked = r.verdict === 'blocked' || r.verdict === 'throttled'
-  const unpriced = r.costUsd === null && !r.inFlight
 
   return (
     <>
@@ -131,7 +128,7 @@ function ReceiptBody({ r }: { r: Receipt }) {
         </DrawerTitle>
         <DrawerDescription render={<div />} className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
           <span>
-            <Money value={r.costUsd} precision="micro" unknown={r.inFlight} className="text-foreground" /> total
+            <ReceiptCost r={r} className="text-foreground" /> total
           </span>
           <span>
             <Duration ms={r.durationMs} unknown={r.inFlight} className="text-foreground" /> total
@@ -188,20 +185,12 @@ function ReceiptBody({ r }: { r: Receipt }) {
                   <TokenCount value={r.inputTokens + r.outputTokens} exact unknown={r.inFlight} />
                 </td>
                 <td className="py-1.5 text-right">
-                  <Money value={r.costUsd} precision="micro" unknown={r.inFlight} />
+                  <ReceiptCost r={r} />
                 </td>
               </tr>
             </tbody>
           </table>
-          <p className="mt-2 text-xs text-muted-foreground">
-            {unpriced
-              ? `${r.resolvedModel} on ${r.backend} has no price, so this request has no cost and isn't in spend. It's costed once OpenMeter has a price for it.`
-              : blocked
-                ? `${r.verdict === 'throttled' ? 'Throttled' : 'Blocked'} before the upstream call: nothing was billed.`
-                : r.inFlight
-                  ? 'Priced when the stream ends and usage arrives.'
-                  : "Priced at OpenMeter's prices in effect now, not the price when the request ran: OpenMeter keeps no price history."}
-          </p>
+          <p className="mt-2 text-xs text-muted-foreground">{costNote(r)}</p>
         </Sub>
 
         {/* 3. Related */}
@@ -288,7 +277,7 @@ function RelatedList({ title, items }: { title: string; items: Receipt[] }) {
               <span className="num font-mono">{clock(x.ts)}</span>
               <span className="font-mono">{x.resolvedModel}</span>
               <span className="ml-auto">
-                <Money value={x.costUsd} precision="micro" unknown={x.inFlight} />
+                <ReceiptCost r={x} />
               </span>
             </button>
           </li>

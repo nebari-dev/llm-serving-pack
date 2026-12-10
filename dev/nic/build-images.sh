@@ -62,6 +62,11 @@ if [ "$only" = mock-vllm ]; then
   images=("${images[@]: -1}")
 fi
 
+# Build with BuildKit, as CI does. The legacy builder ignores the
+# Dockerfile.dockerignore files and operator/.dockerignore's `!**/*.go`, so it
+# builds from the wrong context. With this set, a docker without buildx stops
+# with an error instead of falling back to the legacy builder.
+export DOCKER_BUILDKIT=1
 refs=()
 for entry in "${images[@]}"; do
   IFS='|' read -r _ ref dockerfile context <<<"$entry"

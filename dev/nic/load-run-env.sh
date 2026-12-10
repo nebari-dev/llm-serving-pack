@@ -44,7 +44,8 @@ _nic_load_run_env() {
   export NIC_CLUSTER="$NIC_PROJECT"
   export NIC_GITOPS_DIR="$HOME/.nic/gitops/$NIC_PROJECT"
 }
-_nic_load_run_env "$@"
-_nic_load_run_env_rc=$?
+# Not a bare call: under set -e, bash 3.2 (macOS) exits right here when it
+# fails, even when the caller wrote `. load-run-env.sh ... || handler`.
+_nic_load_run_env "$@" && _nic_load_run_env_rc=0 || _nic_load_run_env_rc=$?
 unset -f _nic_load_run_env
 eval "unset _nic_load_run_env_rc; return $_nic_load_run_env_rc"

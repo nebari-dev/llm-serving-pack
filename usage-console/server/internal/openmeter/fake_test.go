@@ -29,6 +29,9 @@ type fakeOpenMeter struct {
 	// eventReads counts GET /api/v2/events calls, eventsServed the events
 	// they returned; featureReads counts GET .../features calls.
 	eventReads, eventsServed, featureReads int
+	// before, when set, runs before each request the fake serves: tests use
+	// it to store an event between two of the API's reads.
+	before func(*http.Request)
 	// cost is USD per token by model, for the fake's cost queries; a model
 	// missing here has no price.
 	cost map[string]float64
@@ -181,7 +184,12 @@ func (f *fakeOpenMeter) server(t *testing.T) *httptest.Server {
 		}
 		writeJSON(w, map[string]any{"data": out})
 	})
-	s := httptest.NewServer(mux)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.before != nil {
+			f.before(r)
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(s.Close)
 	return s
 }
