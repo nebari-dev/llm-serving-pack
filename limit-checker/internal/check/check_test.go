@@ -295,6 +295,16 @@ func TestDecide(t *testing.T) {
 			wantLimits: 1,
 		},
 		{
+			// Spend is never attributed to "", so the call is admitted
+			// even under a $0 default; no limits or spend are read.
+			name: "no subject and no client id fails open",
+			who:  Caller{Groups: []string{"/org/team-a"}},
+			set: limits.Set{
+				Default: &limits.Entry{Kind: limits.KindDefault, Limit: &zero},
+			},
+			want: Decision{FailOpen: "no_subject"},
+		},
+		{
 			name:       "before the first refresh fails open",
 			who:        Caller{Subject: "alice"},
 			set:        set,

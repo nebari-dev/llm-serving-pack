@@ -23,6 +23,7 @@ const (
 	ReasonOwnerLookup    = "owner_lookup"
 	ReasonLimits         = "limits"
 	ReasonSpendNotLoaded = "spend_not_loaded"
+	ReasonNoSubject      = "no_subject"
 )
 
 // Caller is who a model call is for, from the request headers.
@@ -66,19 +67,24 @@ type Checker struct {
 	Owners Owners
 	// Form is how group names are compared, the key manager's setting.
 	Form oidc.GroupForm
-	// Now is the clock; nil means time.Now. Decide does not read it: the
-	// period and the age of the spend are Spend's.
+	// Now is declared by the spec and not read by Decide: the period and
+	// the age of the spend are Spend's.
 	Now func() time.Time
 }
 
 // Decide answers one call. An API-key call is limited as its owner with the
 // groups Owners answers (never the groups frozen on the key); an unknown key
-// is its own subject with no groups. A failure to learn the owner or the
-// limits, or spend not yet loaded for this month, lets the call through with
-// FailOpen set and logs one line.
+// is its own subject with no groups. A call with neither a subject nor a
+// client id, a failure to learn the owner or the limits, or spend not yet
+// loaded for this month, lets the call through with FailOpen set and logs
+// one line.
 //
 // Decide never calls OpenMeter.
 func (c *Checker) Decide(ctx context.Context, who Caller) Decision {
+	if who.ClientID == "" && who.Subject == "" {
+		// Spend is never attributed to "", so no limit could be enforced.
+		return failOpen(ReasonNoSubject, nil)
+	}
 	subject, groups := who.Subject, who.Groups
 	if who.ClientID != "" {
 		owner, ownerGroups, found, err := c.Owners.Owner(ctx, who.ClientID)
