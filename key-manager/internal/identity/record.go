@@ -26,6 +26,10 @@ const IdentitiesKey = "identities.json"
 // person keeps coming.
 const recordRefresh = 24 * time.Hour
 
+// SnapshotTTL is how long Lookup and ByUsername reuse one read of the
+// identities ConfigMap.
+const SnapshotTTL = 5 * time.Second
+
 // Seen is what the key manager last saw a person's token carry (P17).
 type Seen struct {
 	Subject    string    `json:"-"` // the map key in identities.json
@@ -61,6 +65,20 @@ type ConfigMapRecorder struct {
 	// known holds, per subject, the record as this recorder last read or
 	// wrote it, so a token that confirms a fresh record costs no API call.
 	known map[string]Seen
+
+	// snapMu is held while the snapshot is read or replaced, so lookups that
+	// miss it together share one API read.
+	snapMu sync.Mutex
+	// snap is the identities ConfigMap as last read for Lookup and
+	// ByUsername, reused for SnapshotTTL; nil when there is none to reuse.
+	snap *snapshot
+}
+
+// snapshot is one parsed read of the identities ConfigMap. Its records are
+// never changed once read.
+type snapshot struct {
+	records map[string]Seen
+	readAt  time.Time
 }
 
 var _ Recorder = (*ConfigMapRecorder)(nil)
@@ -125,16 +143,22 @@ func (r *ConfigMapRecorder) Record(ctx context.Context, s Seen) error {
 	r.mu.Lock()
 	r.known[s.Subject] = result
 	r.mu.Unlock()
+	// The snapshot may predate the write: drop it, so this replica's next
+	// lookup reads what was just written.
+	r.snapMu.Lock()
+	r.snap = nil
+	r.snapMu.Unlock()
 	return nil
 }
 
 // Lookup implements Recorder.
 func (r *ConfigMapRecorder) Lookup(ctx context.Context, subject string) (Seen, bool, error) {
-	_, records, err := r.read(ctx)
+	records, err := r.snapshot(ctx)
 	if err != nil {
 		return Seen{}, false, err
 	}
 	s, ok := records[subject]
+	s.Groups = slices.Clone(s.Groups)
 	return s, ok, nil
 }
 
@@ -143,7 +167,7 @@ func (r *ConfigMapRecorder) ByUsername(ctx context.Context, username string) (Se
 	if username == "" {
 		return Seen{}, false, nil
 	}
-	_, records, err := r.read(ctx)
+	records, err := r.snapshot(ctx)
 	if err != nil {
 		return Seen{}, false, err
 	}
@@ -157,7 +181,26 @@ func (r *ConfigMapRecorder) ByUsername(ctx context.Context, username string) (Se
 			best, found = s, true
 		}
 	}
+	best.Groups = slices.Clone(best.Groups)
 	return best, found, nil
+}
+
+// snapshot returns the records as read at most SnapshotTTL ago, reading the
+// ConfigMap when there is no such read. A failed read is not kept, so the
+// next call reads again. The map returned is shared and must not be changed.
+func (r *ConfigMapRecorder) snapshot(ctx context.Context) (map[string]Seen, error) {
+	r.snapMu.Lock()
+	defer r.snapMu.Unlock()
+	now := r.now()
+	if r.snap != nil && now.Sub(r.snap.readAt) < SnapshotTTL {
+		return r.snap.records, nil
+	}
+	_, records, err := r.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r.snap = &snapshot{records: records, readAt: now}
+	return records, nil
 }
 
 // read gets the ConfigMap and decodes its records, each with its Subject
