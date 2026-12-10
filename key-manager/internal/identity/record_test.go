@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -369,5 +370,159 @@ func TestConfigMapRecorderRecordThenLookup(t *testing.T) {
 		if err != nil || !ok || got.Subject != "sub-alice" || got.Username != "alice" || !got.RecordedAt.Equal(t0) {
 			t.Errorf("by %s: %+v %v %v", by, got, ok, err)
 		}
+	}
+}
+
+// getCounter counts the Gets of the identities ConfigMap that reach the fake
+// API server, and fails the next failGets of them.
+type getCounter struct {
+	mu       sync.Mutex
+	gets     int
+	failGets int
+}
+
+func (g *getCounter) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.gets
+}
+
+func (g *getCounter) failNext(n int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.failGets = n
+}
+
+func (g *getCounter) funcs() interceptor.Funcs {
+	return interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			g.mu.Lock()
+			g.gets++
+			fail := g.failGets > 0
+			if fail {
+				g.failGets--
+			}
+			g.mu.Unlock()
+			if fail {
+				return apierrors.NewServiceUnavailable("apiserver down")
+			}
+			time.Sleep(5 * time.Millisecond) // so concurrent lookups overlap
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}
+}
+
+// Lookups read the identities ConfigMap through one snapshot kept for
+// SnapshotTTL, so the key-owner lookup costs at most one API read every few
+// seconds however many lookups arrive.
+func TestConfigMapRecorderSnapshot(t *testing.T) {
+	records := map[string]Seen{"sub-alice": {Username: "alice", Groups: []string{"/llm"}, RecordedAt: t0}}
+
+	type step struct {
+		advance    time.Duration // move the recorder's clock first
+		failGets   int           // the next Gets fail
+		concurrent int           // lookups run at once (1 when 0)
+		byUsername bool
+		record     *Seen // a Record instead of a lookup
+		wantErr    bool
+		wantGroups []string // what the lookup answers
+		wantGets   int      // Gets so far, Record's own included
+	}
+	tests := []struct {
+		name  string
+		steps []step
+	}{
+		{
+			name: "concurrent lookups inside the TTL share one read",
+			steps: []step{
+				{concurrent: 20, wantGroups: []string{"/llm"}, wantGets: 1},
+				{advance: SnapshotTTL - time.Millisecond, byUsername: true, wantGroups: []string{"/llm"}, wantGets: 1},
+			},
+		},
+		{
+			name: "after the TTL a lookup reads again",
+			steps: []step{
+				{wantGroups: []string{"/llm"}, wantGets: 1},
+				{advance: SnapshotTTL, wantGroups: []string{"/llm"}, wantGets: 2},
+				{wantGroups: []string{"/llm"}, wantGets: 2},
+			},
+		},
+		{
+			name: "a write is visible to the next lookup",
+			steps: []step{
+				{wantGroups: []string{"/llm"}, wantGets: 1},
+				{record: &Seen{Subject: "sub-alice", Username: "alice", Groups: []string{"/team-b"}}, wantGets: 2},
+				{wantGroups: []string{"/team-b"}, wantGets: 3},
+				{byUsername: true, wantGroups: []string{"/team-b"}, wantGets: 3},
+			},
+		},
+		{
+			name: "a read error is not kept",
+			steps: []step{
+				{failGets: 1, wantErr: true, wantGets: 1},
+				{wantGroups: []string{"/llm"}, wantGets: 2},
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			now := t0
+			clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+			gets := &getCounter{}
+			scheme := runtime.NewScheme()
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(identitiesCM(t, records)).WithInterceptorFuncs(gets.funcs()).Build()
+			r := NewConfigMapRecorder(kube, recNamespace, recName, clock)
+
+			for i, st := range tc.steps {
+				mu.Lock()
+				now = now.Add(st.advance)
+				mu.Unlock()
+				gets.failNext(st.failGets)
+				if st.record != nil {
+					if err := r.Record(context.Background(), *st.record); err != nil {
+						t.Fatalf("step %d: record: %v", i, err)
+					}
+				} else {
+					n := max(st.concurrent, 1)
+					type answer struct {
+						s     Seen
+						found bool
+						err   error
+					}
+					answers := make(chan answer, n)
+					var wg sync.WaitGroup
+					for range n {
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							var a answer
+							if st.byUsername {
+								a.s, a.found, a.err = r.ByUsername(context.Background(), "alice")
+							} else {
+								a.s, a.found, a.err = r.Lookup(context.Background(), "sub-alice")
+							}
+							answers <- a
+						}()
+					}
+					wg.Wait()
+					close(answers)
+					for a := range answers {
+						if (a.err != nil) != st.wantErr {
+							t.Fatalf("step %d: err = %v, want error %v", i, a.err, st.wantErr)
+						}
+						if !st.wantErr && (!a.found || !slices.Equal(a.s.Groups, st.wantGroups)) {
+							t.Errorf("step %d: got %+v found %v, want groups %v", i, a.s, a.found, st.wantGroups)
+						}
+					}
+				}
+				if got := gets.count(); got != st.wantGets {
+					t.Errorf("step %d: %d Gets so far, want %d", i, got, st.wantGets)
+				}
+			}
+		})
 	}
 }
