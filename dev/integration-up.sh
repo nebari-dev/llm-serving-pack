@@ -223,10 +223,14 @@ $KUBECTL apply -f manifests/gateway-client-traffic-policy.yaml >/dev/null
 
 step "deploying the usage collector from the chart"
 mkdir -p "$WORK/collector"
+# The dev realm's tokens (nebari-frontend-spa, aud account) count as a
+# trusted client's, so a call through the internal endpoint can carry agent
+# tags (x-llm-usage-*) and the meters' tag dimensions can be checked here.
 $HELM template dev ../charts/nebari-llm-serving -n "$NS" -s templates/usage-collector.yaml \
   --set fullnameOverride=llm-operator --set global.namespace="$NS" --set platform.baseDomain=local \
   --set auth.oidc.issuerURL=unused --set keyManager.nebariApp.enabled=false --set frontend.enabled=false \
   --set usage.enabled=true --set usage.openmeter.url="$OPENMETER_URL" \
+  --set-json 'auth.trustedClients=[{"clientId":"nebari-frontend-spa","audience":"account"}]' \
   --set usage.collector.networkPolicy.enabled=false > "$WORK/collector/collector.yaml"
 cat > "$WORK/collector/kustomization.yaml" <<EOF
 apiVersion: kustomize.config.k8s.io/v1beta1

@@ -118,6 +118,12 @@ access log's `auth_client`, `auth_audience` and `usage_*` fields: after
 upgrading, update your access-log entry from `examples/usage-access-log.yaml`;
 until then every call is recorded with empty tags.
 
+Both meters, `llm_tokens` and `llm_requests`, group by `surface`, `agent`,
+`instance` and `subject`, so usage and cost can be split by agent or by the
+person billed (for example a feature's cost query with
+`"group_by_dimensions": ["subject"]`). Usage recorded before this release
+reports an empty value for all four; its totals are unchanged.
+
 The key manager also creates, for each key creator, an OpenMeter customer
 whose key is the creator's `sub` and whose subject keys are that `sub` plus
 the client ID of every key they minted. A subject key that another customer
@@ -322,6 +328,10 @@ meters:
       user: $.user
       team: $.team
       api_key: $.api_key
+      surface: $.surface
+      agent: $.agent
+      instance: $.instance
+      subject: $.subject
   - slug: llm_requests
     eventType: llm.request
     aggregation: COUNT
@@ -334,6 +344,10 @@ meters:
       user: $.user
       team: $.team
       api_key: $.api_key
+      surface: $.surface
+      agent: $.agent
+      instance: $.instance
+      subject: $.subject
 ```
 
 To price tokens, run OpenMeter's LLM price sync (`openmeter-jobs llm-cost
@@ -356,6 +370,39 @@ per model and token type, and can be narrowed to one customer. Bedrock model
 IDs such as `us.anthropic.claude-haiku-4-5-20251001-v1:0` are matched to the
 price table by OpenMeter; set your own prices with
 `POST /api/v3/openmeter/llm-cost/overrides`.
+
+### Meters on upgrade
+
+OpenMeter creates the meters from its config only when they are missing, and
+refuses to start when a stored meter differs from the config
+(`group by mismatch` in the API's log). So each upgrade first runs the
+`<release>-openmeter-meters` Job (a Helm pre-upgrade hook; Argo CD runs it
+before each sync). It adds the config's new `groupBy` keys to the stored
+meters through `PUT /api/v1/meters/{slug}`, which keeps every recorded
+event, and does nothing on a first install. If a stored meter differs in any
+other way (a `groupBy` key removed or changed, or another aggregation, event
+type or value property), the Job fails, naming the meter and the difference,
+and so does the upgrade; the running OpenMeter is left as it was.
+
+The update is one way. To roll back to a release from before the meters
+gained `surface`, `agent`, `instance` and `subject`, first put each meter's
+old `groupBy` back through the API, for example for `llm_tokens`, with
+`kubectl -n <namespace> port-forward svc/<release>-openmeter-api 8888:80`
+running:
+
+```sh
+curl -X PUT http://localhost:8888/api/v1/meters/llm_tokens \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "llm_tokens", "description": "LLM tokens per model and token type",
+       "groupBy": {"model": "$.model", "model_resource": "$.model_resource",
+                   "token_type": "$.token_type", "access_path": "$.access_path",
+                   "user": "$.user", "team": "$.team", "api_key": "$.api_key"}}'
+```
+
+and the same for `llm_requests` with its old keys (`model`,
+`model_resource`, `usage_reported`, `response_code`, `access_path`, `user`,
+`team`, `api_key`). Otherwise the older OpenMeter config does not match the
+stored meters and its API does not start.
 
 ## What the numbers mean
 

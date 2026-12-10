@@ -93,7 +93,7 @@ jobs:
       - name: Lint chart
         run: helm lint charts/nebari-llm-serving/
 
-      - name: Check the in-cluster JWKS settings render only when set
+      - name: Check the in-cluster JWKS settings and the OpenMeter meters render as they should
         run: bash scripts/check-chart-render.sh
 
       - name: Render examples against the chart

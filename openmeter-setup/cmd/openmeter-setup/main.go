@@ -2,6 +2,7 @@
 //
 //	openmeter-setup bootstrap -config FILE.json   set up OpenMeter's features and prices, then exit
 //	openmeter-setup ensure-secret -name N -key K  create Secret N with a random password at K, unless it exists
+//	openmeter-setup meters                        add the config's new groupBy keys to OpenMeter's stored meters
 package main
 
 import (
@@ -27,13 +28,15 @@ func main() {
 		bootstrap(os.Args[2:])
 	case "ensure-secret":
 		ensureSecret(os.Args[2:])
+	case "meters":
+		meters(os.Args[2:])
 	default:
 		usage()
 	}
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: openmeter-setup bootstrap [-config FILE.json] | ensure-secret -name NAME [-key KEY]")
+	fmt.Fprintln(os.Stderr, "usage: openmeter-setup bootstrap [-config FILE.json] | ensure-secret -name NAME [-key KEY] | meters [-meters JSON]")
 	os.Exit(2)
 }
 
@@ -94,5 +97,37 @@ func bootstrap(args []string) {
 			log.Fatalf("bootstrap: gave up after %s", *timeout)
 		case <-time.After(5 * time.Second):
 		}
+	}
+}
+
+// meters adds the config's new groupBy keys to OpenMeter's stored meters,
+// before an upgrade rolls the new config out (the chart's pre-upgrade hook).
+// It exits 0 when OpenMeter's API is not installed yet, and 1 when the API
+// errors or a stored meter differs in any other way.
+func meters(args []string) {
+	fs := flag.NewFlagSet("meters", flag.ExitOnError)
+	omURL := fs.String("openmeter-url", cmp.Or(os.Getenv("OPENMETER_URL"), "http://localhost:8888"), "OpenMeter's API ($OPENMETER_URL); its token, if any, is $OPENMETER_TOKEN")
+	cfgJSON := fs.String("meters", os.Getenv("OPENMETER_METERS"), "the config's meters, as a JSON list ($OPENMETER_METERS)")
+	timeout := fs.Duration("timeout", 2*time.Minute, "how long the update may take")
+	fs.Parse(args)
+	var ms []openmeter.Meter
+	if err := json.Unmarshal([]byte(*cfgJSON), &ms); err != nil {
+		log.Fatalf("meters: -meters: %v", err)
+	}
+	if len(ms) == 0 {
+		log.Fatal("meters: -meters lists no meters")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+	res, err := openmeter.UpdateMeters(ctx, openmeter.NewClient(*omURL, os.Getenv("OPENMETER_TOKEN")), ms)
+	switch {
+	case err != nil:
+		log.Fatalf("meters: %v", err)
+	case res.APIAbsent:
+		log.Printf("meters: no OpenMeter API at %s (not installed yet); nothing to update", *omURL)
+	case len(res.Updated) == 0:
+		log.Printf("meters: %d meters match the config or are not stored yet; nothing to update", len(ms))
+	default:
+		log.Printf("meters: added the config's new groupBy keys to %v", res.Updated)
 	}
 }
