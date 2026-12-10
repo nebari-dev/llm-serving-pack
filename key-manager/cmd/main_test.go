@@ -24,6 +24,9 @@ func TestParseTrustedClients(t *testing.T) {
 		{name: "missing audience", in: `[{"clientId":"javo-javo"}]`, wantErr: true},
 		{name: "missing client", in: `[{"audience":"llm-models"}]`, wantErr: true},
 		{name: "trailing data", in: `[] []`, wantErr: true},
+		{name: "trailing bracket", in: `[]]`, wantErr: true},
+		{name: "trailing brace", in: `[]}`, wantErr: true},
+		{name: "entry then trailing bracket", in: `[{"clientId":"javo-javo","audience":"llm-models"}]]`, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

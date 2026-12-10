@@ -56,14 +56,15 @@ type TrustedClassifier interface {
 // Paths match exactly, so a trailing slash, a dot segment or a deeper path
 // is refused.
 var trustedRoutes = map[string]bool{
-	"GET /api/models":           true,
-	"GET /api/limits/me":        true,
-	"GET /api/limits":           true,
-	"PUT /api/limits/default":   true,
-	"PUT /api/limits/groups":    true,
-	"DELETE /api/limits/groups": true,
-	"PUT /api/limits/people":    true,
-	"DELETE /api/limits/people": true,
+	"GET /api/models":            true,
+	"GET /api/limits/me":         true,
+	"GET /api/limits":            true,
+	"PUT /api/limits/default":    true,
+	"DELETE /api/limits/default": true,
+	"PUT /api/limits/groups":     true,
+	"DELETE /api/limits/groups":  true,
+	"PUT /api/limits/people":     true,
+	"DELETE /api/limits/people":  true,
 }
 
 // trustedRoute reports whether r may proceed: always for a token that is not

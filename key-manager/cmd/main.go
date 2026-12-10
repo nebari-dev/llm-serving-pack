@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -233,7 +234,7 @@ func parseTrustedClients(s string) ([]oidc.TrustedClient, error) {
 	if err := dec.Decode(&out); err != nil {
 		return nil, fmt.Errorf("not a JSON list of {clientId, audience}: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return nil, errors.New("trailing data after the JSON list")
 	}
 	for i, tc := range out {

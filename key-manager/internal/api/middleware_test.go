@@ -550,6 +550,7 @@ func TestAuthMiddlewareTrustedClients(t *testing.T) {
 		{"trusted: own limit", pinned, broker, http.MethodGet, "/api/limits/me", http.StatusOK, true},
 		{"trusted: limits list", pinned, broker, http.MethodGet, "/api/limits", http.StatusOK, true},
 		{"trusted: put default", pinned, broker, http.MethodPut, "/api/limits/default", http.StatusOK, true},
+		{"trusted: delete default", pinned, broker, http.MethodDelete, "/api/limits/default", http.StatusOK, true},
 		{"trusted: put group", pinned, broker, http.MethodPut, "/api/limits/groups", http.StatusOK, true},
 		{"trusted: delete group", pinned, broker, http.MethodDelete, "/api/limits/groups", http.StatusOK, true},
 		{"trusted: put person", pinned, broker, http.MethodPut, "/api/limits/people", http.StatusOK, true},
