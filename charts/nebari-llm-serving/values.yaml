@@ -89,6 +89,18 @@ auth:
     # realm_access.roles.
     groupsClaimForm: path
     audience: ""
+  # trustedClients - OIDC clients whose tokens may tag their model calls with
+  # the agent that made them (the x-llm-usage-surface, x-llm-usage-agent and
+  # x-llm-usage-instance headers), such as Tapas. A token is a trusted
+  # client's only when its azp is an entry's clientId and its aud is, or
+  # includes, that same entry's audience. The usage collector keeps the tags
+  # of a trusted client's calls on the internal endpoint and records empty
+  # tags for every other call; the usage is billed the same either way.
+  # Needs usage.enabled. Example:
+  #   trustedClients:
+  #     - clientId: tapas
+  #       audience: llm-models
+  trustedClients: []
 
 envoyAIGateway:
   # install: if true, installs the Envoy AI Gateway (not yet implemented)
