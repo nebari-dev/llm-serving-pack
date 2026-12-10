@@ -68,8 +68,9 @@ before `make integration-up`.
 Dependency versions are pinned in `versions.env` at the repo root, which
 `dev/Makefile` reads. Override one for a single run with, for example,
 `make setup GIE_VERSION=%%pin:GIE_VERSION%%`. They move as a
-set: Envoy AI Gateway %%pin:AI_GATEWAY_VERSION%% uses Envoy Gateway %%pin:ENVOY_GATEWAY_VERSION%% and Gateway API
-%%pin:GATEWAY_API_VERSION%% (see the [compatibility matrix](https://aigateway.envoyproxy.io/docs/compatibility/)).
+set: Envoy AI Gateway %%pin:AI_GATEWAY_VERSION%% runs on Envoy Gateway %%pin:ENVOY_GATEWAY_VERSION%% and Gateway API
+%%pin:GATEWAY_API_VERSION%%, the versions the supported NIC release installs, so kind-dev tests the gateway
+NIC runs (see the [compatibility matrix](https://aigateway.envoyproxy.io/docs/compatibility/)).
 
 The setup takes a few minutes. You can watch progress in the terminal output.
 

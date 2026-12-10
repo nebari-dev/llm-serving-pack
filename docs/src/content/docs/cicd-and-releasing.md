@@ -82,7 +82,35 @@ One job, `verdict`, gives the workflow's verdict. It runs on every event, even w
 
 Anything else, `failure` and `cancelled` included, fails it, with one line per refused job. So on a pull request push `User journeys` passes when `changes`, `tooling` and `integration` passed (the journey job is skipped on purpose); in the merge queue it also needs the journey job to pass.
 
-On a pull request and in the merge queue the job reports as `User journeys`, the name the ruleset of `main` is to require (it does not require it yet). A manual run reports as `Journeys (manual)` and never posts a `User journeys` check: a manual run reports on the head commit of the dispatched branch, which can be an open pull request's head, so it must not pass or fail that pull request's check. Use a manual run to try a NIC release with `nic_version`, or a subset of the journey tier with `features`; to change the NIC release every pull request and queue run uses, edit the tracked pin `dev/nic/nic-version.pin`.
+On a pull request and in the merge queue the job reports as `User journeys`, the name the ruleset of `main` requires. A manual run reports as `Journeys (manual)` and never posts a `User journeys` check: a manual run reports on the head commit of the dispatched branch, which can be an open pull request's head, so it must not pass or fail that pull request's check. Use a manual run to try a NIC release with `nic_version`, or a subset of the journey tier with `features`; to change the NIC release every pull request and queue run uses, edit the tracked pin `dev/nic/nic-version.pin`.
+
+### Merge queue and landing a change
+
+`main` has a merge queue (squash merges, one entry at a time). Merging a pull request, or running `gh pr merge --auto` on it, puts it in the queue instead of merging it directly. The queue builds a merge commit of the pull request on top of `main` and runs `Lint`, `Test` and `Journeys` on it, the journey tier included; one entry takes about 45 minutes. A docs-only change skips the integration and journey jobs (see the verdict table above), so its entry is much faster. When every required check passes, the entry lands as one squashed commit. A failed entry is removed from the queue; fix the cause, push, and queue the pull request again. The required checks are 14 of the jobs of `lint.yaml` and `test.yaml` (all but `AI Gateway chart render determinism`) and `User journeys`.
+
+Auto-merge is enabled on the repository, so `gh pr merge --auto` waits for the required checks and approvals and then queues the pull request.
+
+Rollout note: a pull request opened before the queue existed needs a push, or a merge of `main` into its branch, before it can be queued.
+
+#### Landing a stack
+
+A stack lands one pull request at a time. Run `gh stack merge` to queue the bottom pull request, and run it again after each one lands (about 45 minutes per pull request, one commit per pull request on `main`). For a large stack, fold it into the bottom pull request instead: merge the upper pull requests into the bottom one's branch and queue only the bottom pull request (one run, one squashed commit, the upper pull requests closed).
+
+Expect to need a fresh approval on each upper pull request after the one below it lands, because the ruleset sets `require_extra_approval_for_unattributed_changes`. This is an expectation, not a confirmed behavior: the first real stack will show whether it happens, and this page should be corrected then.
+
+#### When a NIC release breaks the suite
+
+The `tooling`, `integration` and `journey` jobs install `nebari_journeys` at the latest NIC release, and the journey job deploys that release. A NIC release that changes those helpers or does not converge fails those jobs on every open pull request and every queue entry, and because `User journeys` fails with them, no pull request can be queued. The lever is the tracked pin `dev/nic/nic-version.pin`:
+
+1. A small pull request sets the pin to the previous NIC release. It passes the queue because its own checks already use the pin, and from then on unrelated pull requests can land.
+2. The pull request that fixes the suite for the new release also empties the pin, so its checks and its queue run use the latest release, never the pinned one.
+3. When the release itself is broken and there is nothing to fix here, the pin stays until NIC ships a fix, and the pull request that empties the pin is the test.
+
+A failure of `gh release view` (a GitHub API error) fails the same jobs until it passes. The bypass actors of the ruleset (organization admins always, the repository role for pull requests) remain the last resort.
+
+#### The ruleset file
+
+`.github/rulesets/main.json` is the body of the `main` ruleset, generated from the live ruleset and applied by a maintainer; no workflow applies it. See the "Ruleset of `main`" entry in `docs/architecture/contracts.md` for how it is generated, checked and applied.
 
 ### Build Images (`build-images.yaml`)
 
