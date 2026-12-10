@@ -295,6 +295,23 @@ usage:
       # key-owner lookup's policy is separate and always on.
       enabled: true
 
+# limits - per-person monthly spend limits (contracts P8, P9, P12). Off by
+# default: no limit is enforced and the key manager's limits API
+# (/api/limits/...) answers 404. When on, admins set a default, per-group and
+# per-person limit in USD through that API (or the key manager's page), and
+# anyone signed in reads their own spend and limit. The limits are kept in the
+# ConfigMap <fullname>-limits in the pack's namespace. Spend comes from
+# OpenMeter, so limits need usage.enabled and an OpenMeter (bundled, or
+# usage.openmeter.url).
+limits:
+  enabled: false
+  # adminGroups - who may read and change everyone's limits. Compared with
+  # the token's groups in auth.oidc.groupsClaimForm, so in path form
+  # "llm-usage-admins" and "/llm-usage-admins" are the same group. An empty
+  # list means the default, llm-usage-admins.
+  adminGroups:
+    - llm-usage-admins
+
 # frontend - the React SPA served by its own nginx image. nginx serves the
 # static assets, renders /config.json (Keycloak settings) from the values below,
 # and reverse-proxies /api/* to the key-manager Service. This is the Service the

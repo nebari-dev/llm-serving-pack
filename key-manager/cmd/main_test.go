@@ -40,3 +40,27 @@ func TestParseTrustedClients(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomerSyncURL(t *testing.T) {
+	tests := []struct {
+		name, url, sync string
+		want            string
+		off             bool
+	}{
+		{name: "no URL", url: "", sync: "", off: true},
+		{name: "URL, sync unset", url: "http://om:8888", sync: "", want: "http://om:8888"},
+		{name: "URL, sync true", url: "http://om:8888", sync: "true", want: "http://om:8888"},
+		{name: "URL for the limits API only", url: "http://om:8888", sync: "false", off: true},
+		{name: "sync false, any case", url: "http://om:8888", sync: "FALSE", off: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("LLM_OPENMETER_URL", tc.url)
+			t.Setenv("LLM_OPENMETER_CUSTOMER_SYNC", tc.sync)
+			got, off := customerSyncURL()
+			if (off != "") != tc.off || got != tc.want {
+				t.Errorf("got (%q, %q), want url %q, off %v", got, off, tc.want, tc.off)
+			}
+		})
+	}
+}
