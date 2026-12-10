@@ -356,7 +356,7 @@ wait_shared_listeners() {
 step_after() {
   release_gate
   need_rendered
-  local ns release_name mock_image mode timeout="${NEBARI_PACK_WAIT_TIMEOUT:-600}" start apps=() states
+  local ns release_name mock_image mode timeout="${NEBARI_PACK_WAIT_TIMEOUT:-600}" start apps=() app states
   ns="$(yq '.spec.destination.namespace' "$pack_file")"
   release_name="$(yq '.spec.source.helm.releaseName' "$pack_file")"
   [[ "$ns" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || refuse "pack namespace '$ns' in $pack_file is not a DNS label"
@@ -378,7 +378,8 @@ step_after() {
   # sync waiting, and the two rendered Applications synced at their rendered
   # targetRevision. On a re-run at a new commit the status still reads Synced
   # and Healthy for the previous revision until Argo CD has compared again.
-  mapfile -t apps < <(yq -N '.metadata.name + "="' "$repo/examples/envoy-ai-gateway.yaml")
+  # A read loop, not mapfile: macOS ships bash 3.2, which has no mapfile.
+  while IFS= read -r app || [ -n "$app" ]; do apps+=("$app"); done < <(yq -N '.metadata.name + "="' "$repo/examples/envoy-ai-gateway.yaml")
   apps+=("$(yq '.metadata.name + "=" + .spec.source.targetRevision' "$gie_file")"
     "$(yq '.metadata.name + "=" + .spec.source.targetRevision' "$pack_file")")
   start=$SECONDS

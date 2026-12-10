@@ -21,7 +21,11 @@ Install the following tools before proceeding:
 - [kind](https://kind.sigs.k8s.io/docs/user/quick-start/#installation) v0.20+
 - [kubectl](https://kubernetes.io/docs/tasks/tools/)
 - [helm](https://helm.sh/docs/intro/install/) v3.12+
-- [Docker](https://docs.docker.com/get-docker/) (or compatible container runtime)
+- [Docker](https://docs.docker.com/get-docker/) (or compatible container runtime) with the
+  [buildx](https://docs.docker.com/go/buildx/) plugin: the image builds use BuildKit
+  and stop without it. Docker Desktop includes it. With Colima and Homebrew's
+  `docker`, run `brew install docker-buildx`, then add the `cliPluginsExtraDirs`
+  entry from `brew info docker-buildx` to `~/.docker/config.json`
 - [Go](https://go.dev/doc/install) 1.26.10+ (the key manager, the `shared` module, the usage console and openmeter-setup require 1.26.10; the operator requires 1.24.5 - each builds with the version pinned in its own `go.mod`)
 
 ## 1. Clone the repo
