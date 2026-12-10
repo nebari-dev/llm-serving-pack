@@ -38,11 +38,11 @@
 # is the better failure. The controller Application, which owns only a
 # Deployment, Service and webhook config, prunes normally.
 #
-# Prerequisites: Kubernetes 1.32+ and Envoy Gateway v1.8.1+ with the
+# Prerequisites: Kubernetes 1.32+ and Envoy Gateway v1.9.1+ with the
 # AI-Gateway-compatible values (see examples/envoy-gateway-overlay.yaml).
 #
 # Versions are pinned as a set in versions.env: Envoy AI Gateway
-# v1.1.0 with Envoy Gateway v1.8.1 and GIE v1.5.0. See
+# v1.1.0 with Envoy Gateway v1.9.1 and GIE v1.5.0. See
 # https://aigateway.envoyproxy.io/docs/compatibility/ before bumping any of
 # them. Note that GIE v1.6.0 removed the InferenceObjective and
 # InferenceModelRewrite kinds, so that bump needs checking against llm-d's EPP
