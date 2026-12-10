@@ -74,6 +74,9 @@ Then re-run the checks in
 The supported deployment target is **Envoy AI Gateway %%pin:AI_GATEWAY_VERSION%%, Envoy Gateway
 %%pin:ENVOY_GATEWAY_VERSION%%, and Gateway API %%pin:GATEWAY_API_VERSION%%**. Use the released upstream Helm charts, including
 the separate AI Gateway CRD chart. The pack does not install those controllers.
+With Envoy Gateway %%pin:ENVOY_GATEWAY_VERSION%%, run the patched Envoy proxy image in `versions.env`
+(`ENVOY_PROXY_IMAGE`) rather than the release's built-in one; see
+[Installation section 6.4](/installation/#64-run-a-patched-envoy-proxy-image).
 
 ## Release-specific steps
 
@@ -83,6 +86,36 @@ A release that changes a behavior listed on
 [Extending the gateway](/extending-the-gateway/) names its ID (C1 to C4) in
 its heading here, says what changed, and says what a deployment that relies on
 it must do.
+
+### Upgrading from 0.1.4 or earlier: a patched Envoy proxy image
+
+The Envoy proxy images that Envoy Gateway 1.8.1 and 1.9.1 (the version NIC
+v0.15 to v0.19 install) run by default ship a CA bundle that still trusts the
+compromised eMudhra CAs
+([#272](https://github.com/nebari-dev/llm-serving-pack/issues/272)). The pack
+doesn't install Envoy Gateway, so upgrading the chart doesn't change the proxy
+image. Pin a patched one yourself, as
+[Installation section 6.4](/installation/#64-run-a-patched-envoy-proxy-image)
+describes:
+
+- **Envoy Gateway installed from `examples/envoy-gateway.yaml`:** add the
+  `global.images.envoyProxy.image` value from the current example to your
+  Envoy Gateway Helm values, using the image for the Envoy Gateway version you
+  run (the example's is for 1.9.x), then restart the controller. Don't re-apply
+  the whole example over a newer Envoy Gateway: it also pins `targetRevision`.
+- **A GatewayClass or Gateway that references an EnvoyProxy:** set
+  `spec.provider.kubernetes.envoyDeployment.container.image` on that
+  EnvoyProxy too. It replaces the Helm value otherwise, unless it sets
+  `mergeType: StrategicMerge` as the current `examples/usage-access-log.yaml`
+  does. An EnvoyProxy created from an earlier copy of that example has no
+  `mergeType`: add it, or set the image. With `mergeType`, the EnvoyProxy
+  also keeps any other proxy defaults in your Envoy Gateway Helm values
+  (`config.envoyGateway.envoyProxy`), which it used to replace.
+- **A NIC-managed cluster:** set the image for your Envoy Gateway version on
+  `nebari-proxy-config`, until a NIC release you run includes
+  [nebari-infrastructure-core#789](https://github.com/nebari-dev/nebari-infrastructure-core/pull/789).
+
+Check the result with the `kubectl get pods` command in section 6.4.
 
 ### Upgrading from 0.1.4 or earlier: the webhook certificate issuer
 

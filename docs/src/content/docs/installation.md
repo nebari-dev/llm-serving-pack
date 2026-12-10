@@ -1044,6 +1044,87 @@ Expected: the rendered config shows the `extensionManager` block with
 > you want to verify the injection sooner, you can apply a placeholder
 > `AIGatewayRoute` and delete the proxy pod, but it is not required.
 
+### 6.4 Run a patched Envoy proxy image
+
+Unless told otherwise, Envoy Gateway runs the gateway's data plane
+(the Envoy proxy pods) from an image built into the controller.
+The built-in images of Envoy Gateway v1.8.1 (`envoy:distroless-v1.38.1`)
+and v1.9.1 (`envoy:distroless-v1.39.1`, which NIC v0.15 to v0.19
+install) ship a CA bundle that still trusts the compromised eMudhra
+CAs ([#272](https://github.com/nebari-dev/llm-serving-pack/issues/272)).
+The proxy relies on that bundle for its outbound TLS connections,
+including fetching Keycloak's signing keys for JWT authentication and
+reaching external providers, so run a patched image.
+
+Use the patched image with the same Envoy minor version as your
+Envoy Gateway release's default:
+
+| Envoy Gateway | Patched proxy image |
+|---|---|
+| v1.9.x (the [supported version](/upgrading/#supported-gateway-versions)) | `%%pin:ENVOY_PROXY_IMAGE%%` (`ENVOY_PROXY_IMAGE` in `versions.env`; the default of Envoy Gateway v1.9.4) |
+| v1.8.x | `docker.io/envoyproxy/envoy:distroless-v1.38.9@sha256:92a08e5ffc45e64c435d921218081a23da47958ced81148227957f2f4ee56e09` |
+
+An older Envoy Gateway, such as v1.6.2 on NIC releases before v0.15,
+has no patched image in the table: upgrade it (on NIC, upgrade NIC).
+
+Where to set it depends on whether the gateway's GatewayClass or
+Gateway references an EnvoyProxy through `parametersRef`:
+
+- **No EnvoyProxy attached:** set Envoy Gateway's Helm value
+  `global.images.envoyProxy.image`.
+  [`examples/envoy-gateway.yaml`](https://github.com/nebari-dev/llm-serving-pack/blob/main/examples/envoy-gateway.yaml)
+  already sets it. Restart the controller afterwards as in
+  [section 6.2](#62-restart-the-envoy-gateway-controller) to apply
+  the change right away.
+- **An EnvoyProxy attached,** such as NIC's `nebari-proxy-config`: set
+  the image on that EnvoyProxy. An attached EnvoyProxy replaces Envoy
+  Gateway's default proxy settings, the Helm value included, unless
+  it sets `spec.mergeType` to `StrategicMerge` or `JSONMerge`.
+  [`examples/usage-access-log.yaml`](https://github.com/nebari-dev/llm-serving-pack/blob/main/examples/usage-access-log.yaml)
+  sets `mergeType: StrategicMerge`, so used as is it keeps the Helm
+  value; an EnvoyProxy you add its settings to does not, unless it
+  sets `mergeType` too.
+
+```yaml
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        container:
+          image: %%pin:ENVOY_PROXY_IMAGE%%
+```
+
+**On a NIC-managed cluster,** NIC owns both `nebari-proxy-config`
+and the Envoy Gateway version. Set the image for your Envoy Gateway
+version on `nebari-proxy-config`, which NIC writes to
+`manifests/networking/envoyproxy.yaml` in your cluster-config repo,
+as above. `nic deploy --regen-apps` rewrites that file and drops the
+edit, so re-apply it after a regeneration.
+[nebari-infrastructure-core#789](https://github.com/nebari-dev/nebari-infrastructure-core/pull/789)
+moves NIC to an Envoy Gateway release whose built-in proxy image is
+patched; once a NIC release you run includes it, remove the edit.
+
+Changing the image recreates the Envoy proxy pods, so the AI Gateway
+webhook must admit the new pods (see
+[Troubleshooting](/troubleshooting/#ai-gateway-webhook-cabundle-stale---envoy-proxy-pod-fails-to-create)
+if they fail to create). Then check each proxy's image, across every
+gateway:
+
+```bash
+kubectl get pods -n envoy-gateway-system \
+  -l app.kubernetes.io/component=proxy \
+  -o jsonpath='{range .items[*]}{.metadata.name}: {range .spec.containers[?(@.name=="envoy")]}{.image}{end}{"\n"}{end}'
+```
+
+Expected: every pod shows the patched image. If a pod still shows
+Envoy Gateway's built-in image, an attached EnvoyProxy is replacing
+the Helm value: set the image on that EnvoyProxy.
+
+When you upgrade Envoy Gateway, change or remove the pinned image
+with it. An Envoy image from a different minor line than Envoy
+Gateway's own default is not supported.
+
 ## 7. Keycloak prereqs
 
 > **Beta documentation gate:** This section covers the auth setup that the pack requires before it will reconcile any `LLMModel`. Both the Keycloak group (7.2) and the operator environment check (7.1) must pass before proceeding to section 8.
