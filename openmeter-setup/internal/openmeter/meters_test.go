@@ -246,6 +246,21 @@ func TestUpdateMeters(t *testing.T) {
 			wantPuts:    map[string]map[string]string{"llm_tokens": tokens.GroupBy},
 		},
 		{
+			name:   "the API answers, then refuses: error, no PUT",
+			stored: map[string]map[string]any{"llm_tokens": stored(tokens, newKeys, nil), "llm_requests": stored(requests, newKeys, nil)},
+			clientFor: func(t *testing.T, fakeURL string) *openmeter.Client {
+				var calls atomic.Int32
+				hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if calls.Add(1) > 2 { // the wait's GET and the first meter's GET answer
+						return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+					}
+					return http.DefaultTransport.RoundTrip(r)
+				})}
+				return &openmeter.Client{Client: openmeterapi.New(fakeURL, "", hc)}
+			},
+			wantErr: []string{"llm_requests", "connection refused"},
+		},
+		{
 			name: "API not installed, no Service: its name does not resolve, nothing to do at once",
 			clientFor: func(t *testing.T, _ string) *openmeter.Client {
 				hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

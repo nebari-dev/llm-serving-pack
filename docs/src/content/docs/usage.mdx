@@ -400,11 +400,35 @@ kubectl -n <namespace> logs job/<release>-openmeter-meters
 kubectl -n <namespace> logs deploy/<release>-openmeter-api | grep "group by mismatch"
 ```
 
-If the API reports `group by mismatch`, get an API running on the config
-that matches the stored meters: roll back to the previous release (`helm
-rollback`, or the previous revision in Argo CD), or wait until the old API
-pod, which a stuck rollout keeps, serves again. Then run the upgrade again,
-so the Job finds the API and adds the keys.
+If the API reports `group by mismatch`, its config no longer matches the
+stored meters. Waiting does not help: the old API pod mounts the same
+ConfigMap, whose file changes under it, so it fails the same way when it
+next restarts. Get an API
+running on a config that matches the stored meters, then run the upgrade
+again so the Job finds the API and adds the keys:
+
+- Roll back to the previous release (`helm rollback`, or the previous
+  revision in Argo CD).
+- Or, without a rollback, edit the meters in the ConfigMap
+  `<release>-openmeter-config` (key `config.yaml`, under `meters:`) back to
+  the stored `groupBy`, and restart the API. The API is down, so read the
+  stored meters from OpenMeter's Postgres:
+
+  ```sh
+  kubectl -n <namespace> exec \
+    "$(kubectl -n <namespace> get pod -o name \
+        -l cnpg.io/cluster=<release>-openmeter-db,cnpg.io/instanceRole=primary)" \
+    -c postgres -- psql -d openmeter \
+    -c "select key, group_by from meters where deleted_at is null"
+  kubectl -n <namespace> edit configmap <release>-openmeter-config
+  kubectl -n <namespace> rollout restart deploy/<release>-openmeter-api
+  ```
+
+  (With Helm, `helm -n <namespace> get manifest <release> --revision
+  <previous>` also shows the previous release's meters.) The next Helm
+  upgrade or Argo CD sync overwrites the edited ConfigMap, so once the API
+  is up, run the upgrade again; under Argo CD with self-heal on, the edit
+  is reverted at once, so turn self-heal off for the Application first.
 
 If the upgrade does not complete after the Job succeeded (it failed or was
 interrupted later), finish the upgrade, or put the old `groupBy` back as
