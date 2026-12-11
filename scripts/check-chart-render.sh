@@ -10,10 +10,12 @@
 # on its own Deployment and on no other in the second render, and nowhere in
 # the first.
 #
-# Also guards OpenMeter's meters (spec P5): both group by surface, agent,
-# instance and subject, and the pre-upgrade hook Job that adds new groupBy
-# keys to the stored meters takes them from its own env, not the release's
-# config ConfigMap, and carries pod labels the API's NetworkPolicy admits.
+# Also guards OpenMeter's meters (spec P5). With openmeter.meters.tagDimensions
+# off (the default), neither meter groups by surface, agent, instance or
+# subject and there is no pre-upgrade meters hook Job. With it on, both group
+# by all four, and the hook Job that adds new groupBy keys to the stored
+# meters takes them from its own env, not the release's config ConfigMap, and
+# carries pod labels the API's NetworkPolicy admits.
 #
 # Needs helm and yq (mikefarah v4), no cluster, no network. Exits 0 on
 # success; exits 1 and says what is wrong on failure.
@@ -99,8 +101,15 @@ check() { # check NAME FILE VAR WANT ("" = absent from every Deployment)
   fi
 }
 
+cat > "$WORK/values-tags.yaml" <<YAML
+openmeter:
+  meters:
+    tagDimensions: true
+YAML
+
 render unset
 render set "$WORK/values-set.yaml"
+render tags "$WORK/values-tags.yaml"
 
 check "unset: no LLM_OIDC_JWKS_URL on any Deployment" "$WORK/render-unset.yaml" LLM_OIDC_JWKS_URL ""
 check "unset: no OIDC_KEYS_URL on any Deployment" "$WORK/render-unset.yaml" OIDC_KEYS_URL ""
@@ -119,29 +128,63 @@ else
 fi
 
 # --- Meters (spec P5) and the pre-upgrade meters hook --------------------------
-# Both meters group by the four dimensions the collector records (P4), each
-# from the event field of the same name.
 OM_CONFIG="nebari-llm-serving-openmeter-config"
-yq 'select(.kind == "ConfigMap" and .metadata.name == "'"$OM_CONFIG"'") | .data["config.yaml"]' "$WORK/render-unset.yaml" \
-  | yq -o json -I0 '.meters | sort_by(.slug) | sort_keys(..)' > "$WORK/meters-config.json"
+HOOK_JOB="nebari-llm-serving-openmeter-meters"
+meters_json() { # meters_json RENDER: both meters from OpenMeter's config, as sorted JSON
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "'"$OM_CONFIG"'") | .data["config.yaml"]' "$1" \
+    | yq -o json -I0 '.meters | sort_by(.slug) | sort_keys(..)'
+}
+
+# tagDimensions off (the default): the meters keep their earlier groupBy, and
+# nothing renders the hook Job, so an upgrade neither runs it nor changes the
+# stored meters.
+meters_json "$WORK/render-unset.yaml" > "$WORK/meters-off.json"
+for slug in llm_tokens llm_requests; do
+  extra="$(yq -p json -o json -I0 '[.[] | select(.slug == "'"$slug"'") | .groupBy | keys | .[] | select(. == "surface" or . == "agent" or . == "instance" or . == "subject")]' "$WORK/meters-off.json")"
+  base="$(yq -p json -o yaml '.[] | select(.slug == "'"$slug"'") | .groupBy | length' "$WORK/meters-off.json")"
+  if [ "$extra" = "[]" ] && [ "$base" -gt 0 ]; then
+    echo "PASS: tagDimensions off: meter $slug groups by none of surface, agent, instance, subject"
+  else
+    echo "FAIL: tagDimensions off: meter $slug is missing or groups by $extra" >&2
+    fail=1
+  fi
+done
+if [ -z "$(yq 'select(.kind == "Job" and .metadata.name == "'"$HOOK_JOB"'") | .metadata.name' "$WORK/render-unset.yaml")" ]; then
+  echo "PASS: tagDimensions off: no $HOOK_JOB Job"
+else
+  echo "FAIL: tagDimensions off: $HOOK_JOB is rendered" >&2
+  fail=1
+fi
+
+# tagDimensions on: both meters also group by the four dimensions the
+# collector records (P4), each from the event field of the same name, and
+# keep every key they had with it off.
+meters_json "$WORK/render-tags.yaml" > "$WORK/meters-config.json"
 for slug in llm_tokens llm_requests; do
   for dim in surface agent instance subject; do
     got="$(yq -p json -o yaml '.[] | select(.slug == "'"$slug"'") | .groupBy.'"$dim" "$WORK/meters-config.json")"
     if [ "$got" = "\$.$dim" ]; then
-      echo "PASS: meter $slug groups by $dim from \$.$dim"
+      echo "PASS: tagDimensions on: meter $slug groups by $dim from \$.$dim"
     else
-      echo "FAIL: meter $slug groupBy.$dim is [$got], want [\$.$dim]" >&2
+      echo "FAIL: tagDimensions on: meter $slug groupBy.$dim is [$got], want [\$.$dim]" >&2
       fail=1
     fi
   done
 done
+dropped="$(jq -c -n --slurpfile off "$WORK/meters-off.json" --slurpfile on "$WORK/meters-config.json" \
+  '[$off[0][] as $m | ($on[0][] | select(.slug == $m.slug)) as $n | $m.groupBy | to_entries[] | select($n.groupBy[.key] != .value) | "\($m.slug).\(.key)"]')"
+if [ "$dropped" = "[]" ]; then
+  echo "PASS: tagDimensions on: both meters keep every groupBy key they have with it off"
+else
+  echo "FAIL: tagDimensions on: groupBy keys dropped or changed: $dropped" >&2
+  fail=1
+fi
 
 # The hook Job that adds new groupBy keys to the stored meters before an
 # upgrade. Helm runs it before it applies the release's ConfigMaps, so its
 # meters must come from its own env, never from the release's config
 # ConfigMap (which would still hold the old groupBy).
-HOOK_JOB="nebari-llm-serving-openmeter-meters"
-yq 'select(.kind == "Job" and .metadata.name == "'"$HOOK_JOB"'")' "$WORK/render-unset.yaml" > "$WORK/meters-job.yaml"
+yq 'select(.kind == "Job" and .metadata.name == "'"$HOOK_JOB"'")' "$WORK/render-tags.yaml" > "$WORK/meters-job.yaml"
 if [ "$(yq '.metadata.annotations["helm.sh/hook"]' "$WORK/meters-job.yaml")" = "pre-upgrade" ]; then
   echo "PASS: $HOOK_JOB is a pre-upgrade hook"
 else
@@ -173,7 +216,7 @@ while read -r sel; do
   if [ -n "$sel" ] && [ "$(jq -n --argjson s "$sel" --argjson l "$pod_labels" '$s | to_entries | all(.value == $l[.key])')" = "true" ]; then
     admitted=yes
   fi
-done < <(yq -o json -I0 'select(.kind == "NetworkPolicy" and .metadata.name == "'"$API_POLICY"'") | .spec.ingress[].from[].podSelector.matchLabels | select(. != null)' "$WORK/render-unset.yaml")
+done < <(yq -o json -I0 'select(.kind == "NetworkPolicy" and .metadata.name == "'"$API_POLICY"'") | .spec.ingress[].from[].podSelector.matchLabels | select(. != null)' "$WORK/render-tags.yaml")
 if [ -n "$admitted" ] && [ "$pod_labels" != "{}" ]; then
   echo "PASS: $HOOK_JOB's pod carries labels the $API_POLICY NetworkPolicy admits"
 else
