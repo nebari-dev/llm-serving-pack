@@ -64,6 +64,12 @@ export interface Receipt {
   /** Api mode: absent on receipts with no key identity. */
   projectId?: string
   actor?: string
+  /** Which part of the product made the call (chat, app, job, platform). Absent when untagged. */
+  surface?: string
+  /** Which agent made it (pi, a platform agent, an app id). Absent when untagged. */
+  agent?: string
+  /** The app, job or session instance. Absent when untagged. */
+  instance?: string
   requestedModel: string
   resolvedModel: string
   /** The model resource that served it. */
@@ -202,7 +208,25 @@ function cost(m: MockModel, inTok: number, cached: number, out: number, reasonin
   return ((inTok - cached) * m.inPerM + cached * m.cachedPerM + out * m.outPerM + reasoning * m.reasoningPerM) / 1_000_000
 }
 
-const actors = ['u_4412', 'u_0981', 'u_2231', 'svc-digest', 'u_7713', undefined, undefined]
+/**
+ * How the mock tenant's calls split by surface, agent and instance. Receipts
+ * draw from it and the spend fixtures split each cell by `share`, so Traffic
+ * and Spend agree. The empty variant is untagged or pre-upgrade usage.
+ */
+export const tagVariants: { surface: string; agent: string; instance: string; share: number }[] = [
+  { surface: 'chat', agent: 'pi', instance: 'chat-session', share: 0.3 },
+  { surface: 'app', agent: 'pi', instance: 'pi-app', share: 0.2 },
+  { surface: 'job', agent: 'nightly-digest', instance: 'job-4f2a', share: 0.15 },
+  { surface: 'platform', agent: 'explain', instance: '', share: 0.15 },
+  { surface: '', agent: '', instance: '', share: 0.2 },
+]
+
+function pickTags(r: () => number) {
+  let x = r()
+  for (const v of tagVariants) if ((x -= v.share) < 0) return v
+  return tagVariants[tagVariants.length - 1]
+}
+
 
 export function makeReceipt(ts: number, r: () => number = rand, opts: { inFlight?: boolean } = {}): Receipt {
   const key = weightedKey(r)
@@ -221,6 +245,7 @@ export function makeReceipt(ts: number, r: () => number = rand, opts: { inFlight
   const durationMs = refused ? Math.round(18 + r() * 30) : Math.round(resource.p50 * (0.5 + r() * 1.8) + outputTokens * 0.6)
   const status = verdict === 'blocked' ? 403 : verdict === 'throttled' ? 429 : 200
 
+  const tags = pickTags(r)
   return {
     id: hex(8, r) + '-' + hex(4, r),
     traceId: hex(32, r),
@@ -232,7 +257,11 @@ export function makeReceipt(ts: number, r: () => number = rand, opts: { inFlight
     team: key.team,
     project: key.project,
     projectId: key.projectId,
-    actor: pick(actors, r),
+    // The key's owner, the form Spend's user filter matches.
+    actor: key.owner,
+    ...(tags.surface && { surface: tags.surface }),
+    ...(tags.agent && { agent: tags.agent }),
+    ...(tags.instance && { instance: tags.instance }),
     requestedModel: resolved,
     resolvedModel: resolved,
     backend: resource.backend,
@@ -305,7 +334,7 @@ export const spendSeries: SpendPoint[] = Array.from({ length: 30 }, (_, i) => {
 // GET /spend: the Spend page's totals, breakdown, trend and projection for a
 // range, grouped by one dimension. Mock mode derives it in pages/spend-data.
 /** person: who made the requests, where the control plane can tell (the OpenMeter pack's). */
-export type SpendDim = 'team' | 'person' | 'project' | 'key' | 'model' | 'provider'
+export type SpendDim = 'team' | 'person' | 'project' | 'key' | 'model' | 'provider' | 'surface' | 'agent' | 'instance'
 
 export interface SpendRow {
   /** What Traffic filters on for this group. */

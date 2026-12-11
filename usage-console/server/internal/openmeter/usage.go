@@ -11,7 +11,7 @@ import (
 
 // dims are the event fields every usage query groups by; each view sums the
 // cells it needs.
-var dims = []string{"team", "user", "api_key", "model", "model_resource"}
+var dims = []string{"team", "user", "api_key", "model", "model_resource", "surface", "agent", "instance"}
 
 // cell is the usage of one combination of dims in one window.
 type cell struct {
@@ -21,6 +21,11 @@ type cell struct {
 	Key      string
 	Model    string
 	Resource string
+	// Surface, Agent and Instance are the agent tags: empty for usage from
+	// before they existed, and for untagged calls.
+	Surface  string
+	Agent    string
+	Instance string
 	// Provider is the price feature's provider for Resource.
 	Provider string
 	USD      float64
@@ -43,6 +48,12 @@ func (c cell) dim(name string) string {
 		return c.Model
 	case "model_resource":
 		return c.Resource
+	case "surface":
+		return c.Surface
+	case "agent":
+		return c.Agent
+	case "instance":
+		return c.Instance
 	case "provider":
 		return c.Provider
 	}
@@ -122,7 +133,7 @@ func (s *Server) usage(ctx context.Context, from, to time.Time, w *window) ([]ce
 			}
 			return ""
 		}
-		c := cell{Start: start.UTC(), Team: v("team"), User: v("user"), Key: v("api_key"), Model: v("model"), Resource: v("model_resource")}
+		c := cell{Start: start.UTC(), Team: v("team"), User: v("user"), Key: v("api_key"), Model: v("model"), Resource: v("model_resource"), Surface: v("surface"), Agent: v("agent"), Instance: v("instance")}
 		c.Provider = providers[c.Resource]
 		k := c.Start.String()
 		for _, d := range dims {

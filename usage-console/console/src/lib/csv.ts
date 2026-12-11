@@ -1,4 +1,5 @@
 import type { SpendView } from '@/data/catalog'
+import { groupName } from '@/lib/tags'
 
 type Cell = string | number | boolean | null | undefined
 
@@ -21,7 +22,7 @@ export function spendCsv(view: SpendView): string {
   return toCsv([
     [view.by, 'detail', 'spend_usd', 'previous_spend_usd', 'requests', 'unpriced_requests', 'tokens'],
     ...view.rows.map((r) => [
-      r.label,
+      groupName(view.by, r.id, r.label),
       r.sub ?? '',
       r.unpriced && !r.spendUsd ? 'no price' : r.spendUsd.toFixed(2),
       r.prevSpendUsd.toFixed(2),

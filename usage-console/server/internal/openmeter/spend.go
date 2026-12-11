@@ -34,6 +34,9 @@ var spendDims = map[string]string{
 	"model":    "model",
 	"project":  "model_resource",
 	"provider": "provider",
+	"surface":  "surface",
+	"agent":    "agent",
+	"instance": "instance",
 }
 
 func (s *Server) spend(r *http.Request) (any, error) {
@@ -43,6 +46,7 @@ func (s *Server) spend(r *http.Request) (any, error) {
 	if _, ok := spendDims[by]; !ok {
 		by = "team"
 	}
+	f := spendFilterOf(r.URL.Query())
 	now := s.Now().UTC()
 	from, prevFrom := now.Add(-span), now.Add(-2*span)
 	out := SpendView{Range: name, By: by, From: from.UnixMilli(), To: now.UnixMilli(), PrevFrom: prevFrom.UnixMilli(), Rows: []SpendRow{}}
@@ -55,11 +59,12 @@ func (s *Server) spend(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	cur, prev = f.cells(cur), f.cells(prev)
 	out.Rows = spendRows(by, cur, prev)
 	for _, c := range cur {
 		out.Unpriced += c.Unpriced
 	}
-	if out.Trend, err = s.spendTrend(ctx, name, by, now); err != nil {
+	if out.Trend, err = s.spendTrend(ctx, name, by, now, f); err != nil {
 		return nil, err
 	}
 	if out.Period, err = s.projection(ctx, now); err != nil {
@@ -92,13 +97,14 @@ func queryWindow(bucket time.Duration) *window {
 	return &byMinute
 }
 
-func (s *Server) spendTrend(ctx context.Context, rangeName, by string, now time.Time) (SpendTrend, error) {
+func (s *Server) spendTrend(ctx context.Context, rangeName, by string, now time.Time, f receiptFilter) (SpendTrend, error) {
 	tb := trendBuckets[rangeName]
 	start := now.Truncate(tb.bucket).Add(-time.Duration(tb.points-1) * tb.bucket)
 	cells, err := s.usage(ctx, start, now, queryWindow(tb.bucket))
 	if err != nil {
 		return SpendTrend{}, err
 	}
+	cells = f.cells(cells)
 	field := spendDims[by]
 	tr := SpendTrend{BucketMS: tb.bucket.Milliseconds(), Points: make([]TrendPoint, tb.points), Order: []string{}, Labels: map[string]string{}}
 	for i := range tr.Points {
@@ -117,7 +123,7 @@ func (s *Server) spendTrend(ctx context.Context, rangeName, by string, now time.
 		return tr, err
 	}
 	totals := map[string]float64{}
-	for _, c := range month {
+	for _, c := range f.cells(month) {
 		totals[group(c, field)] += c.USD
 	}
 	for _, p := range tr.Points {
