@@ -3,7 +3,8 @@
 // The gateway's usage records name an API key only by its client ID. Usage is
 // billed to people and teams, so the pipeline looks the client ID up here and
 // gets back the creator's OIDC subject, username and groups as recorded when
-// the key was minted.
+// the key was minted, and the groups the key manager last saw the creator's
+// token carry (contract P13).
 //
 // The lookup is served on its own internal listener, never through the public
 // key API: it answers for any key without authentication.
@@ -21,10 +22,17 @@ import (
 
 // Owner is the person who minted an API key.
 type Owner struct {
-	ClientID string   `json:"clientId"`
-	Subject  string   `json:"subject"`
-	Username string   `json:"username"`
-	Groups   []string `json:"groups"`
+	ClientID string `json:"clientId"`
+	Subject  string `json:"subject"`
+	Username string `json:"username"`
+	// Groups are the creator's groups when the key was minted.
+	Groups []string `json:"groups"`
+	// CurrentGroups are the groups the creator's token carried when the key
+	// manager last saw one (P17); GroupsRecorded is false, and neither field
+	// is set, when it never has.
+	CurrentGroups    []string   `json:"currentGroups,omitempty"`
+	GroupsRecorded   bool       `json:"groupsRecorded"`
+	GroupsRecordedAt *time.Time `json:"groupsRecordedAt,omitempty"`
 }
 
 // KeyLister lists the metadata of every API key, and the owners of recently
@@ -40,7 +48,8 @@ const minRefreshInterval = time.Second
 
 // Handler serves the key-owner lookup.
 type Handler struct {
-	keys KeyLister
+	keys  KeyLister
+	names Recorder // nil: no identity record, owners answered as minted
 
 	mu     sync.RWMutex
 	owners map[string]Owner // every key seen in the key store, revoked or not
@@ -50,9 +59,11 @@ type Handler struct {
 	minInterval time.Duration
 }
 
-// NewHandler returns a Handler over keys.
-func NewHandler(keys KeyLister) *Handler {
-	return &Handler{keys: keys, owners: map[string]Owner{}, minInterval: minRefreshInterval}
+// NewHandler returns a Handler over keys that answers owners' current groups
+// from names. With names nil it answers owners as they were when their keys
+// were minted.
+func NewHandler(keys KeyLister, names Recorder) *Handler {
+	return &Handler{keys: keys, names: names, owners: map[string]Owner{}, minInterval: minRefreshInterval}
 }
 
 // RegisterRoutes registers GET /internal/v1/key-owners/{clientID}.
@@ -113,8 +124,50 @@ func (h *Handler) cached(clientID string) (Owner, bool) {
 	return o, ok
 }
 
+// withRecord adds to o what the identity record holds for its creator: their
+// current groups and username, and, for a key minted before creator subjects
+// were stored, the subject of the person its creator's username names (Q59).
+// The record changes as people come and go, so it is read for every lookup
+// and never kept in h.owners.
+func (h *Handler) withRecord(ctx context.Context, o Owner) (Owner, error) {
+	if h.names == nil {
+		return o, nil
+	}
+	var (
+		s   Seen
+		ok  bool
+		err error
+	)
+	if o.Subject != "" {
+		s, ok, err = h.names.Lookup(ctx, o.Subject)
+	} else {
+		s, ok, err = h.names.ByUsername(ctx, o.Username)
+		if ok {
+			o.Subject = s.Subject
+		}
+	}
+	if err != nil || !ok {
+		return o, err
+	}
+	if s.Username != "" {
+		o.Username = s.Username
+	}
+	o.CurrentGroups = s.Groups
+	o.GroupsRecorded = true
+	recordedAt := s.RecordedAt
+	o.GroupsRecordedAt = &recordedAt
+	return o, nil
+}
+
 func (h *Handler) getOwner(w http.ResponseWriter, r *http.Request) {
 	o, ok, err := h.owner(r.Context(), r.PathValue("clientID"))
+	if err == nil && ok {
+		o, err = h.withRecord(r.Context(), o)
+		if err != nil {
+			http.Error(w, "reading identity records", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	switch {
 	case err != nil:
 		http.Error(w, "reading API keys", http.StatusServiceUnavailable)

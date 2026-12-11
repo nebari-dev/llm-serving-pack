@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -21,9 +24,13 @@ import (
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/api"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/audit"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/limits"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
+	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
+	"github.com/nebari-dev/llm-serving-pack/shared/spend"
 )
 
 func main() {
@@ -51,6 +58,26 @@ func main() {
 	// realm is shared, so leaving this unset accepts any client's token in the
 	// realm; set it to reject tokens minted for other clients.
 	keycloakSPAClientID := os.Getenv("LLM_KEYCLOAK_SPA_CLIENT_ID")
+	// Further clients whose tokens are accepted, by azp and aud together, on
+	// the model list and limits routes only (the chart's auth.trustedClients).
+	trustedClients, err := parseTrustedClients(os.Getenv("LLM_TRUSTED_CLIENTS"))
+	if err != nil {
+		log.Fatalf("invalid LLM_TRUSTED_CLIENTS: %v", err)
+	}
+	// The ConfigMap, in the key manager's own namespace, where each person's
+	// current groups and username are recorded (the chart's
+	// <fullname>-identities). Unset: nothing is recorded.
+	identitiesConfigMap := os.Getenv("LLM_IDENTITIES_CONFIGMAP")
+	// Spend limits (P8, P9): the limits API is served only when enabled.
+	// The limits live in a ConfigMap in the key manager's own namespace (the
+	// chart's <fullname>-limits); the admin routes need one of the admin
+	// groups, compared in the configured group form.
+	limitsEnabled := strings.EqualFold(os.Getenv("LLM_LIMITS_ENABLED"), "true")
+	limitsAdminGroups := splitAndTrim(getEnvOrDefault("LLM_LIMITS_ADMIN_GROUPS", "llm-usage-admins"))
+	limitsConfigMap := os.Getenv("LLM_LIMITS_CONFIGMAP")
+	if limitsEnabled && limitsConfigMap == "" {
+		log.Fatal("LLM_LIMITS_CONFIGMAP is required when LLM_LIMITS_ENABLED=true")
+	}
 
 	auditInterval, err := time.ParseDuration(auditIntervalStr)
 	if err != nil {
@@ -58,6 +85,10 @@ func main() {
 	}
 
 	logger := slog.Default()
+
+	// OpenTelemetry from the OTEL_* variables; with no endpoint, or an
+	// unreachable one, nothing waits on it.
+	shutdownTelemetry := setupTelemetry(context.Background(), logger)
 
 	// 2. Set up K8s client with LLMModel scheme registered.
 	scheme := runtime.NewScheme()
@@ -108,8 +139,33 @@ func main() {
 		}
 	}()
 
+	// The record of each person's current groups and username (P17): the
+	// auth middleware writes it, the key-owner lookup reads it.
+	var names identity.Recorder
+	if identitiesConfigMap != "" {
+		names = identity.NewConfigMapRecorder(k8sClient, apiKeysNamespace, identitiesConfigMap, time.Now)
+		logger.Info("recording current groups and usernames", "configMap", apiKeysNamespace+"/"+identitiesConfigMap)
+	}
+
 	startCustomerSync(ctx, secretsMgr, logger)
-	startIdentityLookup(ctx, secretsMgr, logger)
+	startIdentityLookup(ctx, secretsMgr, names, logger)
+
+	var limitsHandler *limits.Handler
+	if limitsEnabled {
+		// k8sClient reads the API server directly, so an admin's write is
+		// read back at once.
+		store := limits.NewConfigMapStore(k8sClient, apiKeysNamespace, limitsConfigMap)
+		var costs spend.Costs
+		if url := os.Getenv("LLM_OPENMETER_URL"); url != "" {
+			costs = spend.NewOpenMeter(openmeterapi.New(url, os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second}))
+		} else {
+			logger.Error("limits enabled without LLM_OPENMETER_URL: GET /api/limits/me answers 503")
+		}
+		limitsHandler = limits.NewHandler(store, costs, names, limitsAdminGroups, groupForm, time.Now)
+		logger.Info("limits API enabled", "configMap", apiKeysNamespace+"/"+limitsConfigMap, "adminGroups", limitsAdminGroups)
+	} else {
+		logger.Info("limits API disabled: LLM_LIMITS_ENABLED is not true")
+	}
 
 	// 7. Start audit if userinfo URL is configured.
 	if oidcUserinfoURL != "" {
@@ -123,13 +179,14 @@ func main() {
 
 	// 8. Set up HTTP mux and routes. The key-manager is API-only; the React UI
 	// is served by a separate nginx image that reverse-proxies /api here.
-	mux := http.NewServeMux()
-	handler.RegisterRoutes(mux)
+	mux := newMux(handler, limitsHandler)
 
 	// Apply auth middleware only to /api/ routes.
 	authConfig := api.AuthConfig{
 		GroupsClaim: groupsClaim,
 		DevMode:     devMode,
+		Logger:      logger,
+		Recorder:    names,
 	}
 	var validator *oidc.Validator
 	if devMode {
@@ -155,13 +212,14 @@ func main() {
 			KeysURL:  strings.TrimSuffix(keycloakURL, "/") + "/realms/" + keycloakRealm + "/protocol/openid-connect/certs",
 			Issuer:   strings.TrimSuffix(issuerBase, "/") + "/realms/" + keycloakRealm,
 			ClientID: keycloakSPAClientID,
+			Trusted:  trustedClients,
 			Logger:   logger,
 		})
 		authConfig.Validator = validator
 		if keycloakSPAClientID == "" {
 			logger.Warn("LLM_KEYCLOAK_SPA_CLIENT_ID not set: accepting tokens from any client in the realm (azp is not pinned)")
 		}
-		logger.Info("bearer-token auth enabled", "keycloakURL", keycloakURL, "realm", keycloakRealm, "azpPinned", keycloakSPAClientID != "")
+		logger.Info("bearer-token auth enabled", "keycloakURL", keycloakURL, "realm", keycloakRealm, "azpPinned", keycloakSPAClientID != "", "trustedClients", trustedClients)
 	}
 	authMW := api.AuthMiddleware(authConfig)
 
@@ -181,8 +239,12 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	// Shut down the HTTP server when the context is cancelled.
+	// Shut down the HTTP server when the context is cancelled. main waits
+	// for this to finish (stopped), since ListenAndServe returns as soon as
+	// Shutdown starts.
+	stopped := make(chan struct{})
 	go func() {
+		defer close(stopped)
 		<-ctx.Done()
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutdownCancel()
@@ -193,12 +255,29 @@ func main() {
 		if validator != nil {
 			validator.Stop()
 		}
+		// Flush pending spans, never waiting long on a collector.
+		telemetryCtx, telemetryCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer telemetryCancel()
+		shutdownTelemetry(telemetryCtx)
 	}()
 
 	log.Printf("key-manager listening on %s", listenAddr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("http server error: %v", err)
 	}
+	<-stopped
+}
+
+// newMux registers the key API and, when limitsHandler is not nil (limits
+// enabled), the limits API. With limits off the limits routes answer 404.
+// main serves every /api/ route of it behind api.AuthMiddleware.
+func newMux(handler *api.Handler, limitsHandler *limits.Handler) *http.ServeMux {
+	mux := http.NewServeMux()
+	handler.RegisterRoutes(mux)
+	if limitsHandler != nil {
+		limitsHandler.RegisterRoutes(mux)
+	}
+	return mux
 }
 
 // getEnvOrDefault returns the value of the named environment variable, or
@@ -208,6 +287,31 @@ func getEnvOrDefault(key, defaultVal string) string {
 		return v
 	}
 	return defaultVal
+}
+
+// parseTrustedClients reads LLM_TRUSTED_CLIENTS: the JSON of the chart's
+// auth.trustedClients, a list of {clientId, audience}. Empty means none. An
+// unknown field or an entry missing either value is an error, so a typo fails
+// startup instead of silently trusting nobody (or the wrong client).
+func parseTrustedClients(s string) ([]oidc.TrustedClient, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.DisallowUnknownFields()
+	var out []oidc.TrustedClient
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("not a JSON list of {clientId, audience}: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after the JSON list")
+	}
+	for i, tc := range out {
+		if tc.ClientID == "" || tc.Audience == "" {
+			return nil, fmt.Errorf("entry %d needs both clientId and audience", i)
+		}
+	}
+	return out, nil
 }
 
 // splitAndTrim splits a comma-separated list, trimming whitespace and dropping

@@ -47,6 +47,7 @@ Pass these with `--set key=value` or in a `values.yaml` override file.
 | `auth.oidc.groupsClaim` | `groups` | JWT claim name used to extract group memberships. |
 | `auth.oidc.groupsClaimForm` | `path` | How the groups claim writes its values. `path`: Keycloak group paths, as NIC's realm emits them (`/llm`); `access.groups` may name a top-level group as `llm` or `/llm`, and a nested group must be written as its path (`/org/llm`). `name`: values are compared exactly as written, for a claim that is not a group path, such as `realm_access.roles`. |
 | `auth.oidc.audience` | `""` | Expected audience value in JWT tokens. |
+| `auth.trustedClients` | `[]` | Other OIDC clients the pack trusts, each as `{clientId, audience}`, such as an agent platform that calls the models for its users. A token is a trusted client's only when its `azp` is `clientId` and its `aud` names that entry's `audience`. The key manager accepts such a token on the model list (`GET /api/models`) and the limits routes only; on every other route, `/api/keys` and `/api/me` included, it answers 403. Malformed entries stop the key manager at startup. |
 
 ### Envoy AI Gateway
 
