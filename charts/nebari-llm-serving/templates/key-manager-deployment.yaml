@@ -49,11 +49,11 @@ spec:
               value: {{ .Values.auth.oidc.groupsClaimForm | quote }}
             - name: LLM_LISTEN_ADDR
               value: ":8080"
-            {{- /* Slice 11 extends this condition to `or .Values.usage.enabled .Values.limits.enabled`; limits.* does not exist yet. */}}
-            {{- if .Values.usage.enabled }}
+            {{- if or .Values.usage.enabled .Values.limits.enabled }}
             # Each person's current groups and username, recorded from the
             # tokens the key manager sees (contract P17), in its own namespace.
-            # Only with usage.enabled: the key-owner lookup is its reader.
+            # Only with usage.enabled or limits.enabled: the key-owner lookup
+            # and the limits API are its readers.
             - name: LLM_IDENTITIES_CONFIGMAP
               value: {{ printf "%s-identities" (include "nebari-llm-serving.fullname" .) | quote }}
             {{- end }}
