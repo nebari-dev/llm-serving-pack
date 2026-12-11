@@ -280,6 +280,20 @@ func buildJWTSecurityPolicy(name, namespace string, labels map[string]interface{
 			"header": "X-Auth-Subject",
 			"claim":  "sub",
 		})
+		// The client the token was issued to and the audience it was
+		// issued for: usage tags and spend limits trust a caller's own
+		// tags only from listed clients. Envoy writes a string claim as
+		// it is and a list (aud may be one) as base64-encoded JSON.
+		claimToHeaders = append(claimToHeaders,
+			map[string]interface{}{
+				"header": "X-Auth-Client",
+				"claim":  "azp",
+			},
+			map[string]interface{}{
+				"header": "X-Auth-Audience",
+				"claim":  "aud",
+			},
+		)
 	}
 	provider["claimToHeaders"] = claimToHeaders
 
