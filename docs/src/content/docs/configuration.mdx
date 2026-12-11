@@ -47,7 +47,7 @@ Pass these with `--set key=value` or in a `values.yaml` override file.
 | `auth.oidc.groupsClaim` | `groups` | JWT claim name used to extract group memberships. |
 | `auth.oidc.groupsClaimForm` | `path` | How the groups claim writes its values. `path`: Keycloak group paths, as NIC's realm emits them (`/llm`); `access.groups` may name a top-level group as `llm` or `/llm`, and a nested group must be written as its path (`/org/llm`). `name`: values are compared exactly as written, for a claim that is not a group path, such as `realm_access.roles`. |
 | `auth.oidc.audience` | `""` | Expected audience value in JWT tokens. |
-| `auth.trustedClients` | `[]` | Other OIDC clients the pack trusts, each as `{clientId, audience}`, such as an agent platform that calls the models for its users. A token is a trusted client's only when its `azp` is `clientId` and its `aud` names that entry's `audience`. The key manager accepts such a token on the model list (`GET /api/models`) and the limits routes only; on every other route, `/api/keys` and `/api/me` included, it answers 403. Malformed entries stop the key manager at startup. |
+| `auth.trustedClients` | `[]` | Other OIDC clients the pack trusts, each as `{clientId, audience}`, such as an agent platform that calls the models for its users. A token is a trusted client's only when its `azp` is an entry's `clientId` and its `aud` is, or includes, that same entry's `audience`. The usage collector keeps the agent tags (`x-llm-usage-surface`, `x-llm-usage-agent`, `x-llm-usage-instance`) only from a trusted client's calls on the internal endpoint (needs `usage.enabled`). The key manager accepts such a token on the model list (`GET /api/models`) and the limits routes only, and answers 403 on every other route, `/api/keys` and `/api/me` included, but only when `keyManager.keycloak.pinClientAudience` is `true`; it is `false` by default, and then the key manager accepts any valid token in the realm, so the same client can get a token with another `aud` and call every route, `/api/keys` included. Malformed entries stop the key manager at startup. When the list is empty, `LLM_TRUSTED_CLIENTS` is not set on either service. |
 
 ### Envoy AI Gateway
 
@@ -124,6 +124,15 @@ See [Usage metering](/usage/) for the whole pipeline.
 | `usage.collector.port` | `4317` | OTLP (gRPC) port the gateway's access-log sink sends to. |
 | `usage.collector.resources` | requests `20m`/`64Mi`, limit `256Mi` | Collector resources. |
 | `usage.collector.networkPolicy.enabled` | `true` | Admit only the gateway namespaces to the collector's unauthenticated OTLP port. |
+
+### Spend limits
+
+Per-person monthly spend limits in USD. Off by default: no limit is enforced and the key manager's limits API (`/api/limits/...`) answers 404. When on, admins set a default, per-group and per-person limit through that API, and anyone signed in reads their own spend and limit. The limits are kept in the ConfigMap `<fullname>-limits` in the pack's namespace, and spend comes from OpenMeter, so limits need `usage.enabled` and an OpenMeter.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `limits.enabled` | `false` | Serve the limits API. |
+| `limits.adminGroups` | `[llm-usage-admins]` | Groups whose members may read and change everyone's limits, compared in `auth.oidc.groupsClaimForm`. Empty means the default. |
 
 ### Bundled OpenMeter
 
