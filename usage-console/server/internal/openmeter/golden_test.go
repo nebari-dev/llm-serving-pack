@@ -22,43 +22,46 @@ func TestUntaggedRequestsAnswerAsBefore(t *testing.T) {
 	refused := bob("mock/small", "key-b1")
 	refused["response_code"], refused["usage_reported"] = "429", "false"
 	f.request("b3", now.Add(-30*time.Minute), refused, nil)
-	h := newAPI(t, f)
 	since := strconv.FormatInt(now.Add(-24*time.Hour).UnixMilli(), 10)
 
-	for _, tc := range []struct{ name, path string }{
-		{"spend_team", "/spend?range=24h&by=team"},
-		{"spend_person", "/spend?range=7d&by=person"},
-		{"spend_key", "/spend?range=24h&by=key"},
-		{"spend_model", "/spend?range=24h&by=model"},
-		{"spend_project", "/spend?range=24h&by=project"},
-		{"spend_provider", "/spend?range=24h&by=provider"},
-		{"receipts", "/receipts?limit=50"},
-		{"receipts_team", "/receipts?team=team-b&verdict=allowed"},
-		{"receipts_count", "/receipts/count?since=" + since},
-		{"receipts_count_team", "/receipts/count?since=" + since + "&team=team-a"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/demo"+tc.path, nil))
-			if rec.Code != 200 {
-				t.Fatalf("%d %s", rec.Code, rec.Body)
-			}
-			file := filepath.Join("testdata", tc.name+".golden.json")
-			if os.Getenv("UPDATE_GOLDEN") != "" {
-				if err := os.MkdirAll("testdata", 0o755); err != nil {
+	// With the meters' tag dimensions on or off, alike.
+	for _, tags := range []bool{true, false} {
+		h := newAPIWith(t, f, tags)
+		for _, tc := range []struct{ name, path string }{
+			{"spend_team", "/spend?range=24h&by=team"},
+			{"spend_person", "/spend?range=7d&by=person"},
+			{"spend_key", "/spend?range=24h&by=key"},
+			{"spend_model", "/spend?range=24h&by=model"},
+			{"spend_project", "/spend?range=24h&by=project"},
+			{"spend_provider", "/spend?range=24h&by=provider"},
+			{"receipts", "/receipts?limit=50"},
+			{"receipts_team", "/receipts?team=team-b&verdict=allowed"},
+			{"receipts_count", "/receipts/count?since=" + since},
+			{"receipts_count_team", "/receipts/count?since=" + since + "&team=team-a"},
+		} {
+			t.Run(tc.name+"/tags="+strconv.FormatBool(tags), func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/demo"+tc.path, nil))
+				if rec.Code != 200 {
+					t.Fatalf("%d %s", rec.Code, rec.Body)
+				}
+				file := filepath.Join("testdata", tc.name+".golden.json")
+				if os.Getenv("UPDATE_GOLDEN") != "" {
+					if err := os.MkdirAll("testdata", 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(file, rec.Body.Bytes(), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want, err := os.ReadFile(file)
+				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(file, rec.Body.Bytes(), 0o644); err != nil {
-					t.Fatal(err)
+				if got := rec.Body.String(); got != string(want) {
+					t.Errorf("answer changed\n got: %s\nwant: %s", got, want)
 				}
-			}
-			want, err := os.ReadFile(file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := rec.Body.String(); got != string(want) {
-				t.Errorf("answer changed\n got: %s\nwant: %s", got, want)
-			}
-		})
+			})
+		}
 	}
 }

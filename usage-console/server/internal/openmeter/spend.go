@@ -43,10 +43,10 @@ func (s *Server) spend(r *http.Request) (any, error) {
 	ctx := r.Context()
 	name, span := rangeOf(r)
 	by := r.URL.Query().Get("by")
-	if _, ok := spendDims[by]; !ok {
+	if _, ok := spendDims[by]; !ok || (!s.TagDimensions && slices.Contains(tagDims, by)) {
 		by = "team"
 	}
-	f := spendFilterOf(r.URL.Query())
+	f := spendFilterOf(r.URL.Query(), s.TagDimensions)
 	now := s.Now().UTC()
 	from, prevFrom := now.Add(-span), now.Add(-2*span)
 	out := SpendView{Range: name, By: by, From: from.UnixMilli(), To: now.UnixMilli(), PrevFrom: prevFrom.UnixMilli(), Rows: []SpendRow{}}
