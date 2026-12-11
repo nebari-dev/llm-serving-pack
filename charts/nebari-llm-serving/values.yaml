@@ -116,6 +116,14 @@ keyManager:
   # default; never enable it in a real deployment. See
   # nebari-dev/llm-serving-pack#114. Pair it with a direct port-forward to the
   # key-manager Service so the gateway OIDC enforcement is bypassed too.
+  # extraEnv - more env entries (Kubernetes EnvVar objects) appended to the
+  # key manager's container, for example the standard OTEL_* variables to
+  # export its traces over OTLP (it exports nothing without an endpoint).
+  # Example:
+  #   extraEnv:
+  #     - name: OTEL_EXPORTER_OTLP_ENDPOINT
+  #       value: http://opentelemetry-collector.monitoring.svc:4318
+  extraEnv: []
   devMode:
     enabled: false
     user: dev
@@ -328,8 +336,10 @@ limits:
       # Floating on main; pinned to a build sha at release time (see cicd-and-releasing).
       tag: "latest"
       pullPolicy: Always
-    # Two replicas and a PodDisruptionBudget (minAvailable 1), so a drain
-    # never leaves the routes with no checker.
+    # replicas - 2 or more is recommended: with more than one the chart adds a
+    # PodDisruptionBudget (minAvailable 1), so a drain never leaves the routes
+    # with no checker. With 1 there is no PDB, and while that pod is away
+    # calls go through unchecked (fail-open).
     replicas: 2
     # messageTimeout - how long Envoy waits for the checker's answer before it
     # lets the call through. The checker gets the same value and times out
@@ -352,6 +362,22 @@ limits:
     resources:
       requests: {cpu: 20m, memory: 32Mi}
       limits: {memory: 128Mi}
+    # extraEnv - more env entries (Kubernetes EnvVar objects) appended to the
+    # checker's container, for example the standard OTEL_* variables to
+    # export its traces and metrics over OTLP (it exports nothing without an
+    # endpoint, and an unreachable one never blocks a check). Example:
+    #   extraEnv:
+    #     - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    #       value: http://opentelemetry-collector.monitoring.svc:4318
+    extraEnv: []
+    networkPolicy:
+      # enabled - admit only the gateway namespaces
+      # (platform.gateway.*.namespace) to the checker's gRPC port, and anyone
+      # to its health port. The gateway's Envoy proxy pods must run in those
+      # namespaces; if they run elsewhere, turn this off or add your own
+      # policy, or every check fails open. Has no effect on a cluster whose
+      # network plugin does not enforce NetworkPolicy.
+      enabled: true
 
 # frontend - the React SPA served by its own nginx image. nginx serves the
 # static assets, renders /config.json (Keycloak settings) from the values below,

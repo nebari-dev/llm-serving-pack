@@ -333,6 +333,38 @@ expect "limits off: key-owners NetworkPolicy admits only the collector" \
 expect "limits off, usage on: no limit-checker object" \
   "$(count "$WORK/render-usage.yaml" '.metadata.name == "'"$CHECKER"'" or .kind == "EnvoyExtensionPolicy" or .kind == "PodDisruptionBudget"')" "0"
 
+# extraEnv (keyManager, limits.checker): empty by default renders nothing
+# extra; a set entry is appended. One replica: no PDB. networkPolicy off: no
+# checker NetworkPolicy.
+expect "extraEnv empty: no OTEL_* and no extraEnv comment on the key manager" \
+  "$(jq -r '[.spec.template.spec.containers[0].env[].name | select(startswith("OTEL_"))] | length' <<<"$(obj Deployment "$KEY_MANAGER")")/$(grep -c 'extraEnv' "$R" || true)" "0/0"
+cat > "$WORK/values-extra.yaml" <<YAML
+keyManager:
+  extraEnv:
+    - name: OTEL_SERVICE_NAME
+      value: km-test
+limits:
+  checker:
+    replicas: 1
+    extraEnv:
+      - name: OTEL_EXPORTER_OTLP_ENDPOINT
+        value: http://collector.test:4318
+    networkPolicy:
+      enabled: false
+YAML
+render extra "$WORK/values-limits.yaml" "$WORK/values-extra.yaml"
+X="$WORK/render-extra.yaml"
+expect "keyManager.extraEnv appended to the key manager's env" \
+  "$(jq -c '.spec.template.spec.containers[0].env[-1]' <<<"$(obj Deployment "$KEY_MANAGER" "$X")")" '{"name":"OTEL_SERVICE_NAME","value":"km-test"}'
+expect "limits.checker.extraEnv appended to the checker's env" \
+  "$(jq -c '.spec.template.spec.containers[0].env[-1]' <<<"$(obj Deployment "$CHECKER" "$X")")" '{"name":"OTEL_EXPORTER_OTLP_ENDPOINT","value":"http://collector.test:4318"}'
+expect "one replica: no PDB" "$(count "$X" '.kind == "PodDisruptionBudget"')" "0"
+expect "networkPolicy.enabled false: no checker NetworkPolicy" \
+  "$(count "$X" '.kind == "NetworkPolicy" and .metadata.name == "'"$CHECKER"'"')" "0"
+expect "networkPolicy.enabled false: key-owners still admits the checker" \
+  "$(jq -c '[.spec.ingress[] | select(.ports[0].port == "key-owners") | .from[].podSelector.matchLabels.app]' <<<"$(obj NetworkPolicy "$FULL-key-owners" "$X")")" \
+  '["'"$FULL"'-usage-collector","'"$CHECKER"'"]'
+
 # Guards (Q53): limits need usage metering (which also makes the operator
 # remove caller-sent identity headers) and an OpenMeter, and the key manager.
 guard() { # guard NAME --set ...: the render fails and names limits.enabled

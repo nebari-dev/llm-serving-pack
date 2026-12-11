@@ -132,6 +132,10 @@ spec:
             - name: LLM_DEV_GROUPS
               value: {{ .Values.keyManager.devMode.groups | join "," | quote }}
             {{- end }}
+            {{- with .Values.keyManager.extraEnv }}
+            # keyManager.extraEnv, for example OTEL_* to export telemetry.
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           # Probes hit the unauthenticated /healthz, which reports only that the
           # process is serving HTTP - it does not gate on the JWKS validator being
           # ready, so a slow/unreachable Keycloak at startup does not CrashLoop the

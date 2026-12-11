@@ -1,8 +1,8 @@
-{{- if .Values.limits.enabled }}
+{{- if and .Values.limits.enabled .Values.limits.checker.networkPolicy.enabled }}
 {{- $name := include "nebari-llm-serving.limitCheckerName" . }}
 # Only the gateway's proxies call the checker's gRPC port. Its health port
-# answers the kubelet's probes and says nothing else. Always rendered with
-# limits.enabled. The checker's own calls are admitted where they arrive:
+# answers the kubelet's probes and says nothing else. Rendered with
+# limits.enabled unless limits.checker.networkPolicy.enabled is false. The checker's own calls are admitted where they arrive:
 # OpenMeter's API by the openmeter-client pod label, the key manager's
 # key-owner lookup by key-manager-networkpolicy.yaml.
 apiVersion: networking.k8s.io/v1

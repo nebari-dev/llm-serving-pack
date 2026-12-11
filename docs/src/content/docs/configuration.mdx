@@ -60,6 +60,7 @@ Pass these with `--set key=value` or in a `values.yaml` override file.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `keyManager.enabled` | `true` | Deploy the key-manager service. |
+| `keyManager.extraEnv` | `[]` | More env entries (Kubernetes `EnvVar` objects) appended to the key manager's container, for example the standard `OTEL_*` variables to export its traces. |
 | `keyManager.image.repository` | `ghcr.io/nebari-dev/llm-serving-pack/key-manager` | Container image repository. |
 | `keyManager.image.tag` | `""` | Image tag. Defaults to `.Chart.AppVersion` when empty, keeping chart and image versions in sync. Override only when testing a specific build. |
 | `keyManager.image.pullPolicy` | `Always` | Image pull policy. |
@@ -138,15 +139,29 @@ The chart refuses to render `limits.enabled: true` without `usage.enabled: true`
 | `limits.checker.image.repository` | `ghcr.io/nebari-dev/llm-serving-pack/limit-checker` | Limit checker image. |
 | `limits.checker.image.tag` | `latest` | Floating on `main`; pinned to a build at release time. |
 | `limits.checker.image.pullPolicy` | `Always` | Image pull policy. |
-| `limits.checker.replicas` | `2` | Checker replicas. A PodDisruptionBudget keeps at least one during a drain. |
+| `limits.checker.replicas` | `2` | Checker replicas; 2 or more is recommended. With more than one, a PodDisruptionBudget keeps at least one during a drain; with one there is none, and calls go through unchecked while that pod is away. |
 | `limits.checker.messageTimeout` | `200ms` | How long Envoy waits for the checker before letting the call through. The checker gets the same value and gives its key-owner lookup three quarters of it. At least `20ms`, at most `1h`. |
 | `limits.checker.spendRefresh` | `30s` | How often the checker reads the month's spend from OpenMeter, in the background. A limit takes effect up to this long after spend reaches it. |
 | `limits.checker.ownerTTL` | `5m` | How long the checker reuses an API key's owner (subject and groups). |
 | `limits.checker.ownerNegativeTTL` | `10s` | How long it reuses "unknown key" or "no owner". |
 | `limits.checker.logLevel` | `info` | `debug`, `info`, `warn` or `error`. At `debug` each check logs the route and the request's header names, never their values. |
 | `limits.checker.resources` | requests `20m`/`32Mi`, limit `128Mi` | Checker resources. |
+| `limits.checker.extraEnv` | `[]` | More env entries (Kubernetes `EnvVar` objects) appended to the checker's container, for example `OTEL_*`. |
+| `limits.checker.networkPolicy.enabled` | `true` | Admit only the gateway namespaces to the checker's gRPC port. |
 
-The checker takes no `OTEL_*` settings from the chart; with none it exports no telemetry. See [Extending the gateway](/extending-the-gateway/#the-shipped-limit-checker) for how it attaches to the model routes.
+The checker's gRPC port is admitted only from `platform.gateway.external.namespace` and `platform.gateway.internal.namespace`, so the gateway's Envoy proxy pods must run there; if they run elsewhere, set `limits.checker.networkPolicy.enabled: false` or add your own policy, or every check fails open.
+
+The checker and the key manager export telemetry over OTLP only when told where: set the standard `OTEL_*` variables through `limits.checker.extraEnv` and `keyManager.extraEnv`, for example:
+
+```yaml
+limits:
+  checker:
+    extraEnv:
+      - name: OTEL_EXPORTER_OTLP_ENDPOINT
+        value: http://opentelemetry-collector.monitoring.svc:4318
+```
+
+With no endpoint they export nothing, and an unreachable one never blocks a check or a request. See [Extending the gateway](/extending-the-gateway/#the-shipped-limit-checker) for how it attaches to the model routes.
 
 ### Bundled OpenMeter
 

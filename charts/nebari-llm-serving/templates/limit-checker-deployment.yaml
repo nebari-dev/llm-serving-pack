@@ -82,6 +82,10 @@ spec:
               value: {{ $c.ownerTTL | quote }}
             - name: LLM_OWNER_NEGATIVE_TTL
               value: {{ $c.ownerNegativeTTL | quote }}
+            {{- with $c.extraEnv }}
+            # limits.checker.extraEnv, for example OTEL_* to export telemetry.
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           # /healthz and /readyz answer 200 once the process serves; a
           # checker that cannot decide fails each call open instead.
           livenessProbe:
