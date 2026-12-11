@@ -6,6 +6,11 @@ mismatch"). So the pre-upgrade meters Job (meters-hook.yaml) gets these too,
 and adds new groupBy keys to the stored meters before the new config rolls
 out. Only add groupBy keys here: removing or changing one, or changing
 anything else, makes that Job fail the upgrade.
+
+meters.tagDimensions adds surface, agent, instance and subject to both
+meters and renders that Job; off, the meters keep their earlier groupBy and
+there is no Job. Without the Job nothing adds keys to the stored meters, so
+a key added here outside tagDimensions makes OpenMeter refuse to start.
 */}}
 {{- define "om.meters" -}}
 meters:
@@ -22,10 +27,12 @@ meters:
       user: $.user
       team: $.team
       api_key: $.api_key
+      {{- if .Values.meters.tagDimensions }}
       surface: $.surface
       agent: $.agent
       instance: $.instance
       subject: $.subject
+      {{- end }}
   - slug: llm_requests
     description: LLM requests, including those with no token counts
     eventType: llm.request
@@ -39,10 +46,12 @@ meters:
       user: $.user
       team: $.team
       api_key: $.api_key
+      {{- if .Values.meters.tagDimensions }}
       surface: $.surface
       agent: $.agent
       instance: $.instance
       subject: $.subject
+      {{- end }}
 {{- end -}}
 
 {{- $sink := .Values.openmeter.sinkWorker -}}

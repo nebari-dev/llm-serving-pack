@@ -63,6 +63,19 @@ openmeter:
   # below.
   dedupeExpiration: 768h
 
+# The meters llm_tokens and llm_requests (templates/config.yaml).
+meters:
+  # tagDimensions - both meters also group by surface, agent, instance and
+  # subject (the agent tags and the person billed), the usage console groups
+  # and filters by them (env METERS_TAG_DIMENSIONS), and each upgrade first
+  # runs the pre-upgrade meters Job (templates/meters-hook.yaml), which adds
+  # those keys to the meters OpenMeter has already stored. One way: once
+  # stored, the keys cannot be taken out by setting this back to false, and
+  # OpenMeter's API then refuses to start ("group by mismatch") until each
+  # meter's old groupBy is put back by hand (docs usage.mdx, "Meters on
+  # upgrade"). Off: the meters keep their earlier groupBy and no hook runs.
+  tagDimensions: false
+
 # The model resources the LLM serving pack runs, each with the OpenMeter
 # provider whose prices apply to its models. Each gets a priced feature over
 # the tokens meter. Prices come from OpenMeter's public price sync, except

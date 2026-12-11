@@ -118,11 +118,15 @@ access log's `auth_client`, `auth_audience` and `usage_*` fields: after
 upgrading, update your access-log entry from `examples/usage-access-log.yaml`;
 until then every call is recorded with empty tags.
 
-Both meters, `llm_tokens` and `llm_requests`, group by `surface`, `agent`,
+With the bundled OpenMeter and `openmeter.meters.tagDimensions: true`, both
+meters, `llm_tokens` and `llm_requests`, also group by `surface`, `agent`,
 `instance` and `subject`, so usage and cost can be split by agent or by the
 person billed (for example a feature's cost query with
-`"group_by_dimensions": ["subject"]`). Usage recorded before this release
-reports an empty value for all four; its totals are unchanged.
+`"group_by_dimensions": ["subject"]`). Usage recorded before that reports an
+empty value for all four; its totals are unchanged. Turning it on is one way
+and runs a Job before each upgrade: see [Meters on upgrade](#meters-on-upgrade).
+It is off by default, and then the meters group as before: the events still
+carry the four fields, and a meter ignores data fields it does not group by.
 
 The key manager also creates, for each key creator, an OpenMeter customer
 whose key is the creator's `sub` and whose subject keys are that `sub` plus
@@ -311,8 +315,11 @@ network plugin does not enforce `NetworkPolicy`, restrict it another way.
 
 ## Set up OpenMeter
 
-The bundled OpenMeter is set up this way already. For your own, the pipeline
-expects two meters:
+The bundled OpenMeter is set up this way already (the last four `groupBy`
+keys of each meter only with `openmeter.meters.tagDimensions: true`). For
+your own, the pipeline expects two meters; the `surface`, `agent`,
+`instance` and `subject` keys are needed only to split usage by agent tag or
+by the person billed:
 
 ```yaml
 meters:
@@ -372,6 +379,10 @@ price table by OpenMeter; set your own prices with
 `POST /api/v3/openmeter/llm-cost/overrides`.
 
 ### Meters on upgrade
+
+This applies to the bundled OpenMeter with
+`openmeter.meters.tagDimensions: true`. With it off (the default) the meters
+keep the `groupBy` they had before it existed, and no Job runs.
 
 OpenMeter creates the meters from its config only when they are missing, and
 refuses to start when a stored meter differs from the config
@@ -437,9 +448,12 @@ below, before OpenMeter's API next restarts: until then the stored meters
 have keys the old config lacks, and an API pod started from the old config
 refuses to start.
 
-The update is one way. To roll back to a release from before the meters
-gained `surface`, `agent`, `instance` and `subject`, first put each meter's
-old `groupBy` back through the API, for example for `llm_tokens`, with
+The update is one way. Setting `openmeter.meters.tagDimensions` back to
+`false` does not take the keys out of the stored meters: OpenMeter's API then
+refuses to start (`group by mismatch`) until you put each meter's old
+`groupBy` back as below. To turn it off after it was on, or to roll back
+from a release that had it on to one without the setting, first put each
+meter's old `groupBy` back through the API, for example for `llm_tokens`, with
 `kubectl -n <namespace> port-forward svc/<release>-openmeter-api 8888:80`
 running:
 

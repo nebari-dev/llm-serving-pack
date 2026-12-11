@@ -32,6 +32,7 @@ func main() {
 	clientID := flag.String("oidc-client-id", os.Getenv("OIDC_CLIENT_ID"), "the client the tokens must be issued to ($OIDC_CLIENT_ID); required with -oidc-issuer-url")
 	groups := flag.String("oidc-groups", os.Getenv("OIDC_GROUPS"), "comma-separated Keycloak groups whose members may use the console ($OIDC_GROUPS); empty: every signed-in person")
 	dev := flag.Bool("dev", os.Getenv("CONSOLE_DEV_MODE") == "true", "no sign-in: every caller is the same viewer ($CONSOLE_DEV_MODE=true); for a dev cluster only")
+	tagDims := flag.Bool("tag-dimensions", os.Getenv("METERS_TAG_DIMENSIONS") == "true", "OpenMeter's meters group by surface, agent and instance ($METERS_TAG_DIMENSIONS=true, the chart's openmeter.meters.tagDimensions): offer those groupings and filters; unset, no query names them")
 	flag.Parse()
 
 	identity, stopIdentity, err := newIdentity(*issuer, *discovery, *keys, *clientID, *groups, *dev)
@@ -41,7 +42,7 @@ func main() {
 	defer stopIdentity()
 
 	// The console calls its tenant "demo" (API_BASE in console/src/data/catalog.ts).
-	s := &openmeter.Server{Client: openmeter.NewClient(*omURL, os.Getenv("OPENMETER_TOKEN")), Tenant: "demo", Now: time.Now, Identity: identity}
+	s := &openmeter.Server{Client: openmeter.NewClient(*omURL, os.Getenv("OPENMETER_TOKEN")), Tenant: "demo", Now: time.Now, Identity: identity, TagDimensions: *tagDims}
 	mux := http.NewServeMux()
 	mux.Handle("/api/", s.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
@@ -58,7 +59,7 @@ func main() {
 		defer cancel()
 		srv.Shutdown(shut)
 	}()
-	log.Printf("serving the console API from %s on %s", *omURL, *addr)
+	log.Printf("serving the console API from %s on %s (meters' tag dimensions: %t)", *omURL, *addr, *tagDims)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}

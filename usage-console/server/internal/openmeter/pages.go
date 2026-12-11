@@ -10,7 +10,7 @@ import (
 // before) from the llm_requests meter, which groups by every field they
 // compare.
 func (s *Server) receiptCount(r *http.Request) (any, error) {
-	f := filterOf(r.URL.Query())
+	f := filterOf(r.URL.Query(), s.TagDimensions)
 	now := s.Now().UTC()
 	from, to := now.Add(-catalogSpan), now
 	if f.since > 0 {
@@ -19,8 +19,11 @@ func (s *Server) receiptCount(r *http.Request) (any, error) {
 	if f.before > 0 {
 		to = time.UnixMilli(f.before)
 	}
-	rows, err := s.Client.meterQuery(r.Context(), "llm_requests", from, to, nil,
-		[]string{"api_key", "team", "model", "model_resource", "response_code", "usage_reported", "surface", "agent", "instance", "user"})
+	groupBy := []string{"api_key", "team", "model", "model_resource", "response_code", "usage_reported"}
+	if s.TagDimensions {
+		groupBy = append(groupBy, "surface", "agent", "instance", "user")
+	}
+	rows, err := s.Client.meterQuery(r.Context(), "llm_requests", from, to, nil, groupBy)
 	if err != nil {
 		return nil, err
 	}
