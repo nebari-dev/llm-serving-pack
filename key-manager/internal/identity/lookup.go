@@ -39,11 +39,11 @@ type Owner struct {
 }
 
 // KeyLister lists the metadata of every API key, and the owners of recently
-// revoked ones, and stores the creator subject of a key that has none
+// revoked ones, and stores the inferred subject of a key that has no subject
 // (secrets.Manager).
 type KeyLister interface {
 	ListAllKeysIncludingRevoked(ctx context.Context) ([]secrets.KeyInfo, error)
-	BackfillCreatorSubject(ctx context.Context, modelName, clientID, subject string) (string, error)
+	BackfillInferredSubject(ctx context.Context, modelName, clientID, subject string) (string, error)
 }
 
 // minRefreshInterval is the least time between two reads of the key store.
@@ -51,7 +51,7 @@ type KeyLister interface {
 // is what triggers one.
 const minRefreshInterval = time.Second
 
-// backfillTimeout bounds one write of a key's creator subject. The write
+// backfillTimeout bounds one write of a key's inferred subject. The write
 // runs apart from the lookup, which never waits for it.
 const backfillTimeout = 10 * time.Second
 
@@ -74,7 +74,7 @@ type Handler struct {
 	logger *slog.Logger
 
 	backfillMu sync.Mutex
-	// backfillNext holds, per client ID, when a backfill of its creator
+	// backfillNext holds, per client ID, when a backfill of its inferred
 	// subject may next start: the far future while one runs, backfillRetry
 	// after one failed.
 	backfillNext map[string]time.Time
@@ -133,7 +133,11 @@ func (h *Handler) owner(ctx context.Context, clientID string) (Owner, bool, erro
 	}
 	h.mu.Lock()
 	for _, k := range keys {
-		o := Owner{ClientID: k.ClientID, Subject: k.CreatorSubject, Username: k.Creator, Groups: k.CreatorGroups, modelName: k.ModelName}
+		subject := k.CreatorSubject
+		if subject == "" {
+			subject = k.InferredSubject
+		}
+		o := Owner{ClientID: k.ClientID, Subject: subject, Username: k.Creator, Groups: k.CreatorGroups, modelName: k.ModelName}
 		if prev, ok := h.owners[k.ClientID]; ok && o.Subject == "" {
 			// A read that started before a backfill was written: a key's
 			// subject, once known, is never taken away.
@@ -155,7 +159,8 @@ func (h *Handler) cached(clientID string) (Owner, bool) {
 
 // withRecord adds to o what the identity record holds for its creator: their
 // current groups and username, and, for a key minted before creator subjects
-// were stored, the subject of the person its creator's username names (Q59).
+// were stored and with no inferred subject yet, the subject of the person its
+// creator's username names (Q59).
 // The record changes as people come and go, so it is read for every lookup
 // and never kept in h.owners.
 func (h *Handler) withRecord(ctx context.Context, o Owner) (Owner, error) {
@@ -170,9 +175,15 @@ func (h *Handler) withRecord(ctx context.Context, o Owner) (Owner, error) {
 	if o.Subject != "" {
 		s, ok, err = h.names.Lookup(ctx, o.Subject)
 	} else {
-		s, ok, err = h.names.ByUsername(ctx, o.Username)
+		var n int
+		s, n, err = h.names.ByUsername(ctx, o.Username)
+		ok = n > 0
 		if ok {
 			o.Subject = s.Subject
+		}
+		if n == 1 {
+			// Only an unambiguous name: when several subjects carry it, the
+			// newest answers, but none is stored for good.
 			h.backfill(o)
 		}
 	}
@@ -190,11 +201,12 @@ func (h *Handler) withRecord(ctx context.Context, o Owner) (Owner, error) {
 }
 
 // backfill stores o.Subject, found in the identity record by o's username,
-// on o's key, so the key keeps its owner after the record drops them (the
-// record keeps people seen in the last RecordMaxAge). It runs apart from the
-// lookup, which answers from the record meanwhile; at most one runs per key,
-// and after a failure (logged at Warn) the key is not tried again for
-// backfillRetry. A success also fills the remembered owner, so later lookups
+// on o's key as its inferred subject (secrets.KeyInfo.InferredSubject, never
+// CreatorSubject, which the OpenMeter customer sync keys on), so the key
+// keeps its owner after the record drops them (the record keeps people seen
+// in the last RecordMaxAge). It runs apart from the lookup, which answers
+// from the record meanwhile; at most one runs per key, and after a failure
+// (logged at Warn) the key is not tried again for backfillRetry. A success also fills the remembered owner, so later lookups
 // use the stored subject.
 func (h *Handler) backfill(o Owner) {
 	if o.Subject == "" || o.modelName == "" {
@@ -214,24 +226,25 @@ func (h *Handler) backfill(o Owner) {
 		defer h.backfills.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), backfillTimeout)
 		defer cancel()
-		stored, err := h.keys.BackfillCreatorSubject(ctx, o.modelName, o.ClientID, o.Subject)
-		h.backfillMu.Lock()
+		stored, err := h.keys.BackfillInferredSubject(ctx, o.modelName, o.ClientID, o.Subject)
 		if err != nil {
+			h.backfillMu.Lock()
 			h.backfillNext[o.ClientID] = time.Now().Add(backfillRetry)
-		} else {
-			delete(h.backfillNext, o.ClientID)
-		}
-		h.backfillMu.Unlock()
-		if err != nil {
-			h.logger.Warn("storing a key's creator subject failed; answering its owner from the identity record", "clientId", o.ClientID, "error", err)
+			h.backfillMu.Unlock()
+			h.logger.Warn("storing a key's inferred subject failed; answering its owner from the identity record", "clientId", o.ClientID, "error", err)
 			return
 		}
+		// Fill the remembered owner before opening the gate, so a lookup let
+		// through by it already sees the stored subject.
 		h.mu.Lock()
 		if cur, ok := h.owners[o.ClientID]; ok && cur.Subject == "" {
 			cur.Subject = stored
 			h.owners[o.ClientID] = cur
 		}
 		h.mu.Unlock()
+		h.backfillMu.Lock()
+		delete(h.backfillNext, o.ClientID)
+		h.backfillMu.Unlock()
 	}()
 }
 
