@@ -9,10 +9,12 @@ GATEWAY_HOST_HTTPS_PORT ?= 48443
 # OpenMeter and the usage console (for benchmarking only; usage is not served).
 WITH_OPENMETER ?= 1
 
-# `make integration-up WITH_LIMITS=1` also turns spend limits on: the key
-# manager's limits API and the chart's limit checker on the model routes
-# (needs OpenMeter). 0 (the default) removes the checker again.
-WITH_LIMITS ?= 0
+# Spend limits (F16, F17): the key manager's limits API and the chart's limit
+# checker on the model routes. On by default whenever OpenMeter is, because
+# spend comes from it, so `make integration-up && make integration-test` runs
+# the whole tier. `make integration-up WITH_LIMITS=0` removes the checker
+# again; WITH_LIMITS=1 needs OpenMeter.
+WITH_LIMITS ?= $(WITH_OPENMETER)
 
 # `make integration-test FEATURES=F4,F8` runs only those features; empty runs the whole integration tier.
 FEATURES ?=
@@ -144,7 +146,7 @@ load-images: ## Load images into kind
 
 deploy: deploy-operator deploy-key-manager ## Deploy operator and key-manager in dev mode (base manifests; leaves Keycloak and the gateway/usage pieces of integration-up as they are)
 
-integration-up: ## Bring the cluster to the kind-dev profile the journey suite runs on (real auth, mock provider, access log, OpenMeter) and write llm-journeys/provision. WITH_OPENMETER=0 skips OpenMeter; WITH_LIMITS=1 adds spend limits
+integration-up: ## Bring the cluster to the kind-dev profile the journey suite runs on (real auth, mock provider, access log, OpenMeter) and write llm-journeys/provision. WITH_OPENMETER=0 skips OpenMeter; WITH_LIMITS=0 leaves out spend limits
 	CLUSTER_NAME=$(CLUSTER_NAME) WITH_OPENMETER=$(WITH_OPENMETER) WITH_LIMITS=$(WITH_LIMITS) GATEWAY_HOST_HTTP_PORT=$(GATEWAY_HOST_HTTP_PORT) GATEWAY_HOST_HTTPS_PORT=$(GATEWAY_HOST_HTTPS_PORT) ./integration-up.sh
 
 profile-check: ## Exit 0 when the kind-dev profile the journey suite needs is complete (runs preflight only; changes nothing)

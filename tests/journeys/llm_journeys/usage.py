@@ -49,6 +49,7 @@ EXEC_MARGIN = 60  # seconds kubectl exec may take beyond the probe's own timeout
 REQUESTS_METER = "llm_requests"
 TOKENS_METER = "llm_tokens"
 CUSTOMERS_PAGE_SIZE = 100
+TAG_GROUPS = ("subject", "surface", "agent", "instance")  # TagRow's fields; the meters' groupBy keys
 
 # The console's API (usage-console/server/internal/openmeter/server.go:36,
 # tenant "demo" from cmd/openmeter-api/main.go:43) and its fixed ranges
@@ -330,6 +331,12 @@ class OpenMeterUsage:
             tokens=self._meter_total(TOKENS_METER, by, key, since),
         )
 
+    def tag_rows(self, since: datetime) -> list[TagRow]:
+        """Requests recorded since `since`, by the subject they were billed to and their surface, agent and instance."""
+        _check_since(since)
+        path = f"/api/v1/meters/{REQUESTS_METER}/query"
+        return tag_rows(self._get(path, {"from": _rfc3339(since), "groupBy": list(TAG_GROUPS)}))
+
     def has_customer(self, user: str) -> bool:
         """True when OpenMeter has a customer named `user` (the key-manager's customer sync names them so)."""
         page = 1
@@ -342,6 +349,35 @@ class OpenMeterUsage:
             if not items or page * size >= body.get("totalCount", 0):
                 return False
             page += 1
+
+
+@dataclass(frozen=True)
+class TagRow:
+    """One row of a meter query grouped by who the event was billed to and its three tags; "" is untagged."""
+
+    subject: str
+    surface: str
+    agent: str
+    instance: str
+    value: int
+
+
+def tag_rows(body) -> list[TagRow]:
+    """The rows of an OpenMeter query grouped by subject, surface, agent and instance (null and absent are "").
+
+    The subject is the row's own `subject` field; the other three are in `groupBy`.
+    """
+    rows = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(rows, list):
+        raise RuntimeError(f"OpenMeter returned no data list: {str(body)[:300]}")
+    found = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("value"), (int, float)) or isinstance(row.get("value"), bool):
+            raise RuntimeError(f"OpenMeter returned a row without a value: {str(row)[:300]}")
+        group = row.get("groupBy") or {}
+        # OpenMeter answers the subject beside groupBy, not inside it (verified against v1.0.0-beta.234-nebari.1).
+        found.append(TagRow(row.get("subject") or "", *(group.get(k) or "" for k in TAG_GROUPS[1:]), round(row["value"])))
+    return found
 
 
 # --- the usage console ------------------------------------------------------------

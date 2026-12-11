@@ -517,7 +517,7 @@ def http_fake(respond: Callable[[Received], Reply], *, tls: tuple[Path, Path] | 
             self.end_headers()
             self.wfile.write(data)
 
-        do_GET = do_POST = do_DELETE = _any
+        do_GET = do_POST = do_PUT = do_DELETE = _any
 
         def log_message(self, *args):
             pass

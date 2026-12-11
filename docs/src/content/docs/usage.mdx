@@ -583,6 +583,45 @@ to the key manager. The chart passes `limits.adminGroups` to the page, which
 matches them against the person's groups in either name or path form. The
 server decides who may change limits, whatever the page shows.
 
+### What a person over their limit sees
+
+A request from a person whose spend this month has reached their limit gets
+`429` with the header `x-llm-limit: exceeded` and an OpenAI error body whose
+`type` is `spend_limit_exceeded`. There is no `Retry-After`: the limit resets
+on the first of the next month (UTC), or when an admin raises it. It is the
+same on the internal endpoint with the person's token and on the external
+endpoint with one of their API keys, for every model, and nobody else is
+affected. A model provider's own `429` carries no `x-llm-limit` header, so a
+client can tell the two apart. `GET /api/limits/me` on the key manager answers
+the person's spend, limit, where it comes from and the reset date.
+
+### When a limit is not enforced
+
+The checker decides from totals it keeps in memory and refreshes from OpenMeter
+every `limits.checker.spendRefresh` (30 seconds), never on the request. It lets
+a call through, and counts and logs it with a reason, when it cannot decide:
+
+- OpenMeter is unreachable. The checker keeps the last totals it read this
+  month, so a person who was under their limit still passes and one who was
+  over stays refused, however long the outage. A checker that starts during the
+  outage has no totals yet and lets everyone through (`spend_not_loaded`) until
+  its first successful read. The same holds at the start of a new month, until
+  the first read for that month succeeds.
+- The limits or an API key's owner cannot be read (`limits`, `owner_lookup`).
+- A call carries neither a person nor an API key (`no_subject`), or arrives on
+  a route that is not a model's (`no_route`).
+- The checker itself is down or answers slower than
+  `limits.checker.messageTimeout`: Envoy lets the call through
+  (`failOpen: true`).
+
+With `OTEL_*` set through `limits.checker.extraEnv`, the checker exports the
+counters `llm.limit.checks`, `llm.limit.refusals` and `llm.limit.fail_open`
+(attribute `reason`, one of the values above), the gauge `llm.limit.spend_age`
+(seconds since the last successful refresh; it climbs past the refresh interval
+during an OpenMeter outage) and one span per check. With no endpoint, or one
+that cannot be reached, it exports nothing and every check and request is
+unaffected.
+
 ## Uninstall and reinstall
 
 If the chart created the pack's namespace (`createNamespace: true`, the

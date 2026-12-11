@@ -95,3 +95,11 @@ tiers = ["integration", "journey"]
 [F15]
 title = "Gateway traces and the token metric reach the in-cluster collector, continue the caller's trace with session.id, and hold no message content"
 tiers = ["integration"]
+
+[F16]
+title = "A person over their monthly spend limit is refused with 429 on token and API-key paths while others pass; the checker failing open lets calls through"
+tiers = ["integration"]
+
+[F17]
+title = "Usage events carry surface, agent and instance only from a trusted client, and subject always"
+tiers = ["integration"]
