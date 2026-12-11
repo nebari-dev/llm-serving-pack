@@ -337,3 +337,31 @@ def test_gauge_max_is_none_without_a_point():
     points = checker.parse_number_points(METRICS)
     assert checker.gauge_max(points, checker.METRIC_SPEND_AGE) == 61.5
     assert checker.gauge_max(points, "llm.limit.nothing") is None
+
+
+def test_egress_blocked_deletes_its_policy_and_tolerates_one_already_gone():
+    from kubernetes import client as k8s
+    from kubernetes.client.rest import ApiException
+
+    from tests_lib.fakes import FakeNetworking, fake_cluster, make_target
+
+    class Networking(FakeNetworking):
+        def create_namespaced_network_policy(self, namespace, body):
+            self.policies[(namespace, body["metadata"]["name"])] = body["metadata"]["labels"]
+
+    deployment = k8s.V1Deployment(spec=k8s.V1DeploymentSpec(
+        selector=k8s.V1LabelSelector(match_labels={"app": "x"}), template=k8s.V1PodTemplateSpec()))
+    networking = Networking()
+    target = make_target(cluster=fake_cluster(networking=networking))
+    with checker.egress_blocked(target, "ns", deployment, ["10.0.0.1"]) as name:
+        assert ("ns", name) in networking.policies
+        assert name.startswith("journey-")
+    assert networking.policies == {}
+
+    with checker.egress_blocked(target, "ns", deployment, ["10.0.0.1"]) as name:
+        del networking.policies[("ns", name)]  # the session sweep got there first
+    networking.delete_errors = {}
+
+    with pytest.raises(ApiException):
+        with checker.egress_blocked(target, "ns", deployment, ["10.0.0.1"]) as name:
+            networking.delete_errors[name] = ApiException(status=500, reason="boom")

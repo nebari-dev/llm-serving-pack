@@ -495,6 +495,44 @@ def sweep_stale_probe_pods(target: Target, *, held: Collection[str] = (), timeou
     return result
 
 
+def networking_api(target: Target) -> client.NetworkingV1Api:
+    """The cluster's NetworkingV1Api: the one on the Cluster when it has one (the suite's fakes do), else a new one."""
+    return getattr(target.cluster, "networking", None) or client.NetworkingV1Api(target.cluster.core.api_client)
+
+
+def sweep_stale_network_policies(target: Target, *, held: Collection[str] = ()) -> SweepResult:
+    """Delete NetworkPolicies a crashed run left behind (F16's egress block), except those named in `held`.
+
+    Two guards: the test-journey label and the journey- prefix; a labelled
+    policy failing the second is reported as skipped. Never raises on a
+    failed delete; it is recorded in `failed`.
+    """
+    result = SweepResult()
+    api = networking_api(target)
+    try:
+        policies = api.list_namespaced_network_policy(
+            namespace=target.namespace, label_selector=f"{JOURNEY_LABEL}=true"
+        ).items
+    except ApiException as error:
+        result.failed.append(f"<listing network policies failed: {_describe(error)}>")
+        return result
+    for policy in policies:
+        name = policy.metadata.name
+        if name in held:
+            continue
+        if not name.startswith(JOURNEY_PREFIX):
+            result.skipped.append(f"NetworkPolicy/{name}")
+            continue
+        try:
+            api.delete_namespaced_network_policy(name=name, namespace=target.namespace)
+        except ApiException as error:
+            if error.status != NOT_FOUND:
+                result.failed.append(f"NetworkPolicy/{name}: {_describe(error)}")
+                continue
+        result.deleted.append(f"NetworkPolicy/{name}")
+    return result
+
+
 def held_by_release_state(path: Path) -> tuple[frozenset[str], frozenset[str]]:
     """(model names, usernames) an F13 state file holds; empty when there is no file (R6-F9).
 
@@ -523,7 +561,7 @@ class _HoldingKeycloak:
 
 def sweep_leftovers(target: Target, state_path: Path | None = None, *, timeout: float = DELETE_TIMEOUT,
                     interval: float = POLL_INTERVAL) -> dict[str, SweepResult]:
-    """The session sweep: stale journey models, probe pods, scratch users and team groups, sparing what the F13 state file holds.
+    """The session sweep: stale journey models, probe pods, network policies, scratch users and team groups, sparing what the F13 state file holds.
 
     `state_path` is the --state path, else DEFAULT_STATE_PATH.
     """
@@ -535,6 +573,8 @@ def sweep_leftovers(target: Target, state_path: Path | None = None, *, timeout: 
         # Probe pods take their names from new_model_name, like models, so the F13 held names spare them too:
         # nothing an F13 state file names is removed before the after stage, whatever kind it is.
         "probe pods": sweep_stale_probe_pods(target, held=held_models, timeout=timeout, interval=interval),
+        # F16's egress block; its names (journey-block-*) are no F13 state's.
+        "network policies": sweep_stale_network_policies(target),
         "users": sweep_scratch_users(_HoldingKeycloak(target.keycloak, held_users)),
         # F10's scratch team groups; no F13 state names a group.
         "groups": sweep_scratch_groups(KeycloakGroups(target.keycloak)),

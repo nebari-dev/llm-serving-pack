@@ -412,8 +412,33 @@ def record_data(
     }
 
 
-def fake_cluster(core=None, custom=None):
-    return Cluster(core=core or FakeCore(), custom=custom or FakeCustom())
+class FakeNetworking:
+    """NetworkPolicies by (namespace, name) -> labels; only the calls the sweep and checker.egress_blocked make."""
+
+    def __init__(self, policies=None):
+        self.policies = dict(policies or {})
+        self.delete_errors: dict[str, Exception] = {}
+
+    def list_namespaced_network_policy(self, namespace, label_selector=""):
+        items = [
+            client.V1NetworkPolicy(metadata=client.V1ObjectMeta(name=name, namespace=ns, labels=labels))
+            for (ns, name), labels in sorted(self.policies.items())
+            if ns == namespace and selector_matches(label_selector, labels)
+        ]
+        return client.V1NetworkPolicyList(items=items)
+
+    def delete_namespaced_network_policy(self, name, namespace):
+        if name in self.delete_errors:
+            raise self.delete_errors[name]
+        if (namespace, name) not in self.policies:
+            raise not_found()
+        del self.policies[(namespace, name)]
+
+
+def fake_cluster(core=None, custom=None, networking=None):
+    cluster = Cluster(core=core or FakeCore(), custom=custom or FakeCustom())
+    cluster.networking = networking or FakeNetworking()  # not a Cluster field: models.networking_api reads it when present
+    return cluster
 
 
 def make_target(**overrides) -> Target:

@@ -39,10 +39,12 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from kubernetes import client
+from kubernetes.client.rest import ApiException
 
 from llm_journeys import tracing
 from llm_journeys.operator import STRATEGIC_MERGE, _rollout_state
-from llm_journeys.target import Target
+from llm_journeys.models import networking_api
+from llm_journeys.target import NOT_FOUND, Target
 
 log = logging.getLogger(__name__)
 
@@ -295,9 +297,13 @@ def egress_blocked(target: Target, namespace: str, deployment, blocked: Sequence
     name = f"journey-block-{uuid.uuid4().hex[:8]}"
     body = egress_block_policy(name, labels, blocked)
     body["metadata"]["labels"] = {"nebari.dev/test-journey": "true"}
-    api = client.NetworkingV1Api(target.cluster.core.api_client)
+    api = networking_api(target)
     api.create_namespaced_network_policy(namespace=namespace, body=body)
     try:
         yield name
     finally:
-        api.delete_namespaced_network_policy(name=name, namespace=namespace)
+        try:
+            api.delete_namespaced_network_policy(name=name, namespace=namespace)
+        except ApiException as error:
+            if error.status != NOT_FOUND:  # the session sweep may have removed it first
+                raise

@@ -94,6 +94,11 @@ spec:
           enabled: true
         openmeter:
           enabled: true
+          # The meters also group by surface, agent, instance and subject
+          # (F17 reads them); on an upgrade, this turns it on and runs the
+          # meters hook Job.
+          meters:
+            tagDimensions: true
           setup:
             image:
               tag: "%%IMAGE_TAG%%"

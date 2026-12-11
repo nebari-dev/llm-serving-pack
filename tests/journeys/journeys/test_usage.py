@@ -497,7 +497,6 @@ def test_large_body_http1(target, forgery, api_key):
 # call's event, sent first, has landed too if it ever will.
 
 TAG_SURFACE, TAG_AGENT, TAG_INSTANCE = "x-llm-usage-surface", "x-llm-usage-agent", "x-llm-usage-instance"
-COLLECTOR_CONTAINER = "collector"
 TAG_TIMEOUT = USAGE_TIMEOUT
 
 
@@ -559,7 +558,7 @@ def collector_trusts(target, tagging):
     """
     apps = client.AppsV1Api(target.cluster.core.api_client)
     deployment = checker.named(apps, target.namespace, checker.COLLECTOR_SUFFIX)
-    return lambda entries: checker.env_changed(apps, target.namespace, deployment.metadata.name, COLLECTOR_CONTAINER,
+    return lambda entries: checker.env_changed(apps, target.namespace, deployment.metadata.name, checker.COLLECTOR_CONTAINER,
                                                {"LLM_TRUSTED_CLIENTS": json.dumps(entries)})
 
 
@@ -567,17 +566,23 @@ def collector_trusts(target, tagging):
 @pytest.mark.integration
 def test_trusted_client_tags_land_in_the_event(tagging, collector_trusts):
     instance, bad = _instance(), "bad instance!"
+    # Read inside the block: the events must land while the collector still trusts the client.
     with collector_trusts([limits.trusted_entry(tagging.claims)]):
         assert tagging.internal(_tags("app", "pi", instance))() == 200
         # A value outside [A-Za-z0-9._:/-] is dropped on its own: the other tags and the event stay.
         assert tagging.internal(_tags("chat", "pi", bad))() == 200
-    [row] = _wait_for_row(tagging.source, tagging.since, lambda r: r.instance == instance, "the trusted client's tags")
-    assert (row.subject, row.surface, row.agent) == (tagging.sub, "app", "pi")
-    [dropped] = _wait_for_row(tagging.source, tagging.since,
-                              lambda r: r.subject == tagging.sub and r.surface == "chat" and r.agent == "pi",
-                              "a call with one bad tag value")
-    assert dropped.instance == "", f"the bad instance value was kept: {dropped}"
-    assert not [r for r in tagging.source.tag_rows(tagging.since) if r.instance == bad]
+        [row] = _wait_for_row(tagging.source, tagging.since, lambda r: r.instance == instance,
+                              "the trusted client's tags")
+        assert (row.subject, row.surface, row.agent) == (tagging.sub, "app", "pi")
+        [dropped] = _wait_for_row(tagging.source, tagging.since,
+                                  lambda r: r.subject == tagging.sub and r.surface == "chat" and r.agent == "pi",
+                                  "a call with one bad tag value")
+        assert dropped.instance == "", f"the bad instance value was kept: {dropped}"
+        assert not [r for r in tagging.source.tag_rows(tagging.since) if r.instance == bad]
+
+
+def _untagged(rows: list[usage.TagRow], sub: str) -> int:
+    return sum(r.value for r in rows if r.subject == sub and (r.surface, r.agent, r.instance) == ("", "", ""))
 
 
 @pytest.mark.feature("F17")
@@ -585,18 +590,25 @@ def test_trusted_client_tags_land_in_the_event(tagging, collector_trusts):
 def test_forged_tags_from_an_untrusted_client_are_dropped(tagging, collector_trusts):
     forged, control = _instance(), _instance()
     # No client is trusted: the member's token tags are as good as a stranger's. Tags on an
-    # API-key request are never read either, whoever the key's owner is.
+    # API-key request are never read either, whoever the key's owner is. The warm-up's two
+    # calls and these two are all billed to the member with no tags: at least 4 such events
+    # (a warm-up that needed retries can add more, so the count is a floor).
     with collector_trusts([]):
         assert tagging.internal(_tags("job", "forged-agent", forged))() == 200
         assert tagging.external(_tags("job", "forged-agent", forged))() == 200
+        # Leave the block only once the events have landed, so the collector still distrusts the
+        # client when it handles them.
+        deadline = time.monotonic() + TAG_TIMEOUT
+        while _untagged(tagging.source.tag_rows(tagging.since), tagging.sub) < 4:
+            assert time.monotonic() < deadline, "the forged calls' untagged events never landed"
+            time.sleep(POLL)
     with collector_trusts([limits.trusted_entry(tagging.claims)]):
         assert tagging.internal(_tags("app", "pi", control))() == 200
-    rows = _wait_for_row(tagging.source, tagging.since, lambda r: r.instance == control, "the trusted control call")
+        rows = _wait_for_row(tagging.source, tagging.since, lambda r: r.instance == control,
+                             "the trusted control call")
     assert rows[0].subject == tagging.sub
 
     seen = tagging.source.tag_rows(tagging.since)
     kept = [r for r in seen if r.instance == forged or r.agent == "forged-agent"]
     assert not kept, f"forged tags reached an event: {kept}"
-    # The two forged calls are still billed, to the member, with no tags (subject always).
-    untagged = [r for r in seen if r.subject == tagging.sub and (r.surface, r.agent, r.instance) == ("", "", "")]
-    assert sum(r.value for r in untagged) >= 4, f"the warm-up and the two forged calls: {untagged}"
+    assert _untagged(seen, tagging.sub) >= 4
