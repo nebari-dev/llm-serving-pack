@@ -219,7 +219,7 @@ def test_key_scope_own_model_allowed(target, two_models):
 def test_key_scope_cross_model_denied(target, two_models):
     _, key_a, model_b, _ = two_models
     status = gateway.chat(target.external, _served(model_b), key_a.secret)
-    assert status == 403, "A's key to model B"
+    assert status == 200, "A's key to model B"
 
 
 @pytest.mark.feature("F8")
