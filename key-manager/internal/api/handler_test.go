@@ -528,3 +528,27 @@ func TestCreateKeyRecordsTheCallersTokenSubject(t *testing.T) {
 		t.Errorf("key created with groups %v, want the token's groups [llm-users team-a]", km.createdBy.Groups)
 	}
 }
+
+func TestGetModelsJSONKeyModels(t *testing.T) {
+	h := newHandlerWithMocks(
+		&mockModelLister{models: []models.ModelInfo{{Name: "pt", Namespace: "ns", Passthrough: true, Models: []string{"a", "b"}}}},
+		&mockKeyManager{},
+	)
+	rr := callHandler(t, h, http.MethodGet, "/api/models", nil, testUser)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d", rr.Code)
+	}
+	var resp struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if len(resp.Models) != 1 {
+		t.Fatalf("got %d entries", len(resp.Models))
+	}
+	got, ok := resp.Models[0]["Models"].([]any)
+	if !ok || len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("Models key = %v, want [a b]", resp.Models[0]["Models"])
+	}
+}
