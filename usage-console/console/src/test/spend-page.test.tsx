@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import App from '@/App'
 import { spendCsv } from '@/lib/csv'
-import type { SpendView } from '@/data/catalog'
+import { session, type SpendView } from '@/data/catalog'
+import { spendDims } from '@/pages/spend-data'
 
 // Api-shaped data: the server sends untagged usage as id "" with an empty label.
 const view: SpendView = {
@@ -87,5 +88,41 @@ describe('Spend page with api-shaped untagged usage', () => {
     expect(names).toEqual(['spend-team-24h-filtered.csv'])
     click.mockRestore()
     void urls
+  })
+})
+
+// The server says whether its meters have the tag dimensions (GET /session
+// features.tagDimensions); the mock session has them on.
+describe('Spend page by tag dimensions', () => {
+  afterEach(() => {
+    session.features = { tagDimensions: true }
+  })
+
+  it('with them on, offers the tag filters and groupings', async () => {
+    await open('/spend?by=agent&view=breakdown&surface=chat')
+    expect(screen.getByRole('toolbar', { name: 'Spend filters' })).toBeTruthy()
+    expect(screen.getByRole('table', { name: /spend by agent/i })).toBeTruthy()
+    expect(document.body.textContent).toContain('Whole tenant, not filtered.')
+  })
+
+  it('with them off, renders as before them: no filters, no tag groupings, and a URL naming them changes nothing', async () => {
+    session.features = { tagDimensions: false }
+    expect(spendDims('api', false).map((d) => d.value)).toEqual(['team', 'person', 'project', 'key', 'model', 'provider'])
+    await open('/spend?by=surface&view=breakdown&surface=chat&user=a')
+    expect(screen.queryByRole('toolbar', { name: 'Spend filters' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: /filter/i })).toBeNull()
+    expect(screen.getByRole('table', { name: /spend by team/i })).toBeTruthy()
+    expect(document.body.textContent).not.toContain('Whole tenant, not filtered.')
+    cleanup()
+
+    const names: string[] = []
+    URL.createObjectURL = () => 'blob:x'
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      names.push(this.download)
+    })
+    await open('/spend?surface=chat')
+    fireEvent.click(screen.getByRole('button', { name: /export csv/i }))
+    expect(names).toEqual(['spend-team-24h.csv'])
+    click.mockRestore()
   })
 })

@@ -11,14 +11,14 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsIndicator, TabsList, TabsPanel, TabsTab } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { dataMode, type SpendRow, type SpendView } from '@/data/catalog'
+import { dataMode, type SpendRow, type SpendView, tagDimensionsOn } from '@/data/catalog'
 import { downloadText, spendCsv } from '@/lib/csv'
 import { int, money, unpricedNote } from '@/lib/format'
-import { groupName, hasTagFilter, type TagDim, tagDims, tagFiltersOf } from '@/lib/tags'
+import { groupName, hasTagFilter, noTagFilters, type TagDim, tagDims, tagFiltersOf } from '@/lib/tags'
 import { cn } from '@/lib/utils'
 import { rangeLabel, type TimeRange, useApp } from '@/state/app-state'
 import { useLive } from '@/state/live'
-import { costPerRequest, type Dim, dims, mockSpendView, spendPath, trafficHref } from './spend-data'
+import { costPerRequest, currentDims, type Dim, mockSpendView, spendPath, trafficHref } from './spend-data'
 
 // Spend. Two modes on one screen (trend / breakdown), every cell drills
 // through to the filtered traffic view, and projections always carry their
@@ -51,6 +51,7 @@ function tagDimsKey(params: URLSearchParams) {
 }
 
 function DimSelect({ value, onChange, label }: { value: Dim; onChange: (d: Dim) => void; label: string }) {
+  const dims = currentDims()
   return (
     <label className="flex items-center gap-2 text-sm">
       <span className="text-muted-foreground">{label}</span>
@@ -86,7 +87,9 @@ export function SpendPage() {
   // The grouping, the tab and the filters live in the URL, so a view can be shared and the back button keeps it.
   const [params, setParams] = useSearchParams()
   const mode: 'trend' | 'breakdown' = params.get('view') === 'breakdown' ? 'breakdown' : 'trend'
-  const dim: Dim = dims.find((d) => d.value === params.get('by'))?.value ?? 'team'
+  // Without the meters' tag dimensions there are no tag groupings or filters: a shared URL naming them shows the page as it was before them.
+  const tags = tagDimensionsOn()
+  const dim: Dim = currentDims().find((d) => d.value === params.get('by'))?.value ?? 'team'
   const setParam = (name: string, value: string | null) => {
     const next = new URLSearchParams(params)
     if (value === null) next.delete(name)
@@ -96,7 +99,7 @@ export function SpendPage() {
   const setMode = (m: 'trend' | 'breakdown') => setParam('view', m === 'trend' ? null : m)
   const setDim = (d: Dim) => setParam('by', d === 'team' ? null : d)
   const filterKey = tagDimsKey(params)
-  const filters = useMemo(() => tagFiltersOf(params), [filterKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const filters = useMemo(() => (tags ? tagFiltersOf(params) : noTagFilters()), [filterKey, tags]) // eslint-disable-line react-hooks/exhaustive-deps
   const filtered = hasTagFilter(filters)
   const setFilter = (d: TagDim, values: string[]) => {
     const next = new URLSearchParams(params)
@@ -204,23 +207,25 @@ export function SpendPage() {
             </TabsList>
             <DimSelect label={mode === 'trend' ? 'Stack by' : 'Group by'} value={dim} onChange={setDim} />
           </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2" role="toolbar" aria-label="Spend filters">
-            <span className="text-xs text-muted-foreground">Filter</span>
-            <TagFilterControls values={filters} onChange={setFilter} />
-            {filtered && (
-              <Button
-                variant="link"
-                size="xs"
-                onClick={() => {
-                  const next = new URLSearchParams(params)
-                  for (const d of tagDims) next.delete(d)
-                  setParams(next, { replace: true })
-                }}
-              >
-                Clear filters
-              </Button>
-            )}
-          </div>
+          {tags && (
+            <div className="mt-3 flex flex-wrap items-center gap-2" role="toolbar" aria-label="Spend filters">
+              <span className="text-xs text-muted-foreground">Filter</span>
+              <TagFilterControls values={filters} onChange={setFilter} />
+              {filtered && (
+                <Button
+                  variant="link"
+                  size="xs"
+                  onClick={() => {
+                    const next = new URLSearchParams(params)
+                    for (const d of tagDims) next.delete(d)
+                    setParams(next, { replace: true })
+                  }}
+                >
+                  Clear filters
+                </Button>
+              )}
+            </div>
+          )}
 
           <TabsPanel value="trend" className="flex flex-col gap-4">
             {loaded ? <TrendChart view={view} dim={dim} /> : <Skeleton shape="block" className="h-[252px]" />}
@@ -361,7 +366,7 @@ function BreakdownTable({ rows, dim, onDrill }: { rows: SpendRow[]; dim: Dim; on
       </span>
     </TableHead>
   )
-  const dimLabel = dims.find((d) => d.value === dim)?.label ?? dim
+  const dimLabel = currentDims().find((d) => d.value === dim)?.label ?? dim
 
   return (
     <Table aria-label={`Spend by ${dimLabel.toLowerCase()}`}>

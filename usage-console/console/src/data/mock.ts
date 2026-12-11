@@ -393,6 +393,8 @@ export interface Session {
   /** dev: no sign-in, so nothing to sign out of; oidc: people sign in with Keycloak at the gateway, and signOutUrl is its logout path. */
   auth: { mode: 'dev' | 'oidc'; signOutUrl?: string }
   versions: { controlPlane: string }
+  /** Optional parts of the API. tagDimensions: Spend groups by surface, agent and instance, the tag and user filters apply, and receipts carry their tags. Absent from an older server: off. */
+  features?: { tagDimensions?: boolean }
 }
 
 export const session: Session = {
@@ -401,6 +403,7 @@ export const session: Session = {
   actor: { email: 'priya@acme.dev', name: 'Priya Shah', roles: ['admin'] },
   auth: { mode: 'oidc', signOutUrl: '/logout' },
   versions: { controlPlane: '0.1' },
+  features: { tagDimensions: true },
 }
 
 // Overview numbers for a range against the span before it (GET /summary).

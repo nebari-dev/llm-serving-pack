@@ -506,8 +506,10 @@ read-only: everyone who reaches it is a viewer. It is the Stargate gateway
 console (`usage-console/console`) on `openmeter-api`
 (`usage-console/server/cmd/openmeter-api`), cut down to the pages above. A
 receipt shows its request at today's price, so receipts add up to the spend
-totals. Spend can also be grouped by surface, agent or instance, and both Spend
-and Traffic filter by surface, agent, instance and user: filters in the same
+totals. With `openmeter.meters.tagDimensions: true`, Spend can also be grouped
+by surface, agent or instance, both Spend and Traffic filter by surface,
+agent, instance and user, and a receipt shows its tags (or "Source:
+untagged"); with it off the console shows none of these. Filters in the same
 box match any of their values, and different boxes must all match. Usage with
 no tag, including usage from before tags existed, shows as "untagged". The
 month to date and the projection always cover the whole tenant, so they do not
