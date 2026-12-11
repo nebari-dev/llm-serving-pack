@@ -1,0 +1,20 @@
+{{- if .Values.limits.enabled }}
+{{- $name := include "nebari-llm-serving.limitCheckerName" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "nebari-llm-serving.operatorNamespace" . }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+    - name: grpc
+      port: 9002
+      targetPort: grpc
+      # gRPC over cleartext HTTP/2 (Envoy Gateway uses HTTP/2 for an
+      # external processor whatever this says).
+      appProtocol: kubernetes.io/h2c
+{{- end }}

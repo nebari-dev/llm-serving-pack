@@ -23,6 +23,10 @@
 #     OTEL_METRIC_EXPORT_INTERVAL=5000
 #   - OpenMeter and the usage console (the openmeter subchart), unless
 #     WITH_OPENMETER=0, which removes them and records them as skipped
+#   - with WITH_LIMITS=1 (needs OpenMeter): spend limits, the key manager's
+#     limits API (manifests/limits) and the chart's limit checker with its
+#     EnvoyExtensionPolicy on the model routes, at debug log level;
+#     WITH_LIMITS=0 (the default) removes the checker again
 #
 # The provisioning record is written right after the images are loaded, before
 # anything is deployed, so it exists whatever happens later. Any failure before
@@ -35,6 +39,7 @@ cd "$(dirname "$0")"
 
 CLUSTER_NAME="${CLUSTER_NAME:-llm-serving-test}"
 WITH_OPENMETER="${WITH_OPENMETER:-1}"
+WITH_LIMITS="${WITH_LIMITS:-0}"
 GATEWAY_HOST_HTTP_PORT="${GATEWAY_HOST_HTTP_PORT:-48080}"
 GATEWAY_HOST_HTTPS_PORT="${GATEWAY_HOST_HTTPS_PORT:-48443}"
 WAIT_TIMEOUT="${WAIT_TIMEOUT:-300s}"
@@ -68,6 +73,16 @@ case "$WITH_OPENMETER" in
   0|1) ;;
   *) echo "ERROR: WITH_OPENMETER must be 0 or 1, got '$WITH_OPENMETER'" >&2; exit 2 ;;
 esac
+case "$WITH_LIMITS" in
+  0|1) ;;
+  *) echo "ERROR: WITH_LIMITS must be 0 or 1, got '$WITH_LIMITS'" >&2; exit 2 ;;
+esac
+if [[ "$WITH_LIMITS" == 1 && "$WITH_OPENMETER" != 1 ]]; then
+  echo "ERROR: WITH_LIMITS=1 needs OpenMeter (spend comes from it); drop WITH_OPENMETER=0" >&2
+  exit 2
+fi
+# The limit checker as the chart names it with fullnameOverride=llm-operator.
+CHECKER=llm-operator-limit-checker
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -101,6 +116,9 @@ if [[ "$WITH_OPENMETER" == 1 ]]; then
     "app.kubernetes.io/instance=${OM_RELEASE},app.kubernetes.io/component=bootstrap|openmeter-setup:dev"
   )
 fi
+if [[ "$WITH_LIMITS" == 1 ]]; then
+  IMAGES+=("app=${CHECKER}|limit-checker:dev")
+fi
 step "building and loading images: $(printf '%s ' "${IMAGES[@]#*|}")"
 make build-images >/dev/null
 make load-images >/dev/null
@@ -108,6 +126,10 @@ if [[ "$WITH_OPENMETER" == 1 ]]; then
   docker build -q -f ../openmeter-setup/Dockerfile -t openmeter-setup:dev .. >/dev/null
   docker build -q -f ../usage-console/Dockerfile -t usage-console:dev .. >/dev/null
   kind load docker-image openmeter-setup:dev usage-console:dev --name "$CLUSTER_NAME" >/dev/null
+fi
+if [[ "$WITH_LIMITS" == 1 ]]; then
+  docker build -q -f ../limit-checker/Dockerfile -t limit-checker:dev .. >/dev/null
+  kind load docker-image limit-checker:dev --name "$CLUSTER_NAME" >/dev/null
 fi
 
 # What the node holds for each image after `kind load`: containerd's id and
@@ -173,14 +195,16 @@ for p in json.load(sys.stdin)["items"]:
 }
 
 # --- 3. Keycloak, operator and key-manager (the integration overlay) ----------
-step "applying the profile: Keycloak, operator and key-manager (manifests/integration)"
+PROFILE_OVERLAY=manifests/integration
+[[ "$WITH_LIMITS" == 1 ]] && PROFILE_OVERLAY=manifests/limits
+step "applying the profile: Keycloak, operator and key-manager ($PROFILE_OVERLAY)"
 # What `make deploy-keycloak` and `make deploy-operator` apply besides the
 # Deployments the overlay carries.
 $KUBECTL create namespace keycloak --dry-run=client -o yaml | $KUBECTL apply -f - >/dev/null
 $KUBECTL create configmap keycloak-realm-import -n keycloak \
   --from-file=realm-nebari.json=keycloak/realm-nebari.json \
   --dry-run=client -o yaml | $KUBECTL apply -f - >/dev/null
-kustomize_apply manifests/integration
+kustomize_apply "$PROFILE_OVERLAY"
 $KUBECTL apply -f manifests/cert-manager-config.yaml >/dev/null
 $KUBECTL apply -f manifests/webhook.yaml >/dev/null
 $KUBECTL -n keycloak rollout status deploy/keycloak --timeout=240s >/dev/null
@@ -269,6 +293,39 @@ else
   step "WITH_OPENMETER=0: OpenMeter and the usage console skipped (usage metering is not served)"
 fi
 
+# --- 6a. spend limits: the limit checker from the chart ------------------------------
+# Its Deployment, Service, PDB, RBAC, NetworkPolicy and EnvoyExtensionPolicy,
+# as a limits.enabled install renders them, with the image built above, debug
+# logging (each check logs the route and the header names, never values) and
+# the dev key-owner lookup Service (manifests/limit-checker-dev-patch.yaml).
+mkdir -p "$WORK/checker"
+CHECKER_TEMPLATES=()
+for t in deployment service pdb serviceaccount role rolebinding networkpolicy extensionpolicy; do
+  CHECKER_TEMPLATES+=(-s "templates/limit-checker-$t.yaml")
+done
+$HELM template dev ../charts/nebari-llm-serving -n "$NS" "${CHECKER_TEMPLATES[@]}" \
+  --set fullnameOverride=llm-operator --set global.namespace="$NS" --set platform.baseDomain=local \
+  --set auth.oidc.issuerURL=unused --set keyManager.nebariApp.enabled=false --set frontend.enabled=false \
+  --set usage.enabled=true --set usage.openmeter.url="$OPENMETER_URL" --set limits.enabled=true \
+  --set limits.checker.image.repository=limit-checker --set limits.checker.image.tag=dev \
+  --set limits.checker.image.pullPolicy=IfNotPresent --set limits.checker.logLevel=debug \
+  > "$WORK/checker/checker.yaml"
+cat > "$WORK/checker/kustomization.yaml" <<EOF
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources: [checker.yaml]
+patches: [{path: $PWD/manifests/limit-checker-dev-patch.yaml}]
+EOF
+if [[ "$WITH_LIMITS" == 1 ]]; then
+  step "deploying the limit checker and its EnvoyExtensionPolicy from the chart"
+  kustomize_apply "$WORK/checker"
+  restart_if_stale "$NS" "$CHECKER" "app=${CHECKER}"
+elif $KUBECTL -n "$NS" get deploy "$CHECKER" >/dev/null 2>&1; then
+  step "WITH_LIMITS=0: removing the limit checker and its EnvoyExtensionPolicy"
+  kubectl kustomize --load-restrictor=LoadRestrictionsNone "$WORK/checker" \
+    | $KUBECTL delete --ignore-not-found -f - >/dev/null
+fi
+
 # --- 6b. gateway tracing: the collector and the extproc env (#315) ------------------
 # A collector named like NIC's (monitoring/opentelemetry-collector) that logs
 # what it gets, and the AI Gateway chart's extProc env from the published
@@ -301,6 +358,9 @@ wait_for "keycloak" $KUBECTL -n keycloak rollout status deploy/keycloak --timeou
 for d in llm-operator llm-key-manager mock-provider llm-operator-usage-collector; do
   wait_for "$d" $KUBECTL -n "$NS" rollout status "deploy/$d" --timeout="$WAIT_TIMEOUT"
 done
+if [[ "$WITH_LIMITS" == 1 ]]; then
+  wait_for "$CHECKER" $KUBECTL -n "$NS" rollout status "deploy/$CHECKER" --timeout="$WAIT_TIMEOUT"
+fi
 if [[ "$WITH_OPENMETER" == 1 ]]; then
   for w in $($KUBECTL -n "$OM_NS" get deploy,statefulset -o name); do
     wait_for "$OM_NS/$w" $KUBECTL -n "$OM_NS" rollout status "$w" --timeout="$WAIT_TIMEOUT"

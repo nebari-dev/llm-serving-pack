@@ -125,6 +125,29 @@ See [Usage metering](/usage/) for the whole pipeline.
 | `usage.collector.resources` | requests `20m`/`64Mi`, limit `256Mi` | Collector resources. |
 | `usage.collector.networkPolicy.enabled` | `true` | Admit only the gateway namespaces to the collector's unauthenticated OTLP port. |
 
+### Spend limits
+
+Per-person monthly spend limits in USD. Off by default: no limit is enforced and the key manager's limits API (`/api/limits/...`) answers 404. When on, admins set a default, per-group and per-person limit through that API, and the limit checker runs in front of every model route on both endpoints: a person whose spend this calendar month (UTC) has reached their limit gets 429 with the header `x-llm-limit: exceeded` and an OpenAI error body of `type: "spend_limit_exceeded"`, on every model. A checker that is down, slow or can't decide lets the call through.
+
+The chart refuses to render `limits.enabled: true` without `usage.enabled: true` (spend comes from the usage meters, and only with usage metering on does the operator remove caller-sent identity headers, which the checker reads), without an OpenMeter (`openmeter.enabled` or `usage.openmeter.url`), or without the key manager. Usage OpenMeter can't price costs $0 and never counts toward a limit: check that every model resource has a priced feature, and that no `PassthroughModel` with `catchAll: true` routes model IDs without a price. The install notes repeat this.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `limits.enabled` | `false` | Enforce spend limits and serve the limits API. |
+| `limits.adminGroups` | `[llm-usage-admins]` | Groups whose members may read and change everyone's limits, compared in `auth.oidc.groupsClaimForm`. Empty means the default. |
+| `limits.checker.image.repository` | `ghcr.io/nebari-dev/llm-serving-pack/limit-checker` | Limit checker image. |
+| `limits.checker.image.tag` | `latest` | Floating on `main`; pinned to a build at release time. |
+| `limits.checker.image.pullPolicy` | `Always` | Image pull policy. |
+| `limits.checker.replicas` | `2` | Checker replicas. A PodDisruptionBudget keeps at least one during a drain. |
+| `limits.checker.messageTimeout` | `200ms` | How long Envoy waits for the checker before letting the call through. The checker gets the same value and gives its key-owner lookup three quarters of it. At least `20ms`, at most `1h`. |
+| `limits.checker.spendRefresh` | `30s` | How often the checker reads the month's spend from OpenMeter, in the background. A limit takes effect up to this long after spend reaches it. |
+| `limits.checker.ownerTTL` | `5m` | How long the checker reuses an API key's owner (subject and groups). |
+| `limits.checker.ownerNegativeTTL` | `10s` | How long it reuses "unknown key" or "no owner". |
+| `limits.checker.logLevel` | `info` | `debug`, `info`, `warn` or `error`. At `debug` each check logs the route and the request's header names, never their values. |
+| `limits.checker.resources` | requests `20m`/`32Mi`, limit `128Mi` | Checker resources. |
+
+The checker takes no `OTEL_*` settings from the chart; with none it exports no telemetry. See [Extending the gateway](/extending-the-gateway/#the-shipped-limit-checker) for how it attaches to the model routes.
+
 ### Bundled OpenMeter
 
 The `openmeter` values configure the `nebari-openmeter` subchart; every key under `openmeter` is the subchart's (`charts/nebari-llm-serving/charts/nebari-openmeter/values.yaml`). The ones you set most:

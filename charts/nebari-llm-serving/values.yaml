@@ -307,7 +307,9 @@ usage:
 # anyone signed in reads their own spend and limit. The limits are kept in the
 # ConfigMap <fullname>-limits in the pack's namespace. Spend comes from
 # OpenMeter, so limits need usage.enabled and an OpenMeter (bundled, or
-# usage.openmeter.url).
+# usage.openmeter.url); the chart refuses to render without them, or without
+# the key manager. When on, the limit checker below runs in front of every
+# model route on both endpoints and answers 429 to a person over their limit.
 limits:
   enabled: false
   # adminGroups - who may read and change everyone's limits. Compared with
@@ -316,6 +318,40 @@ limits:
   # list means the default, llm-usage-admins.
   adminGroups:
     - llm-usage-admins
+  # checker - the limit checker: an Envoy external processor (ext_proc) that
+  # an EnvoyExtensionPolicy puts on every model HTTPRoute in the pack's
+  # namespace. It reads each call's request headers only and fails open: a
+  # checker that is down, slow or cannot decide lets the call through.
+  checker:
+    image:
+      repository: ghcr.io/nebari-dev/llm-serving-pack/limit-checker
+      # Floating on main; pinned to a build sha at release time (see cicd-and-releasing).
+      tag: "latest"
+      pullPolicy: Always
+    # Two replicas and a PodDisruptionBudget (minAvailable 1), so a drain
+    # never leaves the routes with no checker.
+    replicas: 2
+    # messageTimeout - how long Envoy waits for the checker's answer before it
+    # lets the call through. The checker gets the same value and times out
+    # its own key-owner lookup at three quarters of it. Envoy's format: a
+    # number and h, m, s or ms (for example 200ms); at least 20ms, at most 1h.
+    messageTimeout: 200ms
+    # spendRefresh - how often the checker reads everyone's spend for the
+    # month from OpenMeter (never on the request path), so a limit takes
+    # effect up to this long after the spend reaches it. At least 1s.
+    spendRefresh: 30s
+    # ownerTTL - how long the checker reuses the owner of an API key (their
+    # subject and groups) before asking the key manager again. At least 1s.
+    ownerTTL: 5m
+    # ownerNegativeTTL - how long it reuses "unknown key" or "no owner". At
+    # least 1s.
+    ownerNegativeTTL: 10s
+    # logLevel - debug, info, warn or error. At debug each check logs the
+    # route and the request's header names, never their values.
+    logLevel: info
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {memory: 128Mi}
 
 # frontend - the React SPA served by its own nginx image. nginx serves the
 # static assets, renders /config.json (Keycloak settings) from the values below,

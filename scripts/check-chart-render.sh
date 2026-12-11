@@ -15,6 +15,16 @@
 # keys to the stored meters takes them from its own env, not the release's
 # config ConfigMap, and carries pod labels the API's NetworkPolicy admits.
 #
+# And guards the limit checker (spec P11, P12, C5; Q53, Q64): with
+# limits.enabled its EnvoyExtensionPolicy selects the pack namespace's model
+# HTTPRoutes by label, sends request headers and the route name only, fails
+# open with the messageTimeout the checker is given; the checker gets the
+# settings the key manager and collector use, two replicas, a PDB, a Role on
+# the limits ConfigMap only, and the NetworkPolicies it needs; the render
+# fails naming limits.enabled without usage metering, an OpenMeter or the key
+# manager; the install notes carry the unpriced-model warnings. With limits
+# off none of it renders.
+#
 # Needs helm and yq (mikefarah v4), no cluster, no network. Exits 0 on
 # success; exits 1 and says what is wrong on failure.
 set -euo pipefail
@@ -180,5 +190,187 @@ else
   echo "FAIL: $HOOK_JOB's pod labels $pod_labels match no podSelector of the $API_POLICY NetworkPolicy" >&2
   fail=1
 fi
+
+# --- Limit checker (spec P11, P12, C5; Q53, Q64) --------------------------------
+# With limits.enabled the chart runs the checker in front of every model route
+# of the pack's namespace, fail-open, with two replicas and a PDB, and refuses
+# to render without usage metering and an OpenMeter. With limits off (the
+# default) none of its resources render.
+NS="nebari-llm-serving-system"
+FULL="nebari-llm-serving"
+CHECKER="$FULL-limit-checker"
+KEY_MANAGER="$FULL-key-manager"
+LIMITS_CM="$FULL-limits"
+
+cat > "$WORK/values-limits.yaml" <<YAML
+usage:
+  enabled: true
+limits:
+  enabled: true
+  checker:
+    messageTimeout: 250ms
+YAML
+render limits "$WORK/values-limits.yaml"
+R="$WORK/render-limits.yaml"
+
+expect() { # expect NAME GOT WANT
+  if [ "$2" = "$3" ]; then
+    echo "PASS: $1"
+  else
+    echo "FAIL: $1: got [$2], want [$3]" >&2
+    fail=1
+  fi
+}
+# obj KIND NAME [FILE]: the rendered object of that kind and name, as one JSON line.
+obj() { yq -o json -I0 'select(.kind == "'"$1"'" and .metadata.name == "'"$2"'")' "${3:-$R}"; }
+# count FILE YQ-CONDITION: how many rendered objects meet the condition.
+count() { yq -o json -I0 'select('"$2"')' "$1" | grep -c . || true; }
+# env_of FILE DEPLOYMENT VAR: the value of VAR on that Deployment's first container.
+env_of() { yq 'select(.kind == "Deployment" and .metadata.name == "'"$2"'") | .spec.template.spec.containers[0].env[] | select(.name == "'"$3"'") | .value' "$1"; }
+
+# Limits off (the default and the usage-on render above): nothing of the checker.
+for f in "$WORK/render-unset.yaml" "$WORK/render-set.yaml"; do
+  expect "limits off: no limit-checker object in $(basename "$f")" \
+    "$(count "$f" '.metadata.name == "'"$CHECKER"'" or .kind == "EnvoyExtensionPolicy" or .kind == "PodDisruptionBudget"')" "0"
+done
+
+POLICY="$(obj EnvoyExtensionPolicy "$CHECKER")"
+expect "policy: in the pack's namespace" "$(jq -r '.metadata.namespace' <<<"$POLICY")" "$NS"
+# C5: selects HTTPRoutes by the operator's label, in its own namespace only
+# (no namespaces.from, so no route of another namespace and no ReferenceGrant).
+expect "policy: targets HTTPRoutes by the C1 label only, in its own namespace" \
+  "$(jq -c '.spec | {targetRefs, targetRef, targetSelectors}' <<<"$POLICY")" \
+  '{"targetRefs":null,"targetRef":null,"targetSelectors":[{"group":"gateway.networking.k8s.io","kind":"HTTPRoute","matchLabels":{"app.kubernetes.io/managed-by":"nebari-llm-operator"}}]}'
+expect "policy: one external processor" "$(jq '.spec.extProc | length' <<<"$POLICY")" "1"
+# C5: processingMode.request must be present or Envoy Gateway sends nothing;
+# request headers only (no body), no response phase; the route name is sent
+# so the checker can tell the -internal from the -external route.
+expect "policy: request headers with xds.route_name, no body, no response" \
+  "$(jq -c '.spec.extProc[0].processingMode' <<<"$POLICY")" '{"request":{"attributes":["xds.route_name"]}}'
+expect "policy: failOpen true" "$(jq -c '.spec.extProc[0].failOpen' <<<"$POLICY")" "true"
+expect "policy: messageTimeout from limits.checker.messageTimeout" "$(jq -r '.spec.extProc[0].messageTimeout' <<<"$POLICY")" "250ms"
+expect "policy: backend is the checker Service's grpc port" \
+  "$(jq -c '.spec.extProc[0].backendRefs' <<<"$POLICY")" '[{"name":"'"$CHECKER"'","port":9002}]'
+expect "ReferenceGrant: none (routes and checker share the policy's namespace)" \
+  "$(count "$R" '.kind == "ReferenceGrant"')" "0"
+
+DEPLOY="$(obj Deployment "$CHECKER")"
+expect "checker: two replicas" "$(jq '.spec.replicas' <<<"$DEPLOY")" "2"
+expect "checker: image follows the pack's pattern" "$(jq -r '.spec.template.spec.containers[0].image' <<<"$DEPLOY")" \
+  "ghcr.io/nebari-dev/llm-serving-pack/limit-checker:latest"
+expect "checker: LLM_EXTPROC_MESSAGE_TIMEOUT equals the policy's messageTimeout" \
+  "$(env_of "$R" "$CHECKER" LLM_EXTPROC_MESSAGE_TIMEOUT)/$(jq -r '.spec.extProc[0].messageTimeout' <<<"$POLICY")" "250ms/250ms"
+expect "checker: LLM_LIMITS_CONFIGMAP is the key manager's" \
+  "$(env_of "$R" "$CHECKER" LLM_LIMITS_CONFIGMAP)/$(env_of "$R" "$KEY_MANAGER" LLM_LIMITS_CONFIGMAP)" "$LIMITS_CM/$LIMITS_CM"
+expect "checker: LLM_LIMITS_NAMESPACE is the key manager's namespace" \
+  "$(jq -c '.spec.template.spec.containers[0].env[] | select(.name == "LLM_LIMITS_NAMESPACE")' <<<"$DEPLOY")" \
+  '{"name":"LLM_LIMITS_NAMESPACE","value":"'"$NS"'"}'
+expect "checker: LLM_OPENMETER_URL is the key manager's" \
+  "$(env_of "$R" "$CHECKER" LLM_OPENMETER_URL)" "$(env_of "$R" "$KEY_MANAGER" LLM_OPENMETER_URL)"
+expect "checker: LLM_KEY_OWNERS_URL is the collector's key-owner lookup" \
+  "$(env_of "$R" "$CHECKER" LLM_KEY_OWNERS_URL)" "$(env_of "$R" "$FULL-usage-collector" KEY_OWNER_URL)"
+expect "checker: LLM_OIDC_GROUPS_CLAIM_FORM is the key manager's" \
+  "$(env_of "$R" "$CHECKER" LLM_OIDC_GROUPS_CLAIM_FORM)" "$(env_of "$R" "$KEY_MANAGER" LLM_OIDC_GROUPS_CLAIM_FORM)"
+expect "checker: spend refresh and owner TTL defaults" \
+  "$(env_of "$R" "$CHECKER" LLM_SPEND_REFRESH)/$(env_of "$R" "$CHECKER" LLM_OWNER_TTL)/$(env_of "$R" "$CHECKER" LLM_OWNER_NEGATIVE_TTL)" "30s/5m/10s"
+expect "checker: no OTEL_* variable by default" \
+  "$(jq -r '[.spec.template.spec.containers[0].env[].name | select(startswith("OTEL_"))] | length' <<<"$DEPLOY")" "0"
+expect "checker: no OpenMeter token without usage.openmeter.existingSecret" \
+  "$(env_of "$R" "$CHECKER" LLM_OPENMETER_TOKEN)" ""
+expect "checker: pod carries the OpenMeter client label" \
+  "$(jq -r '.spec.template.metadata.labels["llm.nebari.dev/openmeter-client"]' <<<"$DEPLOY")" "true"
+expect "checker: grpc 9002 and health 8081 ports" \
+  "$(jq -c '[.spec.template.spec.containers[0].ports[] | {name, containerPort}]' <<<"$DEPLOY")" \
+  '[{"name":"grpc","containerPort":9002},{"name":"health","containerPort":8081}]'
+
+render limits-token "$WORK/values-limits.yaml" <(printf 'usage:\n  openmeter:\n    existingSecret: om-token\n')
+expect "checker: OpenMeter token from usage.openmeter.existingSecret" \
+  "$(jq -r '.spec.template.spec.containers[0].env[] | select(.name == "LLM_OPENMETER_TOKEN") | .valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key' <<<"$(obj Deployment "$CHECKER" "$WORK/render-limits-token.yaml")")" \
+  "om-token/token"
+
+# Its pod is admitted to OpenMeter's API by the subchart's policy.
+pod_labels="$(jq -c '.spec.template.metadata.labels' <<<"$DEPLOY")"
+admitted=""
+while read -r sel; do
+  if [ -n "$sel" ] && [ "$(jq -n --argjson s "$sel" --argjson l "$pod_labels" '$s | to_entries | all(.value == $l[.key])')" = "true" ]; then
+    admitted=yes
+  fi
+done < <(yq -o json -I0 'select(.kind == "NetworkPolicy" and .metadata.name == "'"$API_POLICY"'") | .spec.ingress[].from[].podSelector.matchLabels | select(. != null)' "$R")
+expect "checker: pod admitted by the $API_POLICY NetworkPolicy" "$admitted" "yes"
+
+SVC="$(obj Service "$CHECKER")"
+expect "Service: grpc port 9002 to the checker pods" \
+  "$(jq -c '{sel: .spec.selector, ports: [.spec.ports[] | {name, port, targetPort}]}' <<<"$SVC")" \
+  '{"sel":{"app":"'"$CHECKER"'"},"ports":[{"name":"grpc","port":9002,"targetPort":"grpc"}]}'
+
+PDB="$(obj PodDisruptionBudget "$CHECKER")"
+expect "PDB: minAvailable 1 over the checker pods" \
+  "$(jq -c '{min: .spec.minAvailable, sel: .spec.selector.matchLabels}' <<<"$PDB")" '{"min":1,"sel":{"app":"'"$CHECKER"'"}}'
+
+# RBAC: get, list and watch on the one limits ConfigMap, nothing else (its
+# watch uses a metadata.name field selector, which resourceNames admits).
+expect "Role: only get/list/watch on the limits ConfigMap" \
+  "$(jq -c '.rules' <<<"$(obj Role "$CHECKER")")" \
+  '[{"apiGroups":[""],"resources":["configmaps"],"resourceNames":["'"$LIMITS_CM"'"],"verbs":["get","list","watch"]}]'
+expect "RoleBinding: the Role to the checker's ServiceAccount" \
+  "$(jq -c '{role: .roleRef.name, sa: [.subjects[] | .kind + "/" + .namespace + "/" + .name]}' <<<"$(obj RoleBinding "$CHECKER")")" \
+  '{"role":"'"$CHECKER"'","sa":["ServiceAccount/'"$NS"'/'"$CHECKER"'"]}'
+expect "Deployment: runs as the checker's ServiceAccount" \
+  "$(jq -r '.spec.template.spec.serviceAccountName' <<<"$DEPLOY")" "$CHECKER"
+
+# NetworkPolicies: the gateway reaches the checker's grpc port; the probes its
+# health port; the key manager's key-owners port admits the checker.
+expect "NetworkPolicy: gateway namespaces to grpc, anyone to health" \
+  "$(jq -c '{sel: .spec.podSelector.matchLabels, ingress: .spec.ingress}' <<<"$(obj NetworkPolicy "$CHECKER")")" \
+  '{"sel":{"app":"'"$CHECKER"'"},"ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}}}],"ports":[{"port":"grpc","protocol":"TCP"}]},{"ports":[{"port":"health","protocol":"TCP"}]}]}'
+expect "key-owners NetworkPolicy admits the collector and the checker" \
+  "$(jq -c '[.spec.ingress[] | select(.ports[0].port == "key-owners") | .from[].podSelector.matchLabels.app]' <<<"$(obj NetworkPolicy "$FULL-key-owners")")" \
+  '["'"$FULL"'-usage-collector","'"$CHECKER"'"]'
+render usage <(printf 'usage:\n  enabled: true\n')
+expect "limits off: key-owners NetworkPolicy admits only the collector" \
+  "$(jq -c '[.spec.ingress[] | select(.ports[0].port == "key-owners") | .from[].podSelector.matchLabels.app]' <<<"$(obj NetworkPolicy "$FULL-key-owners" "$WORK/render-usage.yaml")")" \
+  '["'"$FULL"'-usage-collector"]'
+expect "limits off, usage on: no limit-checker object" \
+  "$(count "$WORK/render-usage.yaml" '.metadata.name == "'"$CHECKER"'" or .kind == "EnvoyExtensionPolicy" or .kind == "PodDisruptionBudget"')" "0"
+
+# Guards (Q53): limits need usage metering (which also makes the operator
+# remove caller-sent identity headers) and an OpenMeter, and the key manager.
+guard() { # guard NAME --set ...: the render fails and names limits.enabled
+  local name="$1"; shift
+  local out
+  if out="$(helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" --set limits.enabled=true "$@" 2>&1)"; then
+    echo "FAIL: guard $name: the render succeeded" >&2; fail=1
+  elif grep -q 'limits.enabled' <<<"$out"; then
+    echo "PASS: guard $name"
+  else
+    echo "FAIL: guard $name: the error does not name limits.enabled: $out" >&2; fail=1
+  fi
+}
+guard "limits without usage.enabled" --set usage.enabled=false
+guard "limits without an OpenMeter" --set usage.enabled=true --set openmeter.enabled=false
+guard "limits without the key manager" --set usage.enabled=true --set keyManager.enabled=false --set keyManager.nebariApp.enabled=false
+
+# Install notes (Q64): with limits on, the unpriced-model and catchAll
+# warnings; the empty-modelResources warning only when the list is empty.
+# helm template does not render NOTES.txt and helm install --dry-run needs a
+# cluster, so a copy of the chart renders it through tpl as one YAML string.
+cp -r "$CHART" "$WORK/notes-chart"
+cp "$CHART/templates/NOTES.txt" "$WORK/notes-chart/files/notes-copy.txt"
+printf 'notes: {{ tpl (.Files.Get "files/notes-copy.txt") . | toJson }}\n' > "$WORK/notes-chart/templates/notes-render.yaml"
+notes() { # notes FILE...: NOTES.txt as an install with those values renders it
+  local args=(-f "$WORK/base.yaml")
+  for f in "$@"; do args+=(-f "$f"); done
+  helm template nebari-llm-serving "$WORK/notes-chart" --namespace "$NS" "${args[@]}" \
+    -s templates/notes-render.yaml | yq '.notes'
+}
+notes "$WORK/values-limits.yaml" > "$WORK/notes-limits.txt"
+notes "$WORK/values-limits.yaml" <(printf 'openmeter:\n  modelResources: []\n') > "$WORK/notes-empty.txt"
+notes > "$WORK/notes-off.txt"
+has() { grep -q -F "$2" "$1" && echo yes || echo no; }
+expect "notes: limits on names unpriced model resources" "$(has "$WORK/notes-limits.txt" "no priced feature")" "yes"
+expect "notes: limits on names catchAll passthroughs" "$(has "$WORK/notes-limits.txt" "catchAll")" "yes"
+expect "notes: limits on, modelResources set: no empty-list warning" "$(has "$WORK/notes-limits.txt" "openmeter.modelResources is empty")" "no"
+expect "notes: limits on, modelResources empty: the empty-list warning" "$(has "$WORK/notes-empty.txt" "openmeter.modelResources is empty")" "yes"
+expect "notes: limits off: no limits warning" "$(has "$WORK/notes-off.txt" "catchAll")" "no"
 
 exit $fail

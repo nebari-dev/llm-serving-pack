@@ -1,0 +1,17 @@
+{{- if .Values.limits.enabled }}
+{{- $name := include "nebari-llm-serving.limitCheckerName" . }}
+# A drain keeps one checker serving. With none the policy fails open, so
+# limits would not be enforced, but calls would still go through.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "nebari-llm-serving.operatorNamespace" . }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: {{ $name }}
+{{- end }}

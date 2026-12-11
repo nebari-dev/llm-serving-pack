@@ -1,0 +1,34 @@
+{{- if .Values.limits.enabled }}
+{{- $name := include "nebari-llm-serving.limitCheckerName" . }}
+# Only the gateway's proxies call the checker's gRPC port. Its health port
+# answers the kubelet's probes and says nothing else. Always rendered with
+# limits.enabled. The checker's own calls are admitted where they arrive:
+# OpenMeter's API by the openmeter-client pod label, the key manager's
+# key-owner lookup by key-manager-networkpolicy.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "nebari-llm-serving.operatorNamespace" . }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- range (list .Values.platform.gateway.external.namespace .Values.platform.gateway.internal.namespace | uniq) }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+      ports:
+        - port: grpc
+          protocol: TCP
+    - ports:
+        - port: health
+          protocol: TCP
+{{- end }}
