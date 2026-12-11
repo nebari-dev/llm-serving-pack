@@ -162,6 +162,9 @@ func receiptFrom(e Event) model.Receipt {
 		Backend:        str(d["model_resource"]),
 		Status:         status,
 		Verdict:        verdictOf(status, str(d["usage_reported"])),
+		Surface:        str(d["surface"]),
+		Agent:          str(d["agent"]),
+		Instance:       str(d["instance"]),
 	}
 	switch r.Verdict {
 	case "throttled":

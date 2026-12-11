@@ -34,6 +34,9 @@ var spendDims = map[string]string{
 	"model":    "model",
 	"project":  "model_resource",
 	"provider": "provider",
+	"surface":  "surface",
+	"agent":    "agent",
+	"instance": "instance",
 }
 
 func (s *Server) spend(r *http.Request) (any, error) {

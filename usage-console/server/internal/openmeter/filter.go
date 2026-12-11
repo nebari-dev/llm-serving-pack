@@ -12,8 +12,8 @@ import (
 // dimension, every named dimension, and the receipt time in [since, before)
 // (epoch ms; 0 leaves that end open).
 type receiptFilter struct {
-	key, team, project, model, verdict []string
-	since, before                      int64
+	key, team, project, model, verdict, surface, agent, instance []string
+	since, before                                                int64
 }
 
 func filterOf(q url.Values) receiptFilter {
@@ -23,22 +23,24 @@ func filterOf(q url.Values) receiptFilter {
 	}
 	return receiptFilter{
 		key: q["key"], team: q["team"], project: q["project"], model: q["model"], verdict: q["verdict"],
+		surface: q["surface"], agent: q["agent"], instance: q["instance"],
 		since: ms("since"), before: ms("before"),
 	}
 }
 
 // fields is what a filter compares, for a receipt or a meter row.
 type fields struct {
-	key, team, project, model, verdict string
+	key, team, project, model, verdict, surface, agent, instance string
 }
 
 func (f receiptFilter) match(v fields) bool {
 	in := func(vals []string, v string) bool { return len(vals) == 0 || slices.Contains(vals, v) }
-	return in(f.key, v.key) && in(f.team, v.team) && in(f.project, v.project) && in(f.model, v.model) && in(f.verdict, v.verdict)
+	return in(f.key, v.key) && in(f.team, v.team) && in(f.project, v.project) && in(f.model, v.model) && in(f.verdict, v.verdict) &&
+		in(f.surface, v.surface) && in(f.agent, v.agent) && in(f.instance, v.instance)
 }
 
 func (f receiptFilter) matchReceipt(r model.Receipt) bool {
-	return f.match(fields{key: r.KeyID, team: r.Team, project: r.ProjectID, model: r.ResolvedModel, verdict: r.Verdict})
+	return f.match(fields{key: r.KeyID, team: r.Team, project: r.ProjectID, model: r.ResolvedModel, verdict: r.Verdict, surface: r.Surface, agent: r.Agent, instance: r.Instance})
 }
 
 // inWindow says where ms falls: before the window (older than since), in
