@@ -48,10 +48,19 @@ any filter runs:
 - `x-auth-user`
 - `x-auth-subject`
 - `x-auth-groups`
+- `x-auth-client`
+- `x-auth-audience`
 
 Authentication then sets them: `x-llm-client-id` from the verified API key on
 the external endpoint, and the `x-auth-*` headers from the verified token on
 the internal endpoint. A filter that runs after authentication may trust them.
+
+`x-auth-client` is the token's `azp` claim (the client it was issued to) and
+`x-auth-audience` its `aud` claim. Envoy writes a string claim as it is and a
+list claim as base64-encoded JSON, so a token whose `aud` is a list such as
+`["tapas", "account"]` gives `x-auth-audience: WyJ0YXBhcyIsImFjY291bnQiXQ==`.
+`x-auth-groups` is always a list and arrives the same way. A header is left
+out when the token has no such claim.
 
 ## C3: Usage events carry the request ID
 
@@ -109,3 +118,41 @@ them again when you upgrade either:
   `openmeter.networkPolicy.apiClientNamespaces`. OpenMeter's API has no
   authentication, and that value admits every pod in the namespace, so use a
   namespace that holds only your OpenMeter clients.
+
+## The shipped limit checker
+
+With `limits.enabled` the pack ships one such processor itself: the limit
+checker (see [Spend limits](/configuration/#spend-limits)). It is built on
+C1 and C2 and follows the notes above:
+
+- **Attachment.** One `EnvoyExtensionPolicy` in the pack's namespace selects
+  the model routes with the C1 label, so it covers every model on both
+  endpoints, including models created later, and no route outside that
+  namespace.
+- **Request headers only.** It sets `processingMode.request` with the
+  attribute `xds.route_name` and no body or response phase. Envoy Gateway
+  sends a processor nothing when `processingMode` is left out, so a policy of
+  your own must set it too. The route name says which endpoint a call came
+  through: on `<model>-internal` the checker limits the person named by
+  `x-auth-subject` and `x-auth-groups`, on `<model>-external` the owner of the
+  API key in `x-llm-client-id` (C2). It never reads or changes the body.
+- **After Envoy AI Gateway's processor, after authentication.** It sees calls
+  that authorization then denies; a person over their limit gets 429 on every
+  model, including one they may not use.
+- **It refuses with 429**, so the usage collector still records an
+  `llm.request` event for the refused call.
+- **`failOpen: true`, two replicas and a PodDisruptionBudget.** A checker
+  that is down, slower than `limits.checker.messageTimeout` or unable to
+  decide lets the call through, so its availability never becomes the
+  models'.
+- **OpenMeter and the key manager.** Its pods carry the label the bundled
+  OpenMeter's policy admits, and the key manager's key-owner lookup admits
+  them. It reads spend in the background, never on a request.
+
+**With limits on, the model routes have no room for another
+`EnvoyExtensionPolicy`.** Envoy Gateway attaches only one such policy to an
+`HTTPRoute`: the oldest wins, and a second one that selects the same route
+reports `Conflicted` for it and does nothing there. A policy that targets the
+whole Gateway does not apply to a route that has its own policy either. So an
+external processor of your own and the limit checker can't both run on the
+model routes; turn `limits.enabled` off to use your own.

@@ -1,0 +1,42 @@
+{{- if .Values.limits.enabled }}
+{{- $name := include "nebari-llm-serving.limitCheckerName" . }}
+# Puts the limit checker in front of every model route (contract P11; spec
+# C5, Envoy Gateway v1.9.1). The operator labels each model's AIGatewayRoute
+# app.kubernetes.io/managed-by: nebari-llm-operator and Envoy AI Gateway
+# copies the labels onto the HTTPRoute it generates, for LLMModels and
+# PassthroughModels alike, on both endpoints (<model>-internal and
+# <model>-external). With no namespaces in the selector only HTTPRoutes in
+# this namespace match, which is where the operator's webhook keeps every
+# model, so no route someone else names or labels elsewhere is picked up, and
+# no ReferenceGrant is needed (routes, policy and checker share the namespace).
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ include "nebari-llm-serving.operatorNamespace" . }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+spec:
+  targetSelectors:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      matchLabels:
+        app.kubernetes.io/managed-by: nebari-llm-operator
+  extProc:
+    - backendRefs:
+        - name: {{ $name }}
+          port: 9002
+      # Request headers only: with processingMode absent Envoy Gateway sends
+      # the processor nothing, so request must be present. No body and no
+      # response phase. The route name tells the checker which endpoint the
+      # call came through: a token caller on -internal, an API key on
+      # -external; a call without it is let through (no_route).
+      processingMode:
+        request:
+          attributes:
+            - xds.route_name
+      # A checker that is down, slow or misconfigured lets calls through.
+      failOpen: true
+      # The checker gets the same value as LLM_EXTPROC_MESSAGE_TIMEOUT.
+      messageTimeout: {{ .Values.limits.checker.messageTimeout | quote }}
+{{- end }}

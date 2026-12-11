@@ -16,8 +16,9 @@ spec:
       labels:
         app: {{ include "nebari-llm-serving.fullname" . }}-key-manager
         {{- include "nebari-llm-serving.selectorLabels" . | nindent 8 }}
-        {{- if .Values.usage.enabled }}
-        # Admitted by the bundled OpenMeter's network policy (customer sync).
+        {{- if or .Values.usage.enabled .Values.limits.enabled }}
+        # Admitted by the bundled OpenMeter's network policy (customer sync,
+        # and the limits API's spend).
         llm.nebari.dev/openmeter-client: "true"
         {{- end }}
     spec:
@@ -48,6 +49,24 @@ spec:
               value: {{ .Values.auth.oidc.groupsClaimForm | quote }}
             - name: LLM_LISTEN_ADDR
               value: ":8080"
+            {{- if or .Values.usage.enabled .Values.limits.enabled }}
+            # Each person's current groups and username, recorded from the
+            # tokens the key manager sees (contract P17), in its own namespace.
+            # Only with usage.enabled or limits.enabled: the key-owner lookup
+            # and the limits API are its readers.
+            - name: LLM_IDENTITIES_CONFIGMAP
+              value: {{ printf "%s-identities" (include "nebari-llm-serving.fullname" .) | quote }}
+            {{- end }}
+            {{- if .Values.limits.enabled }}
+            # Spend limits (contracts P8, P9): the limits API is served only
+            # when limits.enabled; the limits live in <fullname>-limits.
+            - name: LLM_LIMITS_ENABLED
+              value: "true"
+            - name: LLM_LIMITS_ADMIN_GROUPS
+              value: {{ .Values.limits.adminGroups | default list | join "," | quote }}
+            - name: LLM_LIMITS_CONFIGMAP
+              value: {{ printf "%s-limits" (include "nebari-llm-serving.fullname" .) | quote }}
+            {{- end }}
             {{- if not .Values.keyManager.devMode.enabled }}
             # Model B: the key-manager validates the SPA's bearer token against
             # Keycloak's JWKS. LLM_KEYCLOAK_URL is the URL used to fetch JWKS
@@ -68,6 +87,12 @@ spec:
             - name: LLM_KEYCLOAK_SPA_CLIENT_ID
               value: {{ .Values.frontend.keycloak.clientId | default (printf "%s-%s-key-manager-spa" (include "nebari-llm-serving.operatorNamespace" .) (include "nebari-llm-serving.fullname" .)) | quote }}
             {{- end }}
+            {{- with .Values.auth.trustedClients }}
+            # Further clients (auth.trustedClients) whose tokens are accepted, by
+            # azp and aud together, on the model list and limits routes only.
+            - name: LLM_TRUSTED_CLIENTS
+              value: {{ . | toJson | quote }}
+            {{- end }}
             {{- end }}
             {{- if .Values.keyManager.auditInterval }}
             - name: LLM_AUDIT_INTERVAL
@@ -83,12 +108,19 @@ spec:
             - name: LLM_INTERNAL_LISTEN_ADDR
               value: ":{{ .Values.usage.keyOwnerLookup.port }}"
             {{- end }}
-            {{- if and .Values.usage.enabled .Values.usage.customerSync.enabled }}
-            # Attach API keys to their creators' OpenMeter customers.
+            {{- if and .Values.usage.enabled (or .Values.usage.customerSync.enabled .Values.limits.enabled) }}
+            # Attach API keys to their creators' OpenMeter customers, and read
+            # each person's spend for the limits API.
             - name: LLM_OPENMETER_URL
               value: {{ include "nebari-llm-serving.openmeterURL" . | quote }}
+            {{- if .Values.usage.customerSync.enabled }}
             - name: LLM_OPENMETER_SYNC_INTERVAL
               value: {{ .Values.usage.customerSync.interval | quote }}
+            {{- else }}
+            # The URL is here for the limits API only.
+            - name: LLM_OPENMETER_CUSTOMER_SYNC
+              value: "false"
+            {{- end }}
             {{- if .Values.usage.openmeter.existingSecret }}
             - name: LLM_OPENMETER_TOKEN
               valueFrom:
@@ -107,6 +139,10 @@ spec:
               value: {{ .Values.keyManager.devMode.user | quote }}
             - name: LLM_DEV_GROUPS
               value: {{ .Values.keyManager.devMode.groups | join "," | quote }}
+            {{- end }}
+            {{- with .Values.keyManager.extraEnv }}
+            # keyManager.extraEnv, for example OTEL_* to export telemetry.
+            {{- toYaml . | nindent 12 }}
             {{- end }}
           # Probes hit the unauthenticated /healthz, which reports only that the
           # process is serving HTTP - it does not gate on the JWKS validator being

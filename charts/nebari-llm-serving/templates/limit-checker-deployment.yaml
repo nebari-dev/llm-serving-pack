@@ -1,0 +1,113 @@
+{{- if .Values.limits.enabled }}
+{{- $name := include "nebari-llm-serving.limitCheckerName" . }}
+{{- $ns := include "nebari-llm-serving.operatorNamespace" . }}
+{{- $c := .Values.limits.checker }}
+# Limit checker (contract P11): the Envoy external processor the
+# EnvoyExtensionPolicy (limit-checker-extensionpolicy.yaml) puts on every
+# model route. It decides from each call's request headers whether the
+# caller is over their monthly spend limit, and answers 429 when they are.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+spec:
+  replicas: {{ $c.replicas }}
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+        {{- include "nebari-llm-serving.selectorLabels" . | nindent 8 }}
+        # Admitted by the bundled OpenMeter's network policy: the checker
+        # reads everyone's spend for the month from OpenMeter's API.
+        llm.nebari.dev/openmeter-client: "true"
+    spec:
+      serviceAccountName: {{ $name }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: limit-checker
+          image: {{ $c.image.repository }}:{{ $c.image.tag }}
+          imagePullPolicy: {{ $c.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - name: grpc
+              containerPort: 9002
+            - name: health
+              containerPort: 8081
+          env:
+            - name: LLM_LISTEN_ADDR
+              value: ":9002"
+            - name: LLM_HEALTH_ADDR
+              value: ":8081"
+            - name: LLM_LOG_LEVEL
+              value: {{ $c.logLevel | quote }}
+            # The limits the key manager writes (contract P9): the same
+            # ConfigMap as its LLM_LIMITS_CONFIGMAP, in its namespace.
+            - name: LLM_LIMITS_NAMESPACE
+              value: {{ $ns | quote }}
+            - name: LLM_LIMITS_CONFIGMAP
+              value: {{ printf "%s-limits" (include "nebari-llm-serving.fullname" .) | quote }}
+            # The key manager's key-owner lookup (contract P13), the Service
+            # the usage collector also calls (key-manager-key-owners-service.yaml).
+            - name: LLM_KEY_OWNERS_URL
+              value: "http://{{ include "nebari-llm-serving.fullname" . }}-usage-collector-key-owners.{{ $ns }}.svc:{{ .Values.usage.keyOwnerLookup.port }}"
+            - name: LLM_OPENMETER_URL
+              value: {{ include "nebari-llm-serving.openmeterURL" . | quote }}
+            {{- if .Values.usage.openmeter.existingSecret }}
+            - name: LLM_OPENMETER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.usage.openmeter.existingSecret }}
+                  key: token
+            {{- end }}
+            # Group limits are matched in the form the key manager uses.
+            - name: LLM_OIDC_GROUPS_CLAIM_FORM
+              value: {{ .Values.auth.oidc.groupsClaimForm | quote }}
+            # Must equal the EnvoyExtensionPolicy's messageTimeout: both come
+            # from limits.checker.messageTimeout.
+            - name: LLM_EXTPROC_MESSAGE_TIMEOUT
+              value: {{ $c.messageTimeout | quote }}
+            - name: LLM_SPEND_REFRESH
+              value: {{ $c.spendRefresh | quote }}
+            - name: LLM_OWNER_TTL
+              value: {{ $c.ownerTTL | quote }}
+            - name: LLM_OWNER_NEGATIVE_TTL
+              value: {{ $c.ownerNegativeTTL | quote }}
+            {{- with $c.extraEnv }}
+            # limits.checker.extraEnv, for example OTEL_* to export telemetry.
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          # /healthz and /readyz answer 200 once the process serves; a
+          # checker that cannot decide fails each call open instead.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+{{- end }}

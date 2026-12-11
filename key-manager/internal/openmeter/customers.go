@@ -188,7 +188,9 @@ func (s *CustomerSync) Sync(ctx context.Context) error {
 	for _, k := range keys {
 		if k.CreatorSubject == "" {
 			// Minted before creator subjects were recorded. A customer keyed
-			// by username could later belong to someone else, so leave it out.
+			// by username could later belong to someone else, so leave it out,
+			// also when the key-owner lookup has stored an InferredSubject:
+			// that was found by username too.
 			skipped++
 			continue
 		}

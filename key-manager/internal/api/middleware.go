@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
@@ -23,7 +25,10 @@ type UserInfo struct {
 
 type contextKey string
 
-const userContextKey contextKey = "user"
+const (
+	userContextKey    contextKey = "user"
+	trustedContextKey contextKey = "trusted-client"
+)
 
 // UserFromContext extracts the UserInfo from the request context.
 // Returns nil, false if no user has been set.
@@ -32,12 +37,59 @@ func UserFromContext(ctx context.Context) (*UserInfo, bool) {
 	return user, ok && user != nil
 }
 
+// TrustedClientFromContext returns the trusted client (oidc.Config.Trusted)
+// whose token authenticated the request, if it was one's. Such a request may
+// reach only the routes trustedRoute allows.
+func TrustedClientFromContext(ctx context.Context) (oidc.TrustedClient, bool) {
+	tc, ok := ctx.Value(trustedContextKey).(oidc.TrustedClient)
+	return tc, ok
+}
+
+// TrustedClassifier tells whether verified claims were accepted as a trusted
+// client's (oidc.Config.Trusted). *oidc.Validator implements it; a
+// TokenValidator that does not has no trusted clients.
+type TrustedClassifier interface {
+	AcceptedAsTrusted(claims map[string]interface{}) (oidc.TrustedClient, bool)
+}
+
+// trustedRoutes are the only method and path pairs a trusted client's token
+// may call (P14): the model list, the caller's own limit, and the limits
+// admin routes, where the limits handler still requires an admin group.
+// Paths match exactly, so a trailing slash, a dot segment or a deeper path
+// is refused.
+var trustedRoutes = map[string]bool{
+	"GET /api/models":            true,
+	"GET /api/limits/me":         true,
+	"GET /api/limits":            true,
+	"PUT /api/limits/default":    true,
+	"DELETE /api/limits/default": true,
+	"PUT /api/limits/groups":     true,
+	"DELETE /api/limits/groups":  true,
+	"PUT /api/limits/people":     true,
+	"DELETE /api/limits/people":  true,
+}
+
+// trustedRoute reports whether r may proceed: always for a token that is not
+// a trusted client's, and for a trusted client's only on trustedRoutes.
+func trustedRoute(r *http.Request) bool {
+	if _, ok := TrustedClientFromContext(r.Context()); !ok {
+		return true
+	}
+	return trustedRoutes[r.Method+" "+r.URL.Path]
+}
+
 // TokenValidator verifies a bearer token and returns its claims.
 // *oidc.Validator is the production implementation (Keycloak JWKS); the
 // middleware depends on this interface so tests can substitute a fake. The
 // context bounds any JWKS fetch the validation may trigger.
 type TokenValidator interface {
 	ValidateToken(ctx context.Context, tokenString string) (map[string]interface{}, error)
+}
+
+// IdentityRecorder keeps each person's current groups and username (P17).
+// *identity.ConfigMapRecorder implements it.
+type IdentityRecorder interface {
+	Record(ctx context.Context, s identity.Seen) error
 }
 
 // AuthConfig configures the auth middleware.
@@ -56,6 +108,12 @@ type AuthConfig struct {
 	// DevIdentity is the user injected into the request context when DevMode
 	// is on. Ignored when DevMode is false.
 	DevIdentity UserInfo
+	// Recorder, when set, is handed the sub, groups and username of every
+	// accepted token (P14, P17), a trusted client's included. A failed
+	// write is logged and never fails the request. Not used in DevMode.
+	Recorder IdentityRecorder
+	// Logger logs failed identity writes (default slog.Default()).
+	Logger *slog.Logger
 }
 
 // AuthMiddleware returns HTTP middleware that authenticates requests using a
@@ -65,6 +123,9 @@ type AuthConfig struct {
 func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 	if cfg.GroupsClaim == "" {
 		cfg.GroupsClaim = "groups"
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 
 	return func(next http.Handler) http.Handler {
@@ -103,9 +164,34 @@ func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 			}
 
 			user := userInfoFromClaims(claims, cfg.GroupsClaim)
+			recordIdentity(r.Context(), cfg, user)
 			ctx := context.WithValue(r.Context(), userContextKey, user)
-			next.ServeHTTP(w, r.WithContext(ctx))
+			if tv, ok := cfg.Validator.(TrustedClassifier); ok {
+				if tc, ok := tv.AcceptedAsTrusted(claims); ok {
+					ctx = context.WithValue(ctx, trustedContextKey, tc)
+				}
+			}
+			r = r.WithContext(ctx)
+			if !trustedRoute(r) {
+				http.Error(w, "forbidden: this client may not call this route", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+// recordIdentity hands an accepted token's identity to cfg.Recorder. The
+// username is UserInfo.Username, preferred_username or, without one, the
+// sub, the same name a key's creator is stored under, so a key with no
+// creator subject finds its owner by it. A token with no sub has no record.
+func recordIdentity(ctx context.Context, cfg AuthConfig, user *UserInfo) {
+	if cfg.Recorder == nil || user.Subject == "" {
+		return
+	}
+	err := cfg.Recorder.Record(ctx, identity.Seen{Subject: user.Subject, Username: user.Username, Groups: user.Groups})
+	if err != nil {
+		cfg.Logger.Error("recording identity failed", "subject", user.Subject, "error", err)
 	}
 }
 

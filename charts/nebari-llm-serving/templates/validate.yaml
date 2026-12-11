@@ -1,0 +1,9 @@
+{{- /*
+Render-time checks that span several values. It renders nothing. Helm
+renders a subchart's templates before the parent's, and the parent's in
+reverse name order, so this file runs before usage-collector.yaml (whose
+OpenMeter check would otherwise answer first for limits.enabled without an
+OpenMeter), but an error from the bundled OpenMeter subchart's own templates
+can still be reported first.
+*/ -}}
+{{- include "nebari-llm-serving.validateLimits" . -}}

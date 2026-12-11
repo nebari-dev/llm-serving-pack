@@ -89,6 +89,26 @@ auth:
     # realm_access.roles.
     groupsClaimForm: path
     audience: ""
+  # trustedClients - other OIDC clients (such as an agent platform calling the
+  # models for its users, like Tapas) the pack trusts, each as
+  # {clientId, audience}. A token is a trusted client's only when its azp is
+  # an entry's clientId and its aud is, or includes, that same entry's
+  # audience. The usage collector keeps the agent tags (the
+  # x-llm-usage-surface, x-llm-usage-agent and x-llm-usage-instance headers)
+  # of a trusted client's calls on the internal endpoint and records empty
+  # tags for every other call; the usage is billed the same either way
+  # (needs usage.enabled). The key manager accepts such a token on the model
+  # list (GET /api/models) and limits routes only, never on /api/keys or
+  # /api/me, but only with keyManager.keycloak.pinClientAudience: true, which
+  # is off by default. With it off the key manager accepts any valid token in
+  # the realm, so the same client can get a token with another aud and call
+  # every route, /api/keys included. Empty (default): no trusted clients, and
+  # LLM_TRUSTED_CLIENTS is not set on the key manager or the collector.
+  # Example:
+  #   trustedClients:
+  #     - clientId: tapas
+  #       audience: llm-models
+  trustedClients: []
 
 envoyAIGateway:
   # install: if true, installs the Envoy AI Gateway (not yet implemented)
@@ -101,6 +121,14 @@ keyManager:
   # default; never enable it in a real deployment. See
   # nebari-dev/llm-serving-pack#114. Pair it with a direct port-forward to the
   # key-manager Service so the gateway OIDC enforcement is bypassed too.
+  # extraEnv - more env entries (Kubernetes EnvVar objects) appended to the
+  # key manager's container, for example the standard OTEL_* variables to
+  # export its traces over OTLP (it exports nothing without an endpoint).
+  # Example:
+  #   extraEnv:
+  #     - name: OTEL_EXPORTER_OTLP_ENDPOINT
+  #       value: http://opentelemetry-collector.monitoring.svc:4318
+  extraEnv: []
   devMode:
     enabled: false
     user: dev
@@ -242,6 +270,18 @@ openmeter:
   console:
     image:
       tag: ""
+  meters:
+    # tagDimensions - the meters llm_tokens and llm_requests also group by
+    # surface, agent, instance and subject, so usage and cost split by agent
+    # tag and by the person billed. Needs a pre-upgrade hook: with it on, every
+    # upgrade first runs the <release>-openmeter-meters Job (Argo CD: PreSync,
+    # which on a first sync needs the CreateNamespace=true sync option or an
+    # existing namespace), which adds the keys to the meters OpenMeter has
+    # stored. Turning it on is one way: the stored meters keep the keys, and
+    # setting it back to false leaves OpenMeter's API unable to start ("group
+    # by mismatch") until each meter's old groupBy is put back by hand (docs:
+    # Usage, "Meters on upgrade").
+    tagDimensions: false
 
 usage:
   enabled: false
@@ -283,6 +323,81 @@ usage:
       # (platform.gateway.*.namespace) may reach the collector. Has no effect
       # on a cluster whose network plugin does not enforce NetworkPolicy. The
       # key-owner lookup's policy is separate and always on.
+      enabled: true
+
+# limits - per-person monthly spend limits (contracts P8, P9, P12). Off by
+# default: no limit is enforced and the key manager's limits API
+# (/api/limits/...) answers 404. When on, admins set a default, per-group and
+# per-person limit in USD through that API (or the key manager's page), and
+# anyone signed in reads their own spend and limit. The limits are kept in the
+# ConfigMap <fullname>-limits in the pack's namespace. Spend comes from
+# OpenMeter, so limits need usage.enabled and an OpenMeter (bundled, or
+# usage.openmeter.url); the chart refuses to render without them, or without
+# the key manager. Spend is read per person by the meters' subject groupBy
+# key: the bundled OpenMeter needs openmeter.meters.tagDimensions: true (the
+# chart refuses to render without it), and an external one must have that key
+# on its meters (the chart can't check). When on, the limit checker below
+# runs in front of every model route on both endpoints and answers 429 to a
+# person over their limit.
+limits:
+  enabled: false
+  # adminGroups - who may read and change everyone's limits. Compared with
+  # the token's groups in auth.oidc.groupsClaimForm, so in path form
+  # "llm-usage-admins" and "/llm-usage-admins" are the same group. An empty
+  # list means the default, llm-usage-admins.
+  adminGroups:
+    - llm-usage-admins
+  # checker - the limit checker: an Envoy external processor (ext_proc) that
+  # an EnvoyExtensionPolicy puts on every model HTTPRoute in the pack's
+  # namespace. It reads each call's request headers only and fails open: a
+  # checker that is down, slow or cannot decide lets the call through.
+  checker:
+    image:
+      repository: ghcr.io/nebari-dev/llm-serving-pack/limit-checker
+      # Floating on main; pinned to a build sha at release time (see cicd-and-releasing).
+      tag: "latest"
+      pullPolicy: Always
+    # replicas - 2 or more is recommended: with more than one the chart adds a
+    # PodDisruptionBudget (minAvailable 1), so a drain never leaves the routes
+    # with no checker. With 1 there is no PDB, and while that pod is away
+    # calls go through unchecked (fail-open).
+    replicas: 2
+    # messageTimeout - how long Envoy waits for the checker's answer before it
+    # lets the call through. The checker gets the same value and times out
+    # its own key-owner lookup at three quarters of it. Envoy's format: a
+    # number and h, m, s or ms (for example 200ms); at least 20ms, at most 1h.
+    messageTimeout: 200ms
+    # spendRefresh - how often the checker reads everyone's spend for the
+    # month from OpenMeter (never on the request path), so a limit takes
+    # effect up to this long after the spend reaches it. At least 1s.
+    spendRefresh: 30s
+    # ownerTTL - how long the checker reuses the owner of an API key (their
+    # subject and groups) before asking the key manager again. At least 1s.
+    ownerTTL: 5m
+    # ownerNegativeTTL - how long it reuses "unknown key" or "no owner". At
+    # least 1s.
+    ownerNegativeTTL: 10s
+    # logLevel - debug, info, warn or error. At debug each check logs the
+    # route and the request's header names, never their values.
+    logLevel: info
+    resources:
+      requests: {cpu: 20m, memory: 32Mi}
+      limits: {memory: 128Mi}
+    # extraEnv - more env entries (Kubernetes EnvVar objects) appended to the
+    # checker's container, for example the standard OTEL_* variables to
+    # export its traces and metrics over OTLP (it exports nothing without an
+    # endpoint, and an unreachable one never blocks a check). Example:
+    #   extraEnv:
+    #     - name: OTEL_EXPORTER_OTLP_ENDPOINT
+    #       value: http://opentelemetry-collector.monitoring.svc:4318
+    extraEnv: []
+    networkPolicy:
+      # enabled - admit only the gateway namespaces
+      # (platform.gateway.*.namespace) to the checker's gRPC port, and anyone
+      # to its health port. The gateway's Envoy proxy pods must run in those
+      # namespaces; if they run elsewhere, turn this off or add your own
+      # policy, or every check fails open. Has no effect on a cluster whose
+      # network plugin does not enforce NetworkPolicy.
       enabled: true
 
 # frontend - the React SPA served by its own nginx image. nginx serves the

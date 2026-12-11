@@ -120,8 +120,11 @@ type Validator struct {
 	// would accept a token minted for any client in the realm.
 	clientID       string
 	acceptAudience bool
-	publicKeys     map[string]*rsa.PublicKey
-	keysMu         sync.RWMutex
+	// trusted are further clients accepted beside clientID, each only when
+	// the token's azp and aud both match the entry; see AcceptedAsTrusted.
+	trusted    []TrustedClient
+	publicKeys map[string]*rsa.PublicKey
+	keysMu     sync.RWMutex
 	// refreshGroup collapses concurrent JWKS refreshes (periodic re-fetch and
 	// unknown-kid re-fetch) into a single in-flight outbound request.
 	refreshGroup singleflight.Group
@@ -169,8 +172,23 @@ type Config struct {
 	// token whose `aud` names it is accepted too. Empty: any client.
 	ClientID       string
 	AcceptAudience bool
+	// Trusted are further accepted clients, each by azp and aud together: a
+	// token whose azp is an entry's ClientID and whose aud names that same
+	// entry's Audience is accepted even when ClientID is set to another
+	// client. AcceptedAsTrusted tells the caller a token was such a client's,
+	// so it can hold the token to the routes trusted clients may call. An
+	// entry with an empty field never matches.
+	Trusted []TrustedClient
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
+}
+
+// TrustedClient is one accepted client besides Config.ClientID (the chart's
+// auth.trustedClients entry): a token is this client's only when its azp is
+// ClientID and its aud names Audience.
+type TrustedClient struct {
+	ClientID string `json:"clientId"` // must equal the token's azp
+	Audience string `json:"audience"` // must be named by the token's aud
 }
 
 // New creates a validator and returns immediately; the initial JWKS fetch
@@ -191,6 +209,7 @@ func New(cfg Config) *Validator {
 		issuer:              cfg.Issuer,
 		clientID:            cfg.ClientID,
 		acceptAudience:      cfg.AcceptAudience,
+		trusted:             slices.Clone(cfg.Trusted),
 		publicKeys:          make(map[string]*rsa.PublicKey),
 		retryMaxAttempts:    defaultRetryMaxAttempts,
 		retryInitialBackoff: defaultRetryInitialBackoff,
@@ -379,15 +398,53 @@ func (v *Validator) ValidateToken(ctx context.Context, tokenString string) (map[
 	// Public PKCE clients are not placed in `aud` by Keycloak, so `azp` is the
 	// claim that identifies the client that obtained the token. A service
 	// whose tokens name it as audience can accept that too (acceptAudience).
-	if v.clientID != "" {
-		azp, _ := claims["azp"].(string)
-		aud, _ := claims.GetAudience()
-		if azp != v.clientID && (!v.acceptAudience || !slices.Contains(aud, v.clientID)) {
+	// A listed trusted client is accepted too, by azp and aud together.
+	if v.clientID != "" && !v.pinnedClient(claims) {
+		if _, ok := v.trustedEntry(claims); !ok {
+			azp, _ := claims["azp"].(string)
 			return nil, fmt.Errorf("token issued to %q, not %s", azp, v.clientID)
 		}
 	}
 
 	return claims, nil
+}
+
+// pinnedClient reports whether claims belong to the pinned client: azp is
+// clientID or, with acceptAudience, aud names it.
+func (v *Validator) pinnedClient(claims jwt.MapClaims) bool {
+	azp, _ := claims["azp"].(string)
+	if azp == v.clientID {
+		return true
+	}
+	aud, _ := claims.GetAudience()
+	return v.acceptAudience && slices.Contains(aud, v.clientID)
+}
+
+// trustedEntry returns the Trusted entry whose ClientID is the token's azp
+// and whose Audience the token's aud names, if one is.
+func (v *Validator) trustedEntry(claims jwt.MapClaims) (TrustedClient, bool) {
+	azp, _ := claims["azp"].(string)
+	aud, _ := claims.GetAudience()
+	for _, tc := range v.trusted {
+		if tc.ClientID != "" && tc.Audience != "" && azp == tc.ClientID && slices.Contains(aud, tc.Audience) {
+			return tc, true
+		}
+	}
+	return TrustedClient{}, false
+}
+
+// AcceptedAsTrusted reports whether claims, as returned by ValidateToken,
+// were accepted as a Trusted client's, and which entry they matched. With
+// ClientID set, a token that is ClientID's own is not a trusted client's even
+// if it also matches an entry; with ClientID empty, every token that matches
+// an entry is. The caller holds such a token to the routes trusted clients may
+// call.
+func (v *Validator) AcceptedAsTrusted(claims map[string]interface{}) (TrustedClient, bool) {
+	mc := jwt.MapClaims(claims)
+	if v.clientID != "" && v.pinnedClient(mc) {
+		return TrustedClient{}, false
+	}
+	return v.trustedEntry(mc)
 }
 
 // refreshKeys performs a JWKS refresh, collapsing concurrent callers into a

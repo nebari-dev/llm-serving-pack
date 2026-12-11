@@ -27,10 +27,16 @@ The chart (`nebari-openmeter`) deploys:
 - **The meters** the collector feeds (`llm_requests`, `llm_tokens`), a
   priced feature per model resource, manual prices for models no public price
   list has, and OpenMeter's public price sync after install and daily.
-- **Two setup Jobs** from the `openmeter-setup` image (`openmeter-setup/` in
+- **Up to three setup Jobs** from the `openmeter-setup` image (`openmeter-setup/` in
   this repository): `bootstrap` creates the features and prices after each
-  install or upgrade, and `ensure-secret` makes the ClickHouse password and the encryption key
-  once.
+  install or upgrade, `ensure-secret` makes the ClickHouse password and the encryption key
+  once, and, only with `meters.tagDimensions` (which adds `surface`, `agent`,
+  `instance` and `subject` to both meters' `groupBy`, one way), `meters`, a
+  pre-upgrade hook, adds new `groupBy` keys to the
+  stored meters before the new config reaches OpenMeter, which otherwise
+  refuses to start (`group by mismatch`). It fails the upgrade if a stored
+  meter differs in any other way, does nothing when there is no API yet, and
+  warns, without failing, when the API does not answer for most of its timeout.
 - **The console**: Stargate's console (`usage-console/console`) on
   `openmeter-api` (`usage-console/server/cmd/openmeter-api`), which answers
   the console's read API from OpenMeter. It keeps no data of its own.
@@ -233,7 +239,7 @@ second command matches; Postgres's volume goes with its `Cluster`.
 ## Develop
 
 ```bash
-cd openmeter-setup && go test ./...   # bootstrap and ensure-secret against fakes
+cd openmeter-setup && go test ./...   # bootstrap, ensure-secret and meters against fakes
 cd usage-console/server && go test ./internal/openmeter/   # the console API against a fake OpenMeter
 cd usage-console/console && npm ci --ignore-scripts && npx vitest run
 cd dev && make usage-e2e              # on the kind cluster: the integration profile, then the journey suite's usage features (F10, F12)
