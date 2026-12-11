@@ -125,6 +125,15 @@ See [Usage metering](/usage/) for the whole pipeline.
 | `usage.collector.resources` | requests `20m`/`64Mi`, limit `256Mi` | Collector resources. |
 | `usage.collector.networkPolicy.enabled` | `true` | Admit only the gateway namespaces to the collector's unauthenticated OTLP port. |
 
+### Spend limits
+
+Per-person monthly spend limits in USD. Off by default: no limit is enforced and the key manager's limits API (`/api/limits/...`) answers 404. When on, admins set a default, per-group and per-person limit through that API, and anyone signed in reads their own spend and limit. The limits are kept in the ConfigMap `<fullname>-limits` in the pack's namespace, and spend comes from OpenMeter, so limits need `usage.enabled` and an OpenMeter.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `limits.enabled` | `false` | Serve the limits API. |
+| `limits.adminGroups` | `[llm-usage-admins]` | Groups whose members may read and change everyone's limits, compared in `auth.oidc.groupsClaimForm`. Empty means the default. |
+
 ### Bundled OpenMeter
 
 The `openmeter` values configure the `nebari-openmeter` subchart; every key under `openmeter` is the subchart's (`charts/nebari-llm-serving/charts/nebari-openmeter/values.yaml`). The ones you set most:
