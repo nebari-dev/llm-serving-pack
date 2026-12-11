@@ -90,13 +90,23 @@ auth:
     groupsClaimForm: path
     audience: ""
   # trustedClients - other OIDC clients (such as an agent platform calling the
-  # models for its users) the pack trusts, each as {clientId, audience}. A
-  # token is a trusted client's only when its `azp` is clientId and its `aud`
-  # names that same entry's audience. The key manager accepts such a token on
-  # the model list (GET /api/models) and limits routes only, never on
-  # /api/keys or /api/me. Empty (default): no trusted clients. Example:
+  # models for its users, like Tapas) the pack trusts, each as
+  # {clientId, audience}. A token is a trusted client's only when its azp is
+  # an entry's clientId and its aud is, or includes, that same entry's
+  # audience. The usage collector keeps the agent tags (the
+  # x-llm-usage-surface, x-llm-usage-agent and x-llm-usage-instance headers)
+  # of a trusted client's calls on the internal endpoint and records empty
+  # tags for every other call; the usage is billed the same either way
+  # (needs usage.enabled). The key manager accepts such a token on the model
+  # list (GET /api/models) and limits routes only, never on /api/keys or
+  # /api/me, but only with keyManager.keycloak.pinClientAudience: true, which
+  # is off by default. With it off the key manager accepts any valid token in
+  # the realm, so the same client can get a token with another aud and call
+  # every route, /api/keys included. Empty (default): no trusted clients, and
+  # LLM_TRUSTED_CLIENTS is not set on the key manager or the collector.
+  # Example:
   #   trustedClients:
-  #     - clientId: javo-javo
+  #     - clientId: tapas
   #       audience: llm-models
   trustedClients: []
 

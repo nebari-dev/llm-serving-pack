@@ -76,10 +76,12 @@ spec:
             - name: LLM_KEYCLOAK_SPA_CLIENT_ID
               value: {{ .Values.frontend.keycloak.clientId | default (printf "%s-%s-key-manager-spa" (include "nebari-llm-serving.operatorNamespace" .) (include "nebari-llm-serving.fullname" .)) | quote }}
             {{- end }}
+            {{- with .Values.auth.trustedClients }}
             # Further clients (auth.trustedClients) whose tokens are accepted, by
             # azp and aud together, on the model list and limits routes only.
             - name: LLM_TRUSTED_CLIENTS
-              value: {{ .Values.auth.trustedClients | default list | toJson | quote }}
+              value: {{ . | toJson | quote }}
+            {{- end }}
             {{- end }}
             {{- if .Values.keyManager.auditInterval }}
             - name: LLM_AUDIT_INTERVAL
