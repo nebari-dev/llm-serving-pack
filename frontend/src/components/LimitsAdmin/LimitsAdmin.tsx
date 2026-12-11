@@ -17,10 +17,20 @@ import { cn } from "@/lib/utils";
 
 const DEFAULT_ADMIN_GROUPS = ["llm-usage-admins"];
 
-// Group names reach the page in path form (/org/team) or plain form; compare
-// them without the leading slash.
-function bare(group: string): string {
-  return group.replace(/^\/+/, "");
+// The server compares groups after normalising both sides in the install's
+// group form. The page does not know the form, so it matches if the names are
+// equal as written or equal in path form (/org/team: empty segments dropped,
+// one leading slash), which covers both forms; the server still decides.
+function asPath(group: string): string {
+  const segs = group
+    .trim()
+    .split("/")
+    .filter((s) => s !== "");
+  return segs.length === 0 ? "" : `/${segs.join("/")}`;
+}
+
+export function sameGroup(a: string, b: string): boolean {
+  return a.trim() === b.trim() || (asPath(a) !== "" && asPath(a) === asPath(b));
 }
 
 function errorText(err: unknown): string {
@@ -140,8 +150,8 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 /** Admin page for the default, group and personal limits. Hidden for everyone else. */
 export function LimitsAdmin({ className }: { className?: string }) {
   const { data: me } = useCurrentUser();
-  const adminGroups = (getAppConfig()?.limitsAdminGroups ?? DEFAULT_ADMIN_GROUPS).map(bare);
-  const isAdmin = (me?.groups ?? []).some((g) => adminGroups.includes(bare(g)));
+  const adminGroups = getAppConfig()?.limitsAdminGroups ?? DEFAULT_ADMIN_GROUPS;
+  const isAdmin = (me?.groups ?? []).some((g) => adminGroups.some((a) => sameGroup(g, a)));
   const { data, isLoading, isError, error } = useLimits(isAdmin);
 
   if (!isAdmin) {

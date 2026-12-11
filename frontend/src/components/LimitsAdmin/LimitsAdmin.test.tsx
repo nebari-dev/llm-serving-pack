@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as appConfig from "@/app/config";
 import { renderWithProviders } from "@/test/render";
 
 import { LimitsAdmin } from "./LimitsAdmin";
@@ -51,6 +52,29 @@ describe("LimitsAdmin", () => {
     await waitFor(() => expect(fn).toHaveBeenCalledTimes(1));
     expect(container).toBeEmptyDOMElement();
     expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/limits"))).toBe(false);
+  });
+
+  it.each([
+    ["path-form token, name-form config", ["/org/limits-admins"], ["org/limits-admins"], true],
+    ["name-form token, path-form config", ["llm-usage-admins"], ["/llm-usage-admins"], true],
+    ["nested path, same group", ["/org/limits-admins"], ["/org/limits-admins"], true],
+    ["a longer group is not a match", ["/org/limits-admins-x"], ["/org/limits-admins"], false],
+  ])("matches admin groups across forms: %s", async (_name, groups, config, shown) => {
+    vi.spyOn(appConfig, "getAppConfig").mockReturnValue({
+      keycloak: { url: "", realm: "", clientId: "" },
+      limitsAdminGroups: config,
+    });
+    stub({
+      "GET /api/me": { status: 200, body: { ...plain, groups } },
+      "GET /api/limits": { status: 200, body: list },
+    });
+    const { container } = renderWithProviders(<LimitsAdmin />);
+    if (shown) {
+      expect(await screen.findByText("/org/team-a")).toBeInTheDocument();
+    } else {
+      await waitFor(() => expect(fetch).toHaveBeenCalled());
+      expect(container).toBeEmptyDOMElement();
+    }
   });
 
   it("lists the default, groups and people with their usernames", async () => {
