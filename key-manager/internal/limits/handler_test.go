@@ -116,8 +116,8 @@ func (n *fakeNames) Lookup(_ context.Context, subject string) (identity.Seen, bo
 	s, ok := n.seen[subject]
 	return s, ok, nil
 }
-func (n *fakeNames) ByUsername(context.Context, string) (identity.Seen, bool, error) {
-	return identity.Seen{}, false, nil
+func (n *fakeNames) ByUsername(context.Context, string) (identity.Seen, int, error) {
+	return identity.Seen{}, 0, nil
 }
 
 var testNow = time.Date(2026, 12, 10, 15, 4, 5, 0, time.UTC)

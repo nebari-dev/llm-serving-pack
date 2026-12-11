@@ -99,7 +99,12 @@ auth:
   # tags for every other call; the usage is billed the same either way
   # (needs usage.enabled). The key manager accepts such a token on the model
   # list (GET /api/models) and limits routes only, never on /api/keys or
-  # /api/me. Empty (default): no trusted clients. Example:
+  # /api/me, but only with keyManager.keycloak.pinClientAudience: true, which
+  # is off by default. With it off the key manager accepts any valid token in
+  # the realm, so the same client can get a token with another aud and call
+  # every route, /api/keys included. Empty (default): no trusted clients, and
+  # LLM_TRUSTED_CLIENTS is not set on the key manager or the collector.
+  # Example:
   #   trustedClients:
   #     - clientId: tapas
   #       audience: llm-models
@@ -265,6 +270,18 @@ openmeter:
   console:
     image:
       tag: ""
+  meters:
+    # tagDimensions - the meters llm_tokens and llm_requests also group by
+    # surface, agent, instance and subject, so usage and cost split by agent
+    # tag and by the person billed. Needs a pre-upgrade hook: with it on, every
+    # upgrade first runs the <release>-openmeter-meters Job (Argo CD: PreSync,
+    # which on a first sync needs the CreateNamespace=true sync option or an
+    # existing namespace), which adds the keys to the meters OpenMeter has
+    # stored. Turning it on is one way: the stored meters keep the keys, and
+    # setting it back to false leaves OpenMeter's API unable to start ("group
+    # by mismatch") until each meter's old groupBy is put back by hand (docs:
+    # Usage, "Meters on upgrade").
+    tagDimensions: false
 
 usage:
   enabled: false
@@ -316,8 +333,12 @@ usage:
 # ConfigMap <fullname>-limits in the pack's namespace. Spend comes from
 # OpenMeter, so limits need usage.enabled and an OpenMeter (bundled, or
 # usage.openmeter.url); the chart refuses to render without them, or without
-# the key manager. When on, the limit checker below runs in front of every
-# model route on both endpoints and answers 429 to a person over their limit.
+# the key manager. Spend is read per person by the meters' subject groupBy
+# key: the bundled OpenMeter needs openmeter.meters.tagDimensions: true (the
+# chart refuses to render without it), and an external one must have that key
+# on its meters (the chart can't check). When on, the limit checker below
+# runs in front of every model route on both endpoints and answers 429 to a
+# person over their limit.
 limits:
   enabled: false
   # adminGroups - who may read and change everyone's limits. Compared with

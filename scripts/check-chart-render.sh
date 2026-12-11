@@ -10,10 +10,12 @@
 # on its own Deployment and on no other in the second render, and nowhere in
 # the first.
 #
-# Also guards OpenMeter's meters (spec P5): both group by surface, agent,
-# instance and subject, and the pre-upgrade hook Job that adds new groupBy
-# keys to the stored meters takes them from its own env, not the release's
-# config ConfigMap, and carries pod labels the API's NetworkPolicy admits.
+# Also guards OpenMeter's meters (spec P5). With openmeter.meters.tagDimensions
+# off (the default), neither meter groups by surface, agent, instance or
+# subject and there is no pre-upgrade meters hook Job. With it on, both group
+# by all four, and the hook Job that adds new groupBy keys to the stored
+# meters takes them from its own env, not the release's config ConfigMap, and
+# carries pod labels the API's NetworkPolicy admits.
 #
 # And guards the limit checker (spec P11, P12, C5; Q53, Q64): with
 # limits.enabled its EnvoyExtensionPolicy selects the pack namespace's model
@@ -21,9 +23,10 @@
 # open with the messageTimeout the checker is given; the checker gets the
 # settings the key manager and collector use, two replicas, a PDB, a Role on
 # the limits ConfigMap only, and the NetworkPolicies it needs; the render
-# fails naming limits.enabled without usage metering, an OpenMeter or the key
-# manager; the install notes carry the unpriced-model warnings. With limits
-# off none of it renders.
+# fails naming limits.enabled without usage metering, an OpenMeter, the
+# bundled OpenMeter's openmeter.meters.tagDimensions or the key manager; the
+# install notes carry the unpriced-model warnings. With limits off none of it
+# renders.
 #
 # Needs helm and yq (mikefarah v4), no cluster, no network. Exits 0 on
 # success; exits 1 and says what is wrong on failure.
@@ -109,11 +112,41 @@ check() { # check NAME FILE VAR WANT ("" = absent from every Deployment)
   fi
 }
 
+cat > "$WORK/values-tags.yaml" <<YAML
+openmeter:
+  meters:
+    tagDimensions: true
+YAML
+
+# The limits API's env (limits need usage metering and, with the bundled
+# OpenMeter, the meters' tag dimensions, so both are on too).
+cat > "$WORK/values-limits-api.yaml" <<YAML
+usage:
+  enabled: true
+openmeter:
+  meters:
+    tagDimensions: true
+limits:
+  enabled: true
+  adminGroups: [team-admins, ops]
+YAML
+
 render unset
 render set "$WORK/values-set.yaml"
+render tags "$WORK/values-tags.yaml"
+render limits-api "$WORK/values-limits-api.yaml"
 
 check "unset: no LLM_OIDC_JWKS_URL on any Deployment" "$WORK/render-unset.yaml" LLM_OIDC_JWKS_URL ""
 check "unset: no OIDC_KEYS_URL on any Deployment" "$WORK/render-unset.yaml" OIDC_KEYS_URL ""
+# Limits are optional: off, the key manager carries none of the limits env.
+for v in LLM_LIMITS_ENABLED LLM_LIMITS_ADMIN_GROUPS LLM_LIMITS_CONFIGMAP; do
+  check "unset: no $v on any Deployment" "$WORK/render-unset.yaml" "$v" ""
+done
+KM_DEPLOY="nebari-llm-serving-key-manager"
+check "limits on: LLM_LIMITS_ENABLED on the key manager" "$WORK/render-limits-api.yaml" LLM_LIMITS_ENABLED "$KM_DEPLOY=true"
+check "limits on: LLM_LIMITS_ADMIN_GROUPS joined" "$WORK/render-limits-api.yaml" LLM_LIMITS_ADMIN_GROUPS "$KM_DEPLOY=team-admins,ops"
+# The limit checker reads the same ConfigMap.
+check "limits on: LLM_LIMITS_CONFIGMAP is <fullname>-limits on the key manager and the checker" "$WORK/render-limits-api.yaml" LLM_LIMITS_CONFIGMAP "$KM_DEPLOY=nebari-llm-serving-limits"$'\n'"nebari-llm-serving-limit-checker=nebari-llm-serving-limits"
 check "set: LLM_OIDC_JWKS_URL only on the operator Deployment, with auth.oidc.jwksURL" "$WORK/render-set.yaml" LLM_OIDC_JWKS_URL "$OPERATOR_DEPLOY=$JWKS_URL"
 check "set: OIDC_KEYS_URL only on the console Deployment, with openmeter.console.oidc.keysURL" "$WORK/render-set.yaml" OIDC_KEYS_URL "$CONSOLE_DEPLOY=$JWKS_URL"
 
@@ -129,29 +162,63 @@ else
 fi
 
 # --- Meters (spec P5) and the pre-upgrade meters hook --------------------------
-# Both meters group by the four dimensions the collector records (P4), each
-# from the event field of the same name.
 OM_CONFIG="nebari-llm-serving-openmeter-config"
-yq 'select(.kind == "ConfigMap" and .metadata.name == "'"$OM_CONFIG"'") | .data["config.yaml"]' "$WORK/render-unset.yaml" \
-  | yq -o json -I0 '.meters | sort_by(.slug) | sort_keys(..)' > "$WORK/meters-config.json"
+HOOK_JOB="nebari-llm-serving-openmeter-meters"
+meters_json() { # meters_json RENDER: both meters from OpenMeter's config, as sorted JSON
+  yq 'select(.kind == "ConfigMap" and .metadata.name == "'"$OM_CONFIG"'") | .data["config.yaml"]' "$1" \
+    | yq -o json -I0 '.meters | sort_by(.slug) | sort_keys(..)'
+}
+
+# tagDimensions off (the default): the meters keep their earlier groupBy, and
+# nothing renders the hook Job, so an upgrade neither runs it nor changes the
+# stored meters.
+meters_json "$WORK/render-unset.yaml" > "$WORK/meters-off.json"
+for slug in llm_tokens llm_requests; do
+  extra="$(yq -p json -o json -I0 '[.[] | select(.slug == "'"$slug"'") | .groupBy | keys | .[] | select(. == "surface" or . == "agent" or . == "instance" or . == "subject")]' "$WORK/meters-off.json")"
+  base="$(yq -p json -o yaml '.[] | select(.slug == "'"$slug"'") | .groupBy | length' "$WORK/meters-off.json")"
+  if [ "$extra" = "[]" ] && [ "$base" -gt 0 ]; then
+    echo "PASS: tagDimensions off: meter $slug groups by none of surface, agent, instance, subject"
+  else
+    echo "FAIL: tagDimensions off: meter $slug is missing or groups by $extra" >&2
+    fail=1
+  fi
+done
+if [ -z "$(yq 'select(.kind == "Job" and .metadata.name == "'"$HOOK_JOB"'") | .metadata.name' "$WORK/render-unset.yaml")" ]; then
+  echo "PASS: tagDimensions off: no $HOOK_JOB Job"
+else
+  echo "FAIL: tagDimensions off: $HOOK_JOB is rendered" >&2
+  fail=1
+fi
+
+# tagDimensions on: both meters also group by the four dimensions the
+# collector records (P4), each from the event field of the same name, and
+# keep every key they had with it off.
+meters_json "$WORK/render-tags.yaml" > "$WORK/meters-config.json"
 for slug in llm_tokens llm_requests; do
   for dim in surface agent instance subject; do
     got="$(yq -p json -o yaml '.[] | select(.slug == "'"$slug"'") | .groupBy.'"$dim" "$WORK/meters-config.json")"
     if [ "$got" = "\$.$dim" ]; then
-      echo "PASS: meter $slug groups by $dim from \$.$dim"
+      echo "PASS: tagDimensions on: meter $slug groups by $dim from \$.$dim"
     else
-      echo "FAIL: meter $slug groupBy.$dim is [$got], want [\$.$dim]" >&2
+      echo "FAIL: tagDimensions on: meter $slug groupBy.$dim is [$got], want [\$.$dim]" >&2
       fail=1
     fi
   done
 done
+dropped="$(jq -c -n --slurpfile off "$WORK/meters-off.json" --slurpfile on "$WORK/meters-config.json" \
+  '[$off[0][] as $m | ($on[0][] | select(.slug == $m.slug)) as $n | $m.groupBy | to_entries[] | select($n.groupBy[.key] != .value) | "\($m.slug).\(.key)"]')"
+if [ "$dropped" = "[]" ]; then
+  echo "PASS: tagDimensions on: both meters keep every groupBy key they have with it off"
+else
+  echo "FAIL: tagDimensions on: groupBy keys dropped or changed: $dropped" >&2
+  fail=1
+fi
 
 # The hook Job that adds new groupBy keys to the stored meters before an
 # upgrade. Helm runs it before it applies the release's ConfigMaps, so its
 # meters must come from its own env, never from the release's config
 # ConfigMap (which would still hold the old groupBy).
-HOOK_JOB="nebari-llm-serving-openmeter-meters"
-yq 'select(.kind == "Job" and .metadata.name == "'"$HOOK_JOB"'")' "$WORK/render-unset.yaml" > "$WORK/meters-job.yaml"
+yq 'select(.kind == "Job" and .metadata.name == "'"$HOOK_JOB"'")' "$WORK/render-tags.yaml" > "$WORK/meters-job.yaml"
 if [ "$(yq '.metadata.annotations["helm.sh/hook"]' "$WORK/meters-job.yaml")" = "pre-upgrade" ]; then
   echo "PASS: $HOOK_JOB is a pre-upgrade hook"
 else
@@ -183,7 +250,7 @@ while read -r sel; do
   if [ -n "$sel" ] && [ "$(jq -n --argjson s "$sel" --argjson l "$pod_labels" '$s | to_entries | all(.value == $l[.key])')" = "true" ]; then
     admitted=yes
   fi
-done < <(yq -o json -I0 'select(.kind == "NetworkPolicy" and .metadata.name == "'"$API_POLICY"'") | .spec.ingress[].from[].podSelector.matchLabels | select(. != null)' "$WORK/render-unset.yaml")
+done < <(yq -o json -I0 'select(.kind == "NetworkPolicy" and .metadata.name == "'"$API_POLICY"'") | .spec.ingress[].from[].podSelector.matchLabels | select(. != null)' "$WORK/render-tags.yaml")
 if [ -n "$admitted" ] && [ "$pod_labels" != "{}" ]; then
   echo "PASS: $HOOK_JOB's pod carries labels the $API_POLICY NetworkPolicy admits"
 else
@@ -205,6 +272,9 @@ LIMITS_CM="$FULL-limits"
 cat > "$WORK/values-limits.yaml" <<YAML
 usage:
   enabled: true
+openmeter:
+  meters:
+    tagDimensions: true
 limits:
   enabled: true
   checker:
@@ -366,21 +436,36 @@ expect "networkPolicy.enabled false: key-owners still admits the checker" \
   '["'"$FULL"'-usage-collector","'"$CHECKER"'"]'
 
 # Guards (Q53): limits need usage metering (which also makes the operator
-# remove caller-sent identity headers) and an OpenMeter, and the key manager.
-guard() { # guard NAME --set ...: the render fails and names limits.enabled
+# remove caller-sent identity headers) and an OpenMeter, the bundled one with
+# its meters' tag dimensions (spend is read by the subject groupBy key), and
+# the key manager.
+guard() { # guard NAME [--names VALUE] --set ...: the render fails and names limits.enabled (and VALUE)
   local name="$1"; shift
+  local also="limits.enabled"
+  if [ "${1:-}" = "--names" ]; then also="$2"; shift 2; fi
   local out
   if out="$(helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" --set limits.enabled=true "$@" 2>&1)"; then
     echo "FAIL: guard $name: the render succeeded" >&2; fail=1
-  elif grep -q 'limits.enabled' <<<"$out"; then
+  elif grep -q 'limits.enabled' <<<"$out" && grep -q -F "$also" <<<"$out"; then
     echo "PASS: guard $name"
   else
-    echo "FAIL: guard $name: the error does not name limits.enabled: $out" >&2; fail=1
+    echo "FAIL: guard $name: the error does not name limits.enabled and $also: $out" >&2; fail=1
   fi
 }
 guard "limits without usage.enabled" --set usage.enabled=false
 guard "limits without an OpenMeter" --set usage.enabled=true --set openmeter.enabled=false
-guard "limits without the key manager" --set usage.enabled=true --set keyManager.enabled=false --set keyManager.nebariApp.enabled=false
+guard "limits with the bundled OpenMeter without its tag dimensions" --names openmeter.meters.tagDimensions \
+  --set usage.enabled=true
+guard "limits without the key manager" --names keyManager.enabled --set usage.enabled=true --set openmeter.meters.tagDimensions=true \
+  --set keyManager.enabled=false --set keyManager.nebariApp.enabled=false
+# An external OpenMeter (usage.openmeter.url) is not checked: the chart cannot
+# see its meters, so the render goes through whatever tagDimensions says.
+if helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" --set limits.enabled=true \
+     --set usage.enabled=true --set openmeter.enabled=false --set usage.openmeter.url=http://openmeter.example.test >/dev/null 2>&1; then
+  echo "PASS: limits with an external OpenMeter render without tagDimensions"
+else
+  echo "FAIL: limits with an external OpenMeter (usage.openmeter.url) failed to render" >&2; fail=1
+fi
 
 # Install notes (Q64): with limits on, the unpriced-model and catchAll
 # warnings; the empty-modelResources warning only when the list is empty.
@@ -404,5 +489,17 @@ expect "notes: limits on names catchAll passthroughs" "$(has "$WORK/notes-limits
 expect "notes: limits on, modelResources set: no empty-list warning" "$(has "$WORK/notes-limits.txt" "openmeter.modelResources is empty")" "no"
 expect "notes: limits on, modelResources empty: the empty-list warning" "$(has "$WORK/notes-empty.txt" "openmeter.modelResources is empty")" "yes"
 expect "notes: limits off: no limits warning" "$(has "$WORK/notes-off.txt" "catchAll")" "no"
+
+# The identity record (contract P17) is rendered only with usage.enabled or
+# limits.enabled: the default render has no LLM_IDENTITIES_CONFIGMAP.
+cat > "$WORK/values-usage.yaml" <<YAML
+usage:
+  enabled: true
+YAML
+render usage "$WORK/values-usage.yaml"
+KEY_MANAGER_DEPLOY="nebari-llm-serving-key-manager"
+check "unset: no LLM_IDENTITIES_CONFIGMAP on any Deployment" "$WORK/render-unset.yaml" LLM_IDENTITIES_CONFIGMAP ""
+check "usage.enabled: LLM_IDENTITIES_CONFIGMAP on the key manager only" "$WORK/render-usage.yaml" LLM_IDENTITIES_CONFIGMAP "$KEY_MANAGER_DEPLOY=nebari-llm-serving-identities"
+check "limits.enabled: LLM_IDENTITIES_CONFIGMAP on the key manager only" "$WORK/render-limits-api.yaml" LLM_IDENTITIES_CONFIGMAP "$KEY_MANAGER_DEPLOY=nebari-llm-serving-identities"
 
 exit $fail

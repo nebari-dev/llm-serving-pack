@@ -23,7 +23,11 @@ ConfigMap still holds the old meters then, the new ones come in
 OPENMETER_METERS, rendered from the same om.meters as config.yaml. The pod
 carries the bootstrap Job's labels: the API's NetworkPolicy of the release
 being upgraded already admits them.
+
+Rendered only with meters.tagDimensions, the only setting that adds groupBy
+keys today (config.yaml).
 */ -}}
+{{- if .Values.meters.tagDimensions }}
 {{- $api := include "om.name" (dict "root" . "component" "api") }}
 apiVersion: batch/v1
 kind: Job
@@ -57,3 +61,4 @@ spec:
           securityContext:
             {{- include "om.securityContext" . | nindent 12 }}
             readOnlyRootFilesystem: true
+{{- end }}

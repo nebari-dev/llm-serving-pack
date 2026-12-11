@@ -125,6 +125,11 @@ What limits.enabled needs (spec Q53), checked at render time:
     (x-auth-*, x-llm-client-id) on the shared listeners, which the checker
     reads to know who is calling;
   - an OpenMeter (openmeter.enabled or usage.openmeter.url) to read spend from;
+  - with the bundled OpenMeter (openmeter.enabled and no usage.openmeter.url),
+    openmeter.meters.tagDimensions: spend is read per person by the meters'
+    subject groupBy key, which only tagDimensions adds. An external OpenMeter
+    (usage.openmeter.url) cannot be checked here: its meters must group by
+    subject (docs: Configuration, Spend limits);
   - the key manager: it serves the limits API and the key-owner lookup.
 Whether the operator could apply the header removal on the cluster (a
 listener-level ClientTrafficPolicy it does not own blocks it) cannot be seen
@@ -137,6 +142,9 @@ here: NOTES.txt says how to check.
 {{- end -}}
 {{- if not (or .Values.openmeter.enabled .Values.usage.openmeter.url) -}}
 {{- fail "limits.enabled=true needs an OpenMeter to read spend from: set openmeter.enabled=true for the bundled one, or usage.openmeter.url" -}}
+{{- end -}}
+{{- if and .Values.openmeter.enabled (not .Values.usage.openmeter.url) (not ((.Values.openmeter).meters).tagDimensions) -}}
+{{- fail "limits.enabled=true with the bundled OpenMeter needs openmeter.meters.tagDimensions=true: spend is read per person by the meters' subject groupBy key, which only tagDimensions adds" -}}
 {{- end -}}
 {{- if not .Values.keyManager.enabled -}}
 {{- fail "limits.enabled=true needs keyManager.enabled=true: the key manager serves the limits API and the key-owner lookup the limit checker uses" -}}
