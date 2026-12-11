@@ -1,3 +1,50 @@
+{{/*
+OpenMeter's meters, as its config file below holds them. OpenMeter
+v1.0.0-beta.234 only creates a config meter that is missing; one already
+stored must equal the config or the API refuses to start ("group by
+mismatch"). So the pre-upgrade meters Job (meters-hook.yaml) gets these too,
+and adds new groupBy keys to the stored meters before the new config rolls
+out. Only add groupBy keys here: removing or changing one, or changing
+anything else, makes that Job fail the upgrade.
+*/}}
+{{- define "om.meters" -}}
+meters:
+  - slug: llm_tokens
+    description: LLM tokens per model and token type
+    eventType: llm.tokens
+    aggregation: SUM
+    valueProperty: $.tokens
+    groupBy:
+      model: $.model
+      model_resource: $.model_resource
+      token_type: $.token_type
+      access_path: $.access_path
+      user: $.user
+      team: $.team
+      api_key: $.api_key
+      surface: $.surface
+      agent: $.agent
+      instance: $.instance
+      subject: $.subject
+  - slug: llm_requests
+    description: LLM requests, including those with no token counts
+    eventType: llm.request
+    aggregation: COUNT
+    groupBy:
+      model: $.model
+      model_resource: $.model_resource
+      usage_reported: $.usage_reported
+      response_code: $.response_code
+      access_path: $.access_path
+      user: $.user
+      team: $.team
+      api_key: $.api_key
+      surface: $.surface
+      agent: $.agent
+      instance: $.instance
+      subject: $.subject
+{{- end -}}
+
 {{- $sink := .Values.openmeter.sinkWorker -}}
 {{- $maxCommitWait := include "om.duration" (dict "key" "openmeter.sinkWorker.maxCommitWait" "value" $sink.maxCommitWait) -}}
 {{- $namespaceRefetch := include "om.duration" (dict "key" "openmeter.sinkWorker.namespaceRefetch" "value" $sink.namespaceRefetch) -}}
@@ -60,32 +107,6 @@ data:
     {{- end }}
     # The meters the LLM serving pack's usage collector feeds: one llm.request
     # event per gateway request, one llm.tokens event per token type.
-    meters:
-      - slug: llm_tokens
-        description: LLM tokens per model and token type
-        eventType: llm.tokens
-        aggregation: SUM
-        valueProperty: $.tokens
-        groupBy:
-          model: $.model
-          model_resource: $.model_resource
-          token_type: $.token_type
-          access_path: $.access_path
-          user: $.user
-          team: $.team
-          api_key: $.api_key
-      - slug: llm_requests
-        description: LLM requests, including those with no token counts
-        eventType: llm.request
-        aggregation: COUNT
-        groupBy:
-          model: $.model
-          model_resource: $.model_resource
-          usage_reported: $.usage_reported
-          response_code: $.response_code
-          access_path: $.access_path
-          user: $.user
-          team: $.team
-          api_key: $.api_key
+    {{- include "om.meters" . | nindent 4 }}
   bootstrap.json: |
     {{- dict "resources" .Values.modelResources "prices" .Values.prices | toJson | nindent 4 }}

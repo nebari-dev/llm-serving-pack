@@ -81,6 +81,16 @@ spec:
               auth_user: "%REQ(X-AUTH-USER)%"
               auth_subject: "%REQ(X-AUTH-SUBJECT)%"
               auth_groups: "%REQ(X-AUTH-GROUPS)%"
+              # The verified token's azp and aud (aud as base64 JSON when it
+              # is a list); the collector keeps the usage_* tags only when
+              # they match an auth.trustedClients entry.
+              auth_client: "%REQ(X-AUTH-CLIENT)%"
+              auth_audience: "%REQ(X-AUTH-AUDIENCE)%"
+              # Agent tags the caller sends (x-llm-usage-*). Not trusted on
+              # their own: see auth_client above.
+              usage_surface: "%REQ(X-LLM-USAGE-SURFACE)%"
+              usage_agent: "%REQ(X-LLM-USAGE-AGENT)%"
+              usage_instance: "%REQ(X-LLM-USAGE-INSTANCE)%"
               model: "%REQ(X-AI-EG-MODEL)%"
               response_model: "%DYNAMIC_METADATA(io.envoy.ai_gateway:response_model)%"
               input_tokens: "%DYNAMIC_METADATA(io.envoy.ai_gateway:llm_input_token)%"

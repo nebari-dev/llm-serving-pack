@@ -10,6 +10,11 @@
 # on its own Deployment and on no other in the second render, and nowhere in
 # the first.
 #
+# Also guards OpenMeter's meters (spec P5): both group by surface, agent,
+# instance and subject, and the pre-upgrade hook Job that adds new groupBy
+# keys to the stored meters takes them from its own env, not the release's
+# config ConfigMap, and carries pod labels the API's NetworkPolicy admits.
+#
 # Needs helm and yq (mikefarah v4), no cluster, no network. Exits 0 on
 # success; exits 1 and says what is wrong on failure.
 set -euo pipefail
@@ -110,6 +115,69 @@ else
   echo "FAIL: setting the values changed more than the two env entries" >&2
   diff <(grep -v -e 'LLM_OIDC_JWKS_URL' -e 'OIDC_KEYS_URL' "$WORK/render-set.yaml" | grep -v -F "$JWKS_URL") \
        <(grep -v -e 'LLM_OIDC_JWKS_URL' -e 'OIDC_KEYS_URL' "$WORK/render-unset.yaml") | head -20 >&2 || true
+  fail=1
+fi
+
+# --- Meters (spec P5) and the pre-upgrade meters hook --------------------------
+# Both meters group by the four dimensions the collector records (P4), each
+# from the event field of the same name.
+OM_CONFIG="nebari-llm-serving-openmeter-config"
+yq 'select(.kind == "ConfigMap" and .metadata.name == "'"$OM_CONFIG"'") | .data["config.yaml"]' "$WORK/render-unset.yaml" \
+  | yq -o json -I0 '.meters | sort_by(.slug) | sort_keys(..)' > "$WORK/meters-config.json"
+for slug in llm_tokens llm_requests; do
+  for dim in surface agent instance subject; do
+    got="$(yq -p json -o yaml '.[] | select(.slug == "'"$slug"'") | .groupBy.'"$dim" "$WORK/meters-config.json")"
+    if [ "$got" = "\$.$dim" ]; then
+      echo "PASS: meter $slug groups by $dim from \$.$dim"
+    else
+      echo "FAIL: meter $slug groupBy.$dim is [$got], want [\$.$dim]" >&2
+      fail=1
+    fi
+  done
+done
+
+# The hook Job that adds new groupBy keys to the stored meters before an
+# upgrade. Helm runs it before it applies the release's ConfigMaps, so its
+# meters must come from its own env, never from the release's config
+# ConfigMap (which would still hold the old groupBy).
+HOOK_JOB="nebari-llm-serving-openmeter-meters"
+yq 'select(.kind == "Job" and .metadata.name == "'"$HOOK_JOB"'")' "$WORK/render-unset.yaml" > "$WORK/meters-job.yaml"
+if [ "$(yq '.metadata.annotations["helm.sh/hook"]' "$WORK/meters-job.yaml")" = "pre-upgrade" ]; then
+  echo "PASS: $HOOK_JOB is a pre-upgrade hook"
+else
+  echo "FAIL: no Job $HOOK_JOB with helm.sh/hook: pre-upgrade" >&2
+  fail=1
+fi
+mounted="$(yq '[.spec.template.spec.volumes[]? | select(.configMap.name == "'"$OM_CONFIG"'")] | length' "$WORK/meters-job.yaml")"
+if [ -s "$WORK/meters-job.yaml" ] && [ "$mounted" = "0" ]; then
+  echo "PASS: $HOOK_JOB does not mount the release's $OM_CONFIG"
+else
+  echo "FAIL: $HOOK_JOB is missing or mounts $OM_CONFIG, which still holds the old meters when the hook runs" >&2
+  fail=1
+fi
+yq '.spec.template.spec.containers[].env[]? | select(.name == "OPENMETER_METERS") | .value' "$WORK/meters-job.yaml" \
+  | yq -p json -o json -I0 'sort_by(.slug) | sort_keys(..)' > "$WORK/meters-hook.json" 2>/dev/null || true
+if [ -s "$WORK/meters-config.json" ] && cmp -s "$WORK/meters-config.json" "$WORK/meters-hook.json"; then
+  echo "PASS: $HOOK_JOB gets the config's meters in its env OPENMETER_METERS"
+else
+  echo "FAIL: $HOOK_JOB's OPENMETER_METERS [$(cat "$WORK/meters-hook.json")] is not the config's meters [$(cat "$WORK/meters-config.json")]" >&2
+  fail=1
+fi
+
+# Its pod must reach OpenMeter's API: some podSelector of the API's
+# NetworkPolicy names only labels the pod carries, with the same values.
+API_POLICY="nebari-llm-serving-openmeter-api"
+pod_labels="$(yq -o json -I0 '.spec.template.metadata.labels // {}' "$WORK/meters-job.yaml")"
+admitted=""
+while read -r sel; do
+  if [ -n "$sel" ] && [ "$(jq -n --argjson s "$sel" --argjson l "$pod_labels" '$s | to_entries | all(.value == $l[.key])')" = "true" ]; then
+    admitted=yes
+  fi
+done < <(yq -o json -I0 'select(.kind == "NetworkPolicy" and .metadata.name == "'"$API_POLICY"'") | .spec.ingress[].from[].podSelector.matchLabels | select(. != null)' "$WORK/render-unset.yaml")
+if [ -n "$admitted" ] && [ "$pod_labels" != "{}" ]; then
+  echo "PASS: $HOOK_JOB's pod carries labels the $API_POLICY NetworkPolicy admits"
+else
+  echo "FAIL: $HOOK_JOB's pod labels $pod_labels match no podSelector of the $API_POLICY NetworkPolicy" >&2
   fail=1
 fi
 

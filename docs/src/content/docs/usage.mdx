@@ -52,8 +52,8 @@ token type that is not zero:
 
 | Event | `id` | Data |
 | --- | --- | --- |
-| `llm.request` | gateway request ID | model, model resource, access path, user, team, API key, whether usage was reported, status |
-| `llm.tokens` | request ID + `:` + token type | model, model resource, access path, user, team, API key, `token_type`, `tokens` |
+| `llm.request` | gateway request ID | model, model resource, access path, user, team, API key, `subject`, `surface`, `agent`, `instance`, whether usage was reported, status |
+| `llm.tokens` | request ID + `:` + token type | model, model resource, access path, user, team, API key, `subject`, `surface`, `agent`, `instance`, `token_type`, `tokens` |
 
 Token types are the ones OpenMeter's price table uses: `input` (uncached
 input), `cache_read`, `cache_write` and `output`. The gateway's input count
@@ -87,6 +87,42 @@ the API key's client ID (`login` for a token):
 
 A key's team is the creator's team when they minted it; someone who changes
 teams keeps billing older keys to the old one until they mint new keys.
+
+Every event's data also repeats the subject it is billed to as `subject`, so
+a meter can group by it.
+
+### Agent tags
+
+A client calling the internal endpoint for a person, such as Tapas, can say
+which of its agents made the call with three request headers:
+`x-llm-usage-surface` (for example `chat`, `app`, `job` or `platform`),
+`x-llm-usage-agent` and `x-llm-usage-instance` (an app or job id). The
+collector records them in every event's data as `surface`, `agent` and
+`instance`, only when the call came with an OIDC token from a client listed
+in `auth.trustedClients`: the token's `azp` must be an entry's `clientId`
+and its `aud` must be, or include, that same entry's `audience`.
+
+```yaml
+auth:
+  trustedClients:
+    - clientId: tapas
+      audience: llm-models
+```
+
+For any other call, including every API-key call, the three fields are empty
+strings. A value longer than 128 characters, or with a character outside
+`A-Z a-z 0-9 . _ : / -`, is recorded as empty and the rest of the event is
+kept. Tags never change who is billed: untagged usage is billed the same
+way. Usage recorded before this release has no tags. Tags also need the
+access log's `auth_client`, `auth_audience` and `usage_*` fields: after
+upgrading, update your access-log entry from `examples/usage-access-log.yaml`;
+until then every call is recorded with empty tags.
+
+Both meters, `llm_tokens` and `llm_requests`, group by `surface`, `agent`,
+`instance` and `subject`, so usage and cost can be split by agent or by the
+person billed (for example a feature's cost query with
+`"group_by_dimensions": ["subject"]`). Usage recorded before this release
+reports an empty value for all four; its totals are unchanged.
 
 The key manager also creates, for each key creator, an OpenMeter customer
 whose key is the creator's `sub` and whose subject keys are that `sub` plus
@@ -228,8 +264,8 @@ tracks one).
 With `usage.enabled`, the operator adds a ClientTrafficPolicy named
 `llm-https-client-headers` (and `llm-internal-https-client-headers`) on the
 pack's listeners. It removes any `x-llm-client-id`, `x-auth-user`,
-`x-auth-subject` or `x-auth-groups` header a caller sends before
-authentication runs, and makes Envoy generate every request id.
+`x-auth-subject`, `x-auth-groups`, `x-auth-client` or `x-auth-audience`
+header a caller sends before authentication runs, and makes Envoy generate every request id.
 
 Envoy Gateway applies one ClientTrafficPolicy per listener: a policy on a
 listener replaces the Gateway-wide one there, with nothing merged. So if your
@@ -249,7 +285,8 @@ reason `UsageHeadersNotProtected`, on the Gateway (`kubectl describe
 gateway`), and logs it as an error: caller-sent identity headers are not
 removed there, so callers can choose the identity their usage is billed
 under. Add `headers.earlyRequestHeaders.remove: [x-llm-client-id,
-x-auth-user, x-auth-subject, x-auth-groups]` and `headers.requestID:
+x-auth-user, x-auth-subject, x-auth-groups, x-auth-client,
+x-auth-audience]` and `headers.requestID:
 Generate` to that policy. The collector also ignores any request the
 gateway itself rejected with 401 or 403, so keep the `response_code_details`
 field from the example.
@@ -291,6 +328,10 @@ meters:
       user: $.user
       team: $.team
       api_key: $.api_key
+      surface: $.surface
+      agent: $.agent
+      instance: $.instance
+      subject: $.subject
   - slug: llm_requests
     eventType: llm.request
     aggregation: COUNT
@@ -303,6 +344,10 @@ meters:
       user: $.user
       team: $.team
       api_key: $.api_key
+      surface: $.surface
+      agent: $.agent
+      instance: $.instance
+      subject: $.subject
 ```
 
 To price tokens, run OpenMeter's LLM price sync (`openmeter-jobs llm-cost
@@ -325,6 +370,92 @@ per model and token type, and can be narrowed to one customer. Bedrock model
 IDs such as `us.anthropic.claude-haiku-4-5-20251001-v1:0` are matched to the
 price table by OpenMeter; set your own prices with
 `POST /api/v3/openmeter/llm-cost/overrides`.
+
+### Meters on upgrade
+
+OpenMeter creates the meters from its config only when they are missing, and
+refuses to start when a stored meter differs from the config
+(`group by mismatch` in the API's log). So each upgrade first runs the
+`<release>-openmeter-meters` Job (a Helm pre-upgrade hook; Argo CD runs it
+before each sync). It adds the config's new `groupBy` keys to the stored
+meters through `PUT /api/v1/meters/{slug}`, which keeps every recorded
+event, and does nothing on a first install. If a stored meter differs in any
+other way (a `groupBy` key removed or changed, or another aggregation, event
+type or value property), the Job fails, naming the meter and the difference,
+and so does the upgrade; the running OpenMeter is left as it was.
+
+Under Argo CD, an install with the bundled OpenMeter needs the
+`CreateNamespace=true` sync option (or the namespace made beforehand): the
+Job runs as a PreSync hook, before the chart's own `Namespace` is applied,
+and cannot start in a namespace that does not exist yet.
+
+If OpenMeter's API is down when the Job runs (its pod restarting or
+rescheduled), the Job retries for about a minute and a half. If the API
+still does not answer, the Job succeeds anyway and logs a `WARN` line saying
+the stored meters were NOT checked, so the upgrade goes on. To see whether
+that left the API unable to start, read its log:
+
+```sh
+kubectl -n <namespace> logs job/<release>-openmeter-meters
+kubectl -n <namespace> logs deploy/<release>-openmeter-api | grep "group by mismatch"
+```
+
+If the API reports `group by mismatch`, its config no longer matches the
+stored meters. Waiting does not help: the old API pod mounts the same
+ConfigMap, whose file changes under it, so it fails the same way when it
+next restarts. A `helm upgrade` in this state does not return until the API
+is up, because the chart's other OpenMeter setup step needs it. Get an API
+running on a config that matches the stored meters, then run the upgrade
+again so the Job finds the API and adds the keys:
+
+- Roll back to the previous release (`helm rollback`, or the previous
+  revision in Argo CD).
+- Or, without a rollback, edit the meters in the ConfigMap
+  `<release>-openmeter-config` (key `config.yaml`, under `meters:`) back to
+  the stored `groupBy`, and restart the API. The API is down, so read the
+  stored meters from OpenMeter's Postgres:
+
+  ```sh
+  kubectl -n <namespace> exec \
+    "$(kubectl -n <namespace> get pod -o name \
+        -l cnpg.io/cluster=<release>-openmeter-db,cnpg.io/instanceRole=primary)" \
+    -c postgres -- psql -d openmeter \
+    -c "select key, group_by from meters where deleted_at is null"
+  kubectl -n <namespace> edit configmap <release>-openmeter-config
+  kubectl -n <namespace> rollout restart deploy/<release>-openmeter-api
+  ```
+
+  (With Helm, `helm -n <namespace> get manifest <release> --revision
+  <previous>` also shows the previous release's meters.) The next Helm
+  upgrade or Argo CD sync overwrites the edited ConfigMap, so once the API
+  is up, run the upgrade again; under Argo CD with self-heal on, the edit
+  is reverted at once, so turn self-heal off for the Application first.
+
+If the upgrade does not complete after the Job succeeded (it failed or was
+interrupted later), finish the upgrade, or put the old `groupBy` back as
+below, before OpenMeter's API next restarts: until then the stored meters
+have keys the old config lacks, and an API pod started from the old config
+refuses to start.
+
+The update is one way. To roll back to a release from before the meters
+gained `surface`, `agent`, `instance` and `subject`, first put each meter's
+old `groupBy` back through the API, for example for `llm_tokens`, with
+`kubectl -n <namespace> port-forward svc/<release>-openmeter-api 8888:80`
+running:
+
+```sh
+curl -X PUT http://localhost:8888/api/v1/meters/llm_tokens \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "llm_tokens", "description": "LLM tokens per model and token type",
+       "groupBy": {"model": "$.model", "model_resource": "$.model_resource",
+                   "token_type": "$.token_type", "access_path": "$.access_path",
+                   "user": "$.user", "team": "$.team", "api_key": "$.api_key"}}'
+```
+
+and the same for `llm_requests` with its old keys (`model`,
+`model_resource`, `usage_reported`, `response_code`, `access_path`, `user`,
+`team`, `api_key`). Otherwise the older OpenMeter config does not match the
+stored meters and its API does not start.
 
 ## What the numbers mean
 

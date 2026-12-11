@@ -1,0 +1,59 @@
+{{- /*
+Adds the config's new groupBy keys to OpenMeter's stored meters before an
+upgrade rolls the new config out. OpenMeter v1.0.0-beta.234 only creates
+config meters that are missing, and its API refuses to start when a stored
+meter differs from the config ("group by mismatch"); adding keys through
+PUT /api/v1/meters/{slug} is allowed and keeps every recorded event. Any
+other difference fails this Job, and with it the upgrade. The update is one
+way: rolling back past it needs each meter's old groupBy put back first
+(docs usage.mdx).
+
+A pre-upgrade hook, so it runs before Helm applies the release's resources;
+Argo CD runs it as PreSync, on every sync including the first. On a first
+sync the Job's namespace must already exist (the Application's
+CreateNamespace=true sync option, or a namespace made beforehand): PreSync
+runs before the chart's own Namespace is applied. With no API Service yet it
+exits 0 at once; when the Service has no endpoints (no API yet, or the API
+pod down) it retries for most of its timeout, then exits 0 with a warning
+that the stored meters were not checked. That holds where kube-proxy
+(iptables or IPVS) rejects connections to a Service with no endpoints; a
+network plugin that drops them instead makes the request time out, and the
+Job fails, which blocks the upgrade safely. Because the release's config
+ConfigMap still holds the old meters then, the new ones come in
+OPENMETER_METERS, rendered from the same om.meters as config.yaml. The pod
+carries the bootstrap Job's labels: the API's NetworkPolicy of the release
+being upgraded already admits them.
+*/ -}}
+{{- $api := include "om.name" (dict "root" . "component" "api") }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "om.name" (dict "root" . "component" "meters") }}
+  namespace: {{ include "om.namespace" $ }}
+  labels:
+    {{- include "om.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        {{- include "om.selector" (dict "root" . "component" "bootstrap") | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true}
+      containers:
+        - name: meters
+          image: {{ include "om.setupImage" . }}
+          command: ["/openmeter-setup", "meters"]
+          env:
+            - {name: OPENMETER_URL, value: {{ printf "http://%s" $api | quote }}}
+            - {name: OPENMETER_METERS, value: {{ (include "om.meters" . | fromYaml).meters | toJson | quote }}}
+          securityContext:
+            {{- include "om.securityContext" . | nindent 12 }}
+            readOnlyRootFilesystem: true
