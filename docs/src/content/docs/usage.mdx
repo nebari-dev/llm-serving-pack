@@ -599,6 +599,45 @@ to the key manager. The chart passes `limits.adminGroups` to the page, which
 matches them against the person's groups in either name or path form. The
 server decides who may change limits, whatever the page shows.
 
+### Which limit applies, and when it resets
+
+Spend limits are off on a default install. With `limits.enabled`, a person's
+limit is the first of these that exists:
+
+1. their own entry;
+2. the highest limit among the entries of the groups they are in, where "no
+   limit" counts as higher than any amount;
+3. the default entry;
+4. none, which is no limit.
+
+Group names match in either name or path form (`team-a` and `/team-a` are the
+same group, `/team-a` is not `/team-a-b`), compared in
+`auth.oidc.groupsClaimForm`. On the external endpoint the checker takes the
+groups from the identity record the key manager keeps of each person (the
+ConfigMap `<fullname>-identities`, written only with `usage.enabled` or
+`limits.enabled`). A record is rewritten at most once a day when nothing
+changed, and one older than 7 days is ignored, so that person's own entry and
+then the default apply until they next use the key manager's page or the
+internal endpoint.
+
+The period is the calendar month in UTC: spend counts from the first instant
+of the month and resets at the start of the next one. Spend is one dollar
+figure per person across every model and both endpoints, the number the usage
+console shows.
+
+A limit is not exact. Spend is recorded when a request ends, so a person can
+go past their limit by what the requests already in flight cost, plus what is
+spent during one `limits.checker.spendRefresh` and OpenMeter's ingest lag. It
+grows with how many requests a person runs at once, and is not bounded by time
+alone.
+
+Usage OpenMeter cannot price costs $0 and never counts toward a limit. With
+limits on, the chart's install notes warn about the two cases to check before
+you rely on limits: a model resource with no priced feature (add it to
+`openmeter.modelResources`, or give it a price in `openmeter.prices`), and a
+`PassthroughModel` with `catchAll: true`, which routes model ids no price list
+was written for. The usage console marks unpriced tokens.
+
 ### What a person over their limit sees
 
 A request from a person whose spend this month has reached their limit gets
