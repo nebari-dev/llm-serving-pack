@@ -467,3 +467,83 @@ func TestUnknownKIDWhileKeysUnavailable(t *testing.T) {
 		t.Fatalf("known key refused: %v", err)
 	}
 }
+
+// Trusted clients (P14): a token is a trusted client's only when its azp and
+// its aud both match one entry; such a token is accepted beside ClientID's and
+// reported by AcceptedAsTrusted, so the caller can hold it to its routes. A
+// Config with no Trusted (the usage console's) behaves as before.
+func TestTrustedClients(t *testing.T) {
+	priv := genKey(t)
+	trusted := []TrustedClient{{ClientID: "javo-javo", Audience: "llm-models"}}
+	tests := []struct {
+		name           string
+		clientID       string
+		acceptAudience bool
+		trusted        []TrustedClient
+		claims         jwt.MapClaims
+		wantAccept     bool
+		wantTrusted    bool
+	}{
+		{"SPA token accepted as today", "spa", false, trusted,
+			jwt.MapClaims{"azp": "spa", "aud": "account"}, true, false},
+		{"trusted token, aud a single string", "spa", false, trusted,
+			jwt.MapClaims{"azp": "javo-javo", "aud": "llm-models"}, true, true},
+		{"trusted token, aud a list naming the audience", "spa", false, trusted,
+			jwt.MapClaims{"azp": "javo-javo", "aud": []string{"account", "llm-models"}}, true, true},
+		{"azp matches, aud another", "spa", false, trusted,
+			jwt.MapClaims{"azp": "javo-javo", "aud": "frames"}, false, false},
+		{"azp matches, no aud", "spa", false, trusted,
+			jwt.MapClaims{"azp": "javo-javo"}, false, false},
+		{"aud matches, azp another", "spa", false, trusted,
+			jwt.MapClaims{"azp": "other", "aud": "llm-models"}, false, false},
+		{"azp of one entry, aud of another", "spa", false,
+			[]TrustedClient{{ClientID: "javo-javo", Audience: "a"}, {ClientID: "other", Audience: "llm-models"}},
+			jwt.MapClaims{"azp": "javo-javo", "aud": "llm-models"}, false, false},
+		{"entry with an empty audience never matches", "spa", false,
+			[]TrustedClient{{ClientID: "javo-javo"}},
+			jwt.MapClaims{"azp": "javo-javo"}, false, false},
+		{"entry with an empty client never matches", "spa", false,
+			[]TrustedClient{{Audience: "llm-models"}},
+			jwt.MapClaims{"aud": "llm-models"}, false, false},
+		{"ClientID empty: trusted token still marked", "", false, trusted,
+			jwt.MapClaims{"azp": "javo-javo", "aud": "llm-models"}, true, true},
+		{"ClientID empty: any other client accepted, unmarked", "", false, trusted,
+			jwt.MapClaims{"azp": "javo-javo", "aud": "frames"}, true, false},
+		{"no Trusted, ClientID empty: accepted, unmarked", "", false, nil,
+			jwt.MapClaims{"azp": "javo-javo", "aud": "llm-models"}, true, false},
+		{"usage console literal: other client refused", "usage-console", true, nil,
+			jwt.MapClaims{"azp": "javo-javo", "aud": "llm-models"}, false, false},
+		{"usage console literal: aud names the client", "usage-console", true, nil,
+			jwt.MapClaims{"azp": "gateway", "aud": []string{"account", "usage-console"}}, true, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newTestValidator(t, &priv.PublicKey)
+			v.clientID, v.acceptAudience, v.trusted = tc.clientID, tc.acceptAudience, tc.trusted
+			claims, err := v.ValidateToken(context.Background(), signToken(t, priv, tc.claims))
+			if (err == nil) != tc.wantAccept {
+				t.Fatalf("accepted: got err %v, want accept %v", err, tc.wantAccept)
+			}
+			if err != nil {
+				return
+			}
+			got, ok := v.AcceptedAsTrusted(claims)
+			if ok != tc.wantTrusted {
+				t.Fatalf("AcceptedAsTrusted: got %v, want %v", ok, tc.wantTrusted)
+			}
+			if ok && got != trusted[0] {
+				t.Errorf("trusted entry: got %+v, want %+v", got, trusted[0])
+			}
+		})
+	}
+}
+
+// New keeps the Config's Trusted list, so a validator built the production way
+// accepts a trusted client's token.
+func TestNewKeepsTrusted(t *testing.T) {
+	v := New(Config{Issuer: testIssuer, ClientID: "spa", Trusted: []TrustedClient{{ClientID: "javo-javo", Audience: "llm-models"}}})
+	v.Stop()
+	if len(v.trusted) != 1 || v.trusted[0].ClientID != "javo-javo" || v.trusted[0].Audience != "llm-models" {
+		t.Fatalf("trusted: got %+v", v.trusted)
+	}
+}
