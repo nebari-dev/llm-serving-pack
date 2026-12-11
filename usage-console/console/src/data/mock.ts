@@ -227,7 +227,6 @@ function pickTags(r: () => number) {
   return tagVariants[tagVariants.length - 1]
 }
 
-const actors = ['u_4412', 'u_0981', 'u_2231', 'svc-digest', 'u_7713', undefined, undefined]
 
 export function makeReceipt(ts: number, r: () => number = rand, opts: { inFlight?: boolean } = {}): Receipt {
   const key = weightedKey(r)
@@ -258,7 +257,8 @@ export function makeReceipt(ts: number, r: () => number = rand, opts: { inFlight
     team: key.team,
     project: key.project,
     projectId: key.projectId,
-    actor: pick(actors, r),
+    // The key's owner, the form Spend's user filter matches.
+    actor: key.owner,
     ...(tags.surface && { surface: tags.surface }),
     ...(tags.agent && { agent: tags.agent }),
     ...(tags.instance && { instance: tags.instance }),

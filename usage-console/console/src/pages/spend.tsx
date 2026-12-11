@@ -14,7 +14,7 @@ import { toast } from '@/components/ui/toast'
 import { dataMode, type SpendRow, type SpendView } from '@/data/catalog'
 import { downloadText, spendCsv } from '@/lib/csv'
 import { int, money, unpricedNote } from '@/lib/format'
-import { hasTagFilter, type TagDim, tagDims, tagFiltersOf } from '@/lib/tags'
+import { groupName, hasTagFilter, type TagDim, tagDims, tagFiltersOf } from '@/lib/tags'
 import { cn } from '@/lib/utils'
 import { rangeLabel, type TimeRange, useApp } from '@/state/app-state'
 import { useLive } from '@/state/live'
@@ -74,19 +74,27 @@ function pctChange(now: number, prev: number) {
   return prev > 0 ? ((now - prev) / prev) * 100 : null
 }
 
-function downloadCsv(view: SpendView) {
-  const name = `spend-${view.by}-${view.range}.csv`
+function downloadCsv(view: SpendView, filtered: boolean) {
+  const name = `spend-${view.by}-${view.range}${filtered ? '-filtered' : ''}.csv`
   downloadText(name, spendCsv(view))
-  toast.add({ title: 'CSV downloaded', description: `${name}: ${view.rows.length} rows, ${new Date(view.from).toISOString()} to ${new Date(view.to).toISOString()}`, type: 'success' })
+  toast.add({ title: filtered ? 'Filtered CSV downloaded' : 'CSV downloaded', description: `${name}: ${view.rows.length} rows, ${new Date(view.from).toISOString()} to ${new Date(view.to).toISOString()}`, type: 'success' })
 }
 
 export function SpendPage() {
   const { range } = useApp()
   const navigate = useNavigate()
-  const [mode, setMode] = useState<'trend' | 'breakdown'>('trend')
-  const [dim, setDim] = useState<Dim>('team')
-  // The filters live in the URL, so a view can be shared and the back button keeps it.
+  // The grouping, the tab and the filters live in the URL, so a view can be shared and the back button keeps it.
   const [params, setParams] = useSearchParams()
+  const mode: 'trend' | 'breakdown' = params.get('view') === 'breakdown' ? 'breakdown' : 'trend'
+  const dim: Dim = dims.find((d) => d.value === params.get('by'))?.value ?? 'team'
+  const setParam = (name: string, value: string | null) => {
+    const next = new URLSearchParams(params)
+    if (value === null) next.delete(name)
+    else next.set(name, value)
+    setParams(next, { replace: true })
+  }
+  const setMode = (m: 'trend' | 'breakdown') => setParam('view', m === 'trend' ? null : m)
+  const setDim = (d: Dim) => setParam('by', d === 'team' ? null : d)
   const filterKey = tagDimsKey(params)
   const filters = useMemo(() => tagFiltersOf(params), [filterKey]) // eslint-disable-line react-hooks/exhaustive-deps
   const filtered = hasTagFilter(filters)
@@ -118,7 +126,7 @@ export function SpendPage() {
           </>
         }
         actions={
-          <Button variant="outline" disabled={!loaded || !view.rows.length} onClick={() => downloadCsv(view)}>
+          <Button variant="outline" disabled={!loaded || !view.rows.length} onClick={() => downloadCsv(view, filtered)}>
             <Download /> Export CSV
           </Button>
         }
@@ -277,7 +285,7 @@ function TrendChart({ view, dim }: { view: SpendView; dim: Dim }) {
     const present = trend.order.filter((k) => trend.points.some((p) => (p.values[k] ?? 0) > 0))
     const top = present.slice(0, 5)
     const rest = present.slice(5)
-    const series = top.map((k, i) => ({ key: k, label: trend.labels[k] ?? k, color: palette[i] }))
+    const series = top.map((k, i) => ({ key: k, label: groupName(dim, k, trend.labels[k] ?? k), color: palette[i] }))
     if (rest.length) series.push({ key: '__other', label: `Other (${rest.length})`, color: 'var(--series-other)' })
     const byLabel = new Map<string, number>()
     const rows = trend.points.map((p) => {
@@ -384,12 +392,12 @@ function BreakdownTable({ rows, dim, onDrill }: { rows: SpendRow[]; dim: Dim; on
                       e.stopPropagation()
                       onDrill(r)
                     }}
-                    aria-label={`Open receipts for ${r.label}`}
+                    aria-label={`Open receipts for ${groupName(dim, r.id, r.label)}`}
                   >
-                    <span className={cn(dim !== 'team' && dim !== 'provider' && 'font-mono text-[0.8125rem]')}>{r.label}</span>
+                    <span className={cn(dim !== 'team' && dim !== 'provider' && 'font-mono text-[0.8125rem]')}>{groupName(dim, r.id, r.label)}</span>
                   </button>
                 ) : (
-                  <span title="Traffic has no filter for this group.">{r.label}</span>
+                  <span title="Traffic has no filter for this group.">{groupName(dim, r.id, r.label)}</span>
                 )}
                 {r.sub && <div className="text-xs text-muted-foreground">{r.sub}</div>}
               </TableCell>

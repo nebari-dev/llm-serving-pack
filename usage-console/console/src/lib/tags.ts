@@ -12,6 +12,14 @@ export const untaggedLabel = 'untagged'
 /** What to show for a tag value: the untagged group is never an empty cell. */
 export const tagLabel = (v: string) => (v === '' ? untaggedLabel : v)
 
+/** Group-by dimensions whose "" group is untagged usage. */
+export const isTagGroupDim = (dim: string) => dim === 'surface' || dim === 'agent' || dim === 'instance'
+
+/** A spend group's name: the server sends the untagged group as id "" with an empty label. */
+export function groupName(dim: string, id: string, label: string) {
+  return isTagGroupDim(dim) ? label || tagLabel(id) : label
+}
+
 export const tagDimLabels: Record<TagDim, string> = { surface: 'Surface', agent: 'Agent', instance: 'Instance', user: 'User' }
 
 /** The surfaces the product tags calls with. */

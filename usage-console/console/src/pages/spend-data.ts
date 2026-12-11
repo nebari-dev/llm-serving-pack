@@ -6,7 +6,7 @@
 
 import { dataMode, keys, modelById, now, seedRates, type SpendDim, type SpendRow, type SpendView, spendSeries, tagVariants, teams } from '@/data/catalog'
 import { keyModels } from '@/data/mock'
-import { appendTagParams, hasTagFilter, tagLabel, type TagFilters } from '@/lib/tags'
+import { appendTagParams, groupName, hasTagFilter, type TagFilters } from '@/lib/tags'
 import type { TimeRange } from '@/state/app-state'
 
 export type Dim = SpendDim
@@ -41,9 +41,10 @@ export function spendPath(range: TimeRange, by: Dim, filters: Partial<TagFilters
 export function trafficHref(dim: Dim, r: SpendRow, filters: Partial<TagFilters> = {}) {
   if (r.noDrill || dim === 'provider') return null
   const q = new URLSearchParams()
-  // A filter on the grouped dimension is replaced by the row, not added to it.
-  appendTagParams(q, { ...filters, [dim]: [] })
-  q.append(dim, r.id)
+  // Traffic calls the person filter `user`. A filter on the grouped dimension is replaced by the row, not added to it.
+  const param = dim === 'person' ? 'user' : dim
+  appendTagParams(q, { ...filters, [param]: [] })
+  q.append(param, r.id)
   return `/traffic?${q}`
 }
 
@@ -190,7 +191,7 @@ function passes(c: Cell, f: Partial<TagFilters>) {
 
 /** A group's display label: the untagged group is named, never blank. */
 function groupLabel(dim: Dim, id: string, fallback: string) {
-  return dim === 'surface' || dim === 'agent' || dim === 'instance' ? tagLabel(id) : fallback
+  return groupName(dim, id, fallback)
 }
 
 export function breakdown(dim: Dim, range: TimeRange, filters: Partial<TagFilters> = {}): BreakdownRow[] {

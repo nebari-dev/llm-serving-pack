@@ -111,7 +111,7 @@ export function TrafficPage() {
   const [announce, setAnnounce] = useState('')
 
   const allDims: Dim[] = [...dims.map((d) => d.dim), ...tagDims]
-  const filterKey = allDims.map((d) => d + '=' + params.getAll(d).join(',')).join('&')
+  const filterKey = JSON.stringify(allDims.map((d) => params.getAll(d)))
   const filters = useMemo(() => {
     const f = {} as Filters
     for (const d of allDims) f[d] = params.getAll(d)

@@ -74,6 +74,14 @@ describe('drill to traffic', () => {
     expect(q.getAll('user')).toEqual(['a'])
   })
 
+  it('maps the person grouping to the user filter', () => {
+    const href = trafficHref('person', { ...row, id: 'a@acme.dev' }, { user: ['b'], agent: ['pi'] })
+    const q = new URL(href ?? '', 'http://x').searchParams
+    expect(q.getAll('user')).toEqual(['a@acme.dev'])
+    expect(q.getAll('agent')).toEqual(['pi'])
+    expect(q.has('person')).toBe(false)
+  })
+
   it('drills the untagged group as an empty value', () => {
     const href = trafficHref('agent', { ...row, id: '' })
     expect(new URL(href ?? '', 'http://x').searchParams.getAll('agent')).toEqual([''])
@@ -109,7 +117,7 @@ describe('traffic filters', () => {
     const untagged = hit({ surface: [''] })
     expect(untagged.length).toBeGreaterThan(0)
     expect(untagged.every((r) => !r.surface)).toBe(true)
-    expect(hit({ user: ['u_4412'] }).every((r) => r.actor === 'u_4412')).toBe(true)
+    expect(hit({ user: ['priya@acme.dev'] }).every((r) => r.actor === 'priya@acme.dev')).toBe(true)
   })
 
   it('mock receipts include chat/pi and app/pi', () => {

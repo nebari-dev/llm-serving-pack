@@ -77,9 +77,9 @@ function TextFilter({ dim, selected, onChange, suggestions }: { dim: TagDim; sel
         type="text"
         value={draft}
         list={suggestions ? `tag-${dim}-suggestions` : undefined}
-        placeholder={`${label}…`}
+        placeholder={dim === 'user' ? 'Username…' : `${label}…`}
         aria-label={`Add ${label.toLowerCase()} filter`}
-        title={`Type a ${dim} and press Enter`}
+        title={dim === 'user' ? 'Type a username and press Enter' : `Type a ${dim} and press Enter`}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
