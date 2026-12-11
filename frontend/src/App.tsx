@@ -1,3 +1,4 @@
+import { getAppConfig } from "@/app/config";
 import { CreateKeyDialog } from "@/components/CreateKeyDialog";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { KeyCreatedDialog } from "@/components/KeyCreatedDialog";
@@ -8,6 +9,11 @@ import { RevokeKeyDialog } from "@/components/RevokeKeyDialog";
 import { Topbar } from "@/components/Topbar";
 
 export default function App() {
+  // The chart writes limitsAdminGroups only with limits on. Without it the
+  // limits API answers 404, so do not mount the card (it would still request
+  // /api/limits/me and show an error on any non-404 failure).
+  const limitsOn = getAppConfig()?.limitsAdminGroups !== undefined;
+
   return (
     <div className="min-h-screen bg-canvas text-foreground">
       <Topbar />
@@ -23,7 +29,7 @@ export default function App() {
 
         <ErrorBanner />
 
-        <LimitCard className="pt-4" />
+        {limitsOn && <LimitCard className="pt-4" />}
 
         <KeysCard className="pt-4" />
 
