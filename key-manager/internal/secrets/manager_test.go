@@ -1001,7 +1001,7 @@ func TestBackfillInferredSubject(t *testing.T) {
 				return
 			}
 			if err != nil {
-				t.Fatalf("BackfillCreatorSubject: %v", err)
+				t.Fatalf("BackfillInferredSubject: %v", err)
 			}
 			if got != tc.wantReturned {
 				t.Errorf("returned subject %q, want %q", got, tc.wantReturned)
