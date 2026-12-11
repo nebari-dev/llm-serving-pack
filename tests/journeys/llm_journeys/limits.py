@@ -178,6 +178,10 @@ class LimitsClient:
         self._touched.append(("default", ""))
         self._call("DELETE", "/api/limits/default")
 
+    def track(self, kind: str, key: str = "") -> None:
+        """Count a limit as this client's to restore although someone else is about to write it ("default", "group" or "person")."""
+        self._touched.append((kind, key))
+
     def snapshot(self) -> None:
         """Remember the limits as they are, for restore()."""
         self._before = self.list()

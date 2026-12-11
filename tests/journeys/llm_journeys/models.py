@@ -24,7 +24,7 @@ from kubernetes.client.rest import ApiException
 from nebari_journeys.keycloak import sweep_scratch_users
 from nebari_journeys.sweep import SweepResult
 
-from llm_journeys.groups import KeycloakGroups, sweep_scratch_groups
+from llm_journeys.groups import KeycloakGroups, sweep_limits_admin_group, sweep_scratch_groups
 from llm_journeys.release import read_state
 from llm_journeys.target import JOURNEY_LABEL, NOT_FOUND, Target
 from llm_journeys.usage import PROBE_CA_ENV
@@ -578,4 +578,6 @@ def sweep_leftovers(target: Target, state_path: Path | None = None, *, timeout: 
         "users": sweep_scratch_users(_HoldingKeycloak(target.keycloak, held_users)),
         # F10's scratch team groups; no F13 state names a group.
         "groups": sweep_scratch_groups(KeycloakGroups(target.keycloak)),
+        # F16's limits admin group, only when it carries the journey marker.
+        "limits admin group": sweep_limits_admin_group(KeycloakGroups(target.keycloak)),
     }

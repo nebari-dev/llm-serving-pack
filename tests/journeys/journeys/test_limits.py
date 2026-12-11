@@ -166,6 +166,7 @@ def test_effective_limit_follows_the_rule(target, scratch_team, limits_api, scra
 def test_limits_api_is_admin_only_and_takes_decimal_strings(target, limits_api, scratch_user, user_token):
     outsider = scratch_user(groups=[target.llm_group])
     api = limits.LimitsClient(target.key_manager, lambda: user_token(*outsider))
+    limits_api.track("default")  # so a regression that lets these PUTs through is still undone at teardown
     assert api.raw("PUT", "/api/limits/default", {"limit": "5"}).status == 403, "a person outside the admin group"
     assert api.raw("GET", "/api/limits").status == 403, "listing, outside the admin group"
     assert limits_api.raw("PUT", "/api/limits/default", {"limit": 10}).status == 400, "a JSON number"

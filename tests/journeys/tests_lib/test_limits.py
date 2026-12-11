@@ -365,3 +365,20 @@ def test_egress_blocked_deletes_its_policy_and_tolerates_one_already_gone():
     with pytest.raises(ApiException):
         with checker.egress_blocked(target, "ns", deployment, ["10.0.0.1"]) as name:
             networking.delete_errors[name] = ApiException(status=500, reason="boom")
+
+
+def test_clear_restart_removes_the_annotation_by_null_and_keeps_the_env():
+    body = checker.clear_restart(checker.env_patch("c", {"A": "1"}))
+    assert body["spec"]["template"]["metadata"]["annotations"] == {checker.RESTART_ANNOTATION: None}
+    assert body["spec"]["template"]["spec"]["containers"][0]["env"] == [{"name": "A", "value": "1"}]
+
+
+def test_track_makes_restore_undo_a_write_someone_else_made():
+    fake = FakeLimits()
+    with http_fake(fake) as (base_url, _):
+        api = api_for(base_url)
+        api.snapshot()
+        api.track("default")
+        fake.default = "5"  # written by another client
+        api.restore()
+    assert fake.default is None

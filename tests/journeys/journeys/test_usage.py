@@ -585,21 +585,36 @@ def _untagged(rows: list[usage.TagRow], sub: str) -> int:
     return sum(r.value for r in rows if r.subject == sub and (r.surface, r.agent, r.instance) == ("", "", ""))
 
 
+def _settled_untagged(tagging, quiet: float = 12.0) -> int:
+    """The member's untagged event count once it has held still for `quiet` seconds (and is at least the 2 warm-ups)."""
+    deadline = time.monotonic() + TAG_TIMEOUT
+    last, since = None, time.monotonic()
+    while True:
+        count = _untagged(tagging.source.tag_rows(tagging.since), tagging.sub)
+        if count != last:
+            last, since = count, time.monotonic()
+        elif count >= 2 and time.monotonic() - since >= quiet:
+            return count
+        assert time.monotonic() < deadline, f"the warm-up's events never settled: {count}"
+        time.sleep(POLL)
+
+
 @pytest.mark.feature("F17")
 @pytest.mark.integration
 def test_forged_tags_from_an_untrusted_client_are_dropped(tagging, collector_trusts):
     forged, control = _instance(), _instance()
     # No client is trusted: the member's token tags are as good as a stranger's. Tags on an
-    # API-key request are never read either, whoever the key's owner is. The warm-up's two
-    # calls and these two are all billed to the member with no tags: at least 4 such events
-    # (a warm-up that needed retries can add more, so the count is a floor).
+    # API-key request are never read either, whoever the key's owner is. The two forged calls
+    # are billed to the member with no tags, so the untagged count rises by exactly 2 over what
+    # the warm-up left (counted once it has stopped changing).
+    before = _settled_untagged(tagging)
     with collector_trusts([]):
         assert tagging.internal(_tags("job", "forged-agent", forged))() == 200
         assert tagging.external(_tags("job", "forged-agent", forged))() == 200
         # Leave the block only once the events have landed, so the collector still distrusts the
         # client when it handles them.
         deadline = time.monotonic() + TAG_TIMEOUT
-        while _untagged(tagging.source.tag_rows(tagging.since), tagging.sub) < 4:
+        while _untagged(tagging.source.tag_rows(tagging.since), tagging.sub) < before + 2:
             assert time.monotonic() < deadline, "the forged calls' untagged events never landed"
             time.sleep(POLL)
     with collector_trusts([limits.trusted_entry(tagging.claims)]):
@@ -611,4 +626,4 @@ def test_forged_tags_from_an_untrusted_client_are_dropped(tagging, collector_tru
     seen = tagging.source.tag_rows(tagging.since)
     kept = [r for r in seen if r.instance == forged or r.agent == "forged-agent"]
     assert not kept, f"forged tags reached an event: {kept}"
-    assert _untagged(seen, tagging.sub) >= 4
+    assert _untagged(seen, tagging.sub) >= before + 2

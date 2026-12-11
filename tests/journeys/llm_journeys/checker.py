@@ -167,6 +167,13 @@ def restart_patch(stamp: str) -> dict:
     return {"spec": {"template": {"metadata": {"annotations": {RESTART_ANNOTATION: stamp}}}}}
 
 
+def clear_restart(body: dict) -> dict:
+    """`body` that also removes the restart annotation, if a restart() left it (null deletes a key in a merge)."""
+    template = body.setdefault("spec", {}).setdefault("template", {})
+    template.setdefault("metadata", {}).setdefault("annotations", {})[RESTART_ANNOTATION] = None
+    return body
+
+
 def egress_block_policy(name: str, pod_labels: Mapping[str, str], blocked: Sequence[str]) -> dict:
     """A NetworkPolicy: the selected pods may send to any address except `blocked` (single IPv4 addresses).
 
@@ -246,12 +253,17 @@ def env_changed(apps: client.AppsV1Api, namespace: str, name: str, container: st
         patch_and_wait(apps, namespace, name, env_patch(container, changes), timeout=timeout, interval=interval)
         yield
     finally:
-        patch_and_wait(apps, namespace, name, env_patch(container, original), timeout=timeout, interval=interval)
+        # The restore rolls the pods anyway, so it also drops the annotation restart() left.
+        patch_and_wait(apps, namespace, name, clear_restart(env_patch(container, original)), timeout=timeout,
+                       interval=interval)
 
 
 def restart(apps: client.AppsV1Api, namespace: str, name: str, *, timeout: float = ROLLOUT_TIMEOUT,
             interval: float = POLL_INTERVAL) -> None:
-    """Roll every pod of the Deployment and wait for the new ones."""
+    """Roll every pod of the Deployment and wait for the new ones.
+
+    Leaves RESTART_ANNOTATION on the pod template; env_changed's restore removes it.
+    """
     patch_and_wait(apps, namespace, name, restart_patch(uuid.uuid4().hex), timeout=timeout, interval=interval)
 
 
