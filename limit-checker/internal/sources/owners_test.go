@@ -258,3 +258,47 @@ func TestOwnersEscapesClientID(t *testing.T) {
 		})
 	}
 }
+
+// A negative answer (unknown key, or a key found with no subject) is reused
+// for NegativeTTL only, so a key minted moments ago is soon seen; a positive
+// answer keeps TTL. A zero NegativeTTL uses TTL.
+func TestOwnersNegativeCache(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		subject     string
+		negativeTTL time.Duration
+		advance     time.Duration
+		wantCalls   int32
+	}{
+		{name: "unknown key reused within the negative TTL", status: 404, negativeTTL: 10 * time.Second, advance: 9 * time.Second, wantCalls: 1},
+		{name: "unknown key fetched again after the negative TTL", status: 404, negativeTTL: 10 * time.Second, advance: 10 * time.Second, wantCalls: 2},
+		{name: "empty subject fetched again after the negative TTL", status: 200, subject: "", negativeTTL: 10 * time.Second, advance: 10 * time.Second, wantCalls: 2},
+		{name: "empty subject reused within the negative TTL", status: 200, subject: "", negativeTTL: 10 * time.Second, advance: 9 * time.Second, wantCalls: 1},
+		{name: "known owner keeps the TTL", status: 200, subject: "sub-alice", negativeTTL: 10 * time.Second, advance: 59 * time.Second, wantCalls: 1},
+		{name: "zero negative TTL uses the TTL", status: 404, advance: 59 * time.Second, wantCalls: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(ownerJSON(tt.subject, "")))
+			}))
+			defer srv.Close()
+			clk := &clock{t: t0}
+			o := &Owners{BaseURL: srv.URL, TTL: time.Minute, NegativeTTL: tt.negativeTTL, Now: clk.Now}
+
+			for i := range 2 {
+				if _, _, _, err := o.Owner(context.Background(), "key-1"); err != nil {
+					t.Fatalf("call %d: %v", i, err)
+				}
+				clk.Add(tt.advance)
+			}
+			if n := calls.Load(); n != tt.wantCalls {
+				t.Errorf("key manager called %d times, want %d", n, tt.wantCalls)
+			}
+		})
+	}
+}

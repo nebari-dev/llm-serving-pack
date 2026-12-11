@@ -27,8 +27,9 @@ const DefaultLookupTimeout = 150 * time.Millisecond
 const maxAnswerBytes = 1 << 20
 
 // Owners is a check.Owners over the key manager's
-// GET /internal/v1/key-owners/{clientID} (contract P13). Answers, including
-// "unknown key", are cached for TTL; errors are not. The owner's current
+// GET /internal/v1/key-owners/{clientID} (contract P13). An answer naming
+// an owner is cached for TTL, a negative one (unknown key, or no subject)
+// for NegativeTTL; errors are not cached. The owner's current
 // groups are answered only when the key manager recorded them less than
 // check.GroupsMaxAge before Now() at the time of the call (also for an
 // answer from the cache); the groups frozen on the key at minting are never
@@ -44,8 +45,12 @@ type Owners struct {
 	// extension policy's messageTimeout. Nil uses a client with
 	// DefaultLookupTimeout.
 	HTTP *http.Client
-	// TTL is how long an answer is reused.
+	// TTL is how long an answer naming an owner is reused.
 	TTL time.Duration
+	// NegativeTTL is how long a negative answer (an unknown key, or a key
+	// found with no subject) is reused; zero means TTL. Keep it short: the
+	// key manager may not have read a key minted moments ago.
+	NegativeTTL time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 
@@ -105,11 +110,19 @@ func (o *Owners) now() time.Time {
 	return time.Now()
 }
 
+// ttl is how long e is reused.
+func (o *Owners) ttl(e ownerEntry) time.Duration {
+	if (!e.found || e.answer.Subject == "") && o.NegativeTTL > 0 {
+		return o.NegativeTTL
+	}
+	return o.TTL
+}
+
 func (o *Owners) cached(clientID string, now time.Time) (ownerEntry, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	e, ok := o.cache[clientID]
-	if !ok || now.Sub(e.fetchedAt) >= o.TTL {
+	if !ok || now.Sub(e.fetchedAt) >= o.ttl(e) {
 		return ownerEntry{}, false
 	}
 	return e, true

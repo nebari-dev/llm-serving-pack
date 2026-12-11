@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/nebari-dev/llm-serving-pack/limit-checker/internal/check"
 	"github.com/nebari-dev/llm-serving-pack/shared/limits"
@@ -147,16 +148,33 @@ func newHarness(t *testing.T, age SpendAge) *harness {
 	return h
 }
 
+// Envoy route names of a model's two routes (httproute/<ns>/<route>/...).
+const (
+	internalRoute = "httproute/llm/m-internal/rule/0/match/0/llm-internal_example_com"
+	externalRoute = "httproute/llm/m-external/rule/0/match/0/llm_example_com"
+)
+
 // headers builds a request-headers message as Envoy sends it: lower-case
-// names, values in raw_value.
-func headers(kv ...string) *extprocv3.ProcessingRequest {
+// names, values in raw_value, and the route name as the xds.route_name
+// attribute under the ext_proc filter's name ("" for no attributes).
+func headers(route string, kv ...string) *extprocv3.ProcessingRequest {
 	hm := &corev3.HeaderMap{}
 	for i := 0; i+1 < len(kv); i += 2 {
 		hm.Headers = append(hm.Headers, &corev3.HeaderValue{Key: kv[i], RawValue: []byte(kv[i+1])})
 	}
-	return &extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestHeaders{
+	req := &extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestHeaders{
 		RequestHeaders: &extprocv3.HttpHeaders{Headers: hm, EndOfStream: false},
 	}}
+	if route != "" {
+		req.Attributes = routeAttributes(AttributesKey, route)
+	}
+	return req
+}
+
+func routeAttributes(filter, route string) map[string]*structpb.Struct {
+	return map[string]*structpb.Struct{filter: {Fields: map[string]*structpb.Value{
+		AttrRouteName: structpb.NewStringValue(route),
+	}}}
 }
 
 // exchange sends each message on one stream and returns the answers.
@@ -238,35 +256,61 @@ func TestProcessRequestHeaders(t *testing.T) {
 		wantAsked   []string
 		spendNotYet bool
 	}{
-		{name: "token caller under the default", req: headers("x-auth-subject", "carol")},
-		{name: "token caller over the default", req: headers("x-auth-subject", "alice"), wantRefuse: true},
-		{name: "token groups as base64 JSON lift the limit", req: headers("x-auth-subject", "alice", "x-auth-groups", groupsB64("llm-users", "/org/team-a"))},
-		{name: "token groups comma separated lift the limit", req: headers("x-auth-subject", "alice", "x-auth-groups", "llm-users, /org/team-a")},
-		{name: "token groups that match no entry", req: headers("x-auth-subject", "alice", "x-auth-groups", groupsB64("/org/team-a-b")), wantRefuse: true},
-		{name: "api key limited as its owner", req: headers("x-llm-client-id", "key-alice"), wantRefuse: true, wantAsked: []string{"key-alice"}},
-		{name: "api key with the owner's current groups", req: headers("x-llm-client-id", "key-bob"), wantAsked: []string{"key-bob"}},
-		{name: "unknown key is its own subject", req: headers("x-llm-client-id", "key-gone"), wantRefuse: true, wantAsked: []string{"key-gone"}},
-		{name: "owner lookup error fails open", req: headers("x-llm-client-id", "key-err"), wantReason: check.ReasonOwnerLookup, wantAsked: []string{"key-err"}},
+		// Internal endpoint: the token's subject and groups decide.
+		{name: "token caller under the default", req: headers(internalRoute, "x-auth-subject", "carol")},
+		{name: "token caller over the default", req: headers(internalRoute, "x-auth-subject", "alice"), wantRefuse: true},
+		{name: "token groups as base64 JSON lift the limit", req: headers(internalRoute, "x-auth-subject", "alice", "x-auth-groups", groupsB64("llm-users", "/org/team-a"))},
+		{name: "token groups comma separated lift the limit", req: headers(internalRoute, "x-auth-subject", "alice", "x-auth-groups", "llm-users, /org/team-a")},
+		{name: "token groups that match no entry", req: headers(internalRoute, "x-auth-subject", "alice", "x-auth-groups", groupsB64("/org/team-a-b")), wantRefuse: true},
 		{
-			// The gateway removes a caller's x-llm-client-id before any
-			// filter runs (contract C2), so a token call never carries one.
-			// If one arrives anyway, the verified token's subject decides
-			// and the key is not looked up: carol is under, and the key's
-			// owner (alice) is over.
-			name: "token call with a caller-sent client id is limited by the token",
-			req:  headers("x-auth-subject", "carol", "x-llm-client-id", "key-alice"),
+			// A client id on the internal endpoint can only be one the
+			// caller sent: it is ignored and never looked up. carol is
+			// under; the key's owner (alice) is over.
+			name: "internal: forged client id beside the token is ignored",
+			req:  headers(internalRoute, "x-auth-subject", "carol", "x-llm-client-id", "key-alice"),
+		},
+		{name: "internal: forged client id does not lift an over-limit token", req: headers(internalRoute, "x-auth-subject", "alice", "x-llm-client-id", "key-bob"), wantRefuse: true},
+		{name: "internal: forged client id alone is no subject", req: headers(internalRoute, "x-llm-client-id", "key-alice"), wantReason: check.ReasonNoSubject},
+		{name: "internal: no identity fails open", req: headers(internalRoute, "content-type", "application/json"), wantReason: check.ReasonNoSubject},
+		{name: "internal: spend not loaded fails open", req: headers(internalRoute, "x-auth-subject", "alice"), spendNotYet: true, wantReason: check.ReasonSpendNotLoaded},
+
+		// External endpoint: the API key's owner decides.
+		{name: "api key limited as its owner", req: headers(externalRoute, "x-llm-client-id", "key-alice"), wantRefuse: true, wantAsked: []string{"key-alice"}},
+		{name: "api key with the owner's current groups", req: headers(externalRoute, "x-llm-client-id", "key-bob"), wantAsked: []string{"key-bob"}},
+		{name: "unknown key is its own subject", req: headers(externalRoute, "x-llm-client-id", "key-gone"), wantRefuse: true, wantAsked: []string{"key-gone"}},
+		{name: "owner lookup error fails open", req: headers(externalRoute, "x-llm-client-id", "key-err"), wantReason: check.ReasonOwnerLookup, wantAsked: []string{"key-err"}},
+		{
+			// x-auth-* on the external endpoint can only be what the caller
+			// sent: a forged under-limit subject does not lift the key's
+			// owner (alice, over).
+			name: "external: forged subject beside the key is ignored", wantRefuse: true, wantAsked: []string{"key-alice"},
+			req: headers(externalRoute, "x-llm-client-id", "key-alice", "x-auth-subject", "carol", "x-auth-groups", groupsB64("/org/team-a")),
 		},
 		{
-			name: "token call with a caller-sent client id is refused by the token",
-			req:  headers("x-auth-subject", "alice", "x-llm-client-id", "key-bob"), wantRefuse: true,
+			name: "external: forged over-limit subject does not refuse the key", wantAsked: []string{"key-bob"},
+			req: headers(externalRoute, "x-llm-client-id", "key-bob", "x-auth-subject", "alice"),
 		},
-		{name: "no identity fails open", req: headers("content-type", "application/json"), wantReason: check.ReasonNoSubject},
-		{name: "spend not loaded fails open", req: headers("x-auth-subject", "alice"), spendNotYet: true, wantReason: check.ReasonSpendNotLoaded},
+		{name: "external: forged subject alone is no subject", req: headers(externalRoute, "x-auth-subject", "alice"), wantReason: check.ReasonNoSubject},
+
+		// The route decides the path; without a known one the call passes.
+		{name: "no route attribute fails open", req: headers("", "x-auth-subject", "alice"), wantReason: check.ReasonNoRoute},
+		{name: "route with another suffix fails open", req: headers("httproute/llm/console/rule/0/match/0/x", "x-auth-subject", "alice"), wantReason: check.ReasonNoRoute},
+		{name: "route name not of an HTTPRoute fails open", req: headers("m-internal", "x-auth-subject", "alice"), wantReason: check.ReasonNoRoute},
+		{
+			name: "route attribute under another filter fails open", wantReason: check.ReasonNoRoute,
+			req: func() *extprocv3.ProcessingRequest {
+				r := headers("", "x-auth-subject", "alice")
+				r.Attributes = routeAttributes("envoy.filters.http.ext_proc/other", internalRoute)
+				return r
+			}(),
+		},
 		{
 			name: "value instead of raw_value is read",
-			req: &extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestHeaders{RequestHeaders: &extprocv3.HttpHeaders{
-				Headers: &corev3.HeaderMap{Headers: []*corev3.HeaderValue{{Key: "x-auth-subject", Value: "alice"}}},
-			}}},
+			req: func() *extprocv3.ProcessingRequest {
+				r := headers(internalRoute)
+				r.GetRequestHeaders().Headers.Headers = []*corev3.HeaderValue{{Key: "x-auth-subject", Value: "alice"}}
+				return r
+			}(),
 			wantRefuse: true,
 		},
 	}
@@ -405,19 +449,19 @@ func TestTelemetry(t *testing.T) {
 		{
 			name:      "two checks on one stream are two spans",
 			age:       func() (time.Duration, bool) { return 90 * time.Second, true },
-			reqs:      []*extprocv3.ProcessingRequest{headers("x-auth-subject", "carol"), headers("x-auth-subject", "alice")},
+			reqs:      []*extprocv3.ProcessingRequest{headers(internalRoute, "x-auth-subject", "carol"), headers(internalRoute, "x-auth-subject", "alice")},
 			wantSpans: 2,
 			wantAge:   ptrF(90),
 		},
 		{
 			name:      "spend never loaded reports no age",
 			age:       func() (time.Duration, bool) { return 0, false },
-			reqs:      []*extprocv3.ProcessingRequest{headers("x-auth-subject", "carol")},
+			reqs:      []*extprocv3.ProcessingRequest{headers(internalRoute, "x-auth-subject", "carol")},
 			wantSpans: 1,
 		},
 		{
 			name:      "the span continues the request's trace",
-			reqs:      []*extprocv3.ProcessingRequest{headers("x-auth-subject", "carol", "traceparent", "00-"+traceID+"-00f067aa0ba902b7-01")},
+			reqs:      []*extprocv3.ProcessingRequest{headers(internalRoute, "x-auth-subject", "carol", "traceparent", "00-"+traceID+"-00f067aa0ba902b7-01")},
 			wantSpans: 1,
 			wantTrace: traceID,
 		},
@@ -475,7 +519,7 @@ func TestDebugLogsHeaderNamesOnly(t *testing.T) {
 			t.Cleanup(func() { slog.SetDefault(prev) })
 
 			h := newHarness(t, nil)
-			h.exchange(t, headers("x-auth-subject", "sub-secret-value", "x-auth-groups", "grp-secret-value", "authorization", "Bearer tok-secret-value"))
+			h.exchange(t, headers(internalRoute, "x-auth-subject", "sub-secret-value", "x-auth-groups", "grp-secret-value", "authorization", "Bearer tok-secret-value"))
 			out := buf.String()
 			if strings.Contains(out, "secret-value") {
 				t.Errorf("log carries a header value: %s", out)

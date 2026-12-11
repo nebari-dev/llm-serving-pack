@@ -36,6 +36,14 @@ const (
 	HeaderClientID = "x-llm-client-id" // the API key's client id, external endpoint
 )
 
+// The route attribute (contract P11). The extension policy asks Envoy for
+// xds.route_name (processingMode.request.attributes); Envoy sends it in
+// ProcessingRequest.attributes under its ext_proc filter name.
+const (
+	AttributesKey = "envoy.filters.http.ext_proc"
+	AttrRouteName = "xds.route_name"
+)
+
 // The refusal (contract P11).
 const (
 	HeaderLimit    = "x-llm-limit"
@@ -101,7 +109,7 @@ func (s *Server) Process(stream extprocv3.ExternalProcessor_ProcessServer) error
 func (s *Server) answer(ctx context.Context, req *extprocv3.ProcessingRequest) (*extprocv3.ProcessingResponse, error) {
 	switch r := req.GetRequest().(type) {
 	case *extprocv3.ProcessingRequest_RequestHeaders:
-		return s.check(ctx, r.RequestHeaders.GetHeaders()), nil
+		return s.check(ctx, r.RequestHeaders.GetHeaders(), routeName(req)), nil
 	case *extprocv3.ProcessingRequest_RequestBody:
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestBody{RequestBody: &extprocv3.BodyResponse{}}}, nil
 	case *extprocv3.ProcessingRequest_RequestTrailers:
@@ -117,10 +125,11 @@ func (s *Server) answer(ctx context.Context, req *extprocv3.ProcessingRequest) (
 	}
 }
 
-// check decides one call from its request headers, in one span.
-func (s *Server) check(ctx context.Context, hm *corev3.HeaderMap) *extprocv3.ProcessingResponse {
+// check decides one call from its request headers and route name, in one
+// span.
+func (s *Server) check(ctx context.Context, hm *corev3.HeaderMap, route string) *extprocv3.ProcessingResponse {
 	if log := slog.Default(); log.Enabled(ctx, slog.LevelDebug) {
-		log.DebugContext(ctx, "limit check", "headers", headerNames(hm))
+		log.DebugContext(ctx, "limit check", "route", route, "headers", headerNames(hm))
 	}
 	h := headerValues(hm)
 
@@ -129,8 +138,14 @@ func (s *Server) check(ctx context.Context, hm *corev3.HeaderMap) *extprocv3.Pro
 	ctx, span := s.metrics.tracer.Start(ctx, SpanCheck, trace.WithSpanKind(trace.SpanKindServer))
 	defer span.End()
 
-	who, kind := caller(h)
-	d := s.checker.Decide(ctx, who) // Decide logs a fail-open itself
+	var d check.Decision
+	who, kind, ok := caller(h, route)
+	if ok {
+		d = s.checker.Decide(ctx, who) // Decide logs a fail-open itself
+	} else {
+		slog.Default().WarnContext(ctx, "limit check failed open", "reason", check.ReasonNoRoute, "route", route)
+		d = check.Decision{FailOpen: check.ReasonNoRoute}
+	}
 
 	span.SetAttributes(attribute.String(AttrSpanCaller, kind), attribute.Bool(AttrSpanRefused, d.Refuse))
 	if d.FailOpen != "" {
@@ -145,22 +160,48 @@ func (s *Server) check(ctx context.Context, hm *corev3.HeaderMap) *extprocv3.Pro
 	return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestHeaders{RequestHeaders: &extprocv3.HeadersResponse{}}}
 }
 
-// caller reads the identity headers. A token call (x-auth-subject set) is
-// limited as the token's subject and groups, and an x-llm-client-id beside
-// it is ignored: the gateway sets the two on different endpoints and removes
-// a caller's own values first, so a client id on a token call is one the
-// caller sent. Otherwise an x-llm-client-id is an API-key call. kind is
-// "token", "api_key" or "none", for the span.
-func caller(h map[string]string) (who check.Caller, kind string) {
-	if sub := h[HeaderSubject]; sub != "" {
-		return check.Caller{Subject: sub, Groups: parseGroups(h[HeaderGroups])}, "token"
+// caller reads the identity headers of the route's endpoint, chosen from
+// the route name as the usage collector does: the operator names a model's
+// routes <model>-internal and <model>-external. On the internal endpoint
+// only x-auth-subject and x-auth-groups (set from the verified token) are
+// read; on the external endpoint only x-llm-client-id (set from the verified
+// API key). The other endpoint's headers can only be ones the caller sent,
+// so they are ignored even when the listener does not strip them. kind is
+// "token" or "api_key", for the span. ok is false when the route name names
+// neither endpoint.
+func caller(h map[string]string, route string) (who check.Caller, kind string, ok bool) {
+	switch endpoint(route) {
+	case "internal":
+		return check.Caller{Subject: h[HeaderSubject], Groups: parseGroups(h[HeaderGroups])}, "token", true
+	case "external":
+		return check.Caller{ClientID: h[HeaderClientID]}, "api_key", true
+	default:
+		return check.Caller{}, "none", false
 	}
-	if id := h[HeaderClientID]; id != "" {
-		return check.Caller{ClientID: id}, "api_key"
+}
+
+// endpoint is "internal" or "external" from an Envoy route name of the form
+// httproute/<namespace>/<route>/rule/<n>/match/<n>/<host>, by the HTTPRoute
+// name's suffix, or "" for any other name.
+func endpoint(route string) string {
+	parts := strings.Split(route, "/")
+	if len(parts) < 3 || parts[0] != "httproute" {
+		return ""
 	}
-	// No subject (usage metering off, or no identity at all): Decide fails
-	// open, since spend is never attributed to an empty subject.
-	return check.Caller{Groups: parseGroups(h[HeaderGroups])}, "none"
+	switch name := parts[2]; {
+	case strings.HasSuffix(name, "-internal"):
+		return "internal"
+	case strings.HasSuffix(name, "-external"):
+		return "external"
+	default:
+		return ""
+	}
+}
+
+// routeName is the xds.route_name attribute Envoy sends under its ext_proc
+// filter name, or "" when it sent none.
+func routeName(req *extprocv3.ProcessingRequest) string {
+	return req.GetAttributes()[AttributesKey].GetFields()[AttrRouteName].GetStringValue()
 }
 
 // parseGroups reads x-auth-groups. Envoy Gateway forwards an array claim as
