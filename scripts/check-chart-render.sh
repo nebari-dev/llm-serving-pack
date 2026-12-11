@@ -23,9 +23,10 @@
 # open with the messageTimeout the checker is given; the checker gets the
 # settings the key manager and collector use, two replicas, a PDB, a Role on
 # the limits ConfigMap only, and the NetworkPolicies it needs; the render
-# fails naming limits.enabled without usage metering, an OpenMeter or the key
-# manager; the install notes carry the unpriced-model warnings. With limits
-# off none of it renders.
+# fails naming limits.enabled without usage metering, an OpenMeter, the
+# bundled OpenMeter's openmeter.meters.tagDimensions or the key manager; the
+# install notes carry the unpriced-model warnings. With limits off none of it
+# renders.
 #
 # Needs helm and yq (mikefarah v4), no cluster, no network. Exits 0 on
 # success; exits 1 and says what is wrong on failure.
@@ -117,10 +118,14 @@ openmeter:
     tagDimensions: true
 YAML
 
-# The limits API's env (limits need usage metering, so usage is on too).
+# The limits API's env (limits need usage metering and, with the bundled
+# OpenMeter, the meters' tag dimensions, so both are on too).
 cat > "$WORK/values-limits-api.yaml" <<YAML
 usage:
   enabled: true
+openmeter:
+  meters:
+    tagDimensions: true
 limits:
   enabled: true
   adminGroups: [team-admins, ops]
@@ -267,6 +272,9 @@ LIMITS_CM="$FULL-limits"
 cat > "$WORK/values-limits.yaml" <<YAML
 usage:
   enabled: true
+openmeter:
+  meters:
+    tagDimensions: true
 limits:
   enabled: true
   checker:
@@ -428,21 +436,36 @@ expect "networkPolicy.enabled false: key-owners still admits the checker" \
   '["'"$FULL"'-usage-collector","'"$CHECKER"'"]'
 
 # Guards (Q53): limits need usage metering (which also makes the operator
-# remove caller-sent identity headers) and an OpenMeter, and the key manager.
-guard() { # guard NAME --set ...: the render fails and names limits.enabled
+# remove caller-sent identity headers) and an OpenMeter, the bundled one with
+# its meters' tag dimensions (spend is read by the subject groupBy key), and
+# the key manager.
+guard() { # guard NAME [--names VALUE] --set ...: the render fails and names limits.enabled (and VALUE)
   local name="$1"; shift
+  local also="limits.enabled"
+  if [ "${1:-}" = "--names" ]; then also="$2"; shift 2; fi
   local out
   if out="$(helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" --set limits.enabled=true "$@" 2>&1)"; then
     echo "FAIL: guard $name: the render succeeded" >&2; fail=1
-  elif grep -q 'limits.enabled' <<<"$out"; then
+  elif grep -q 'limits.enabled' <<<"$out" && grep -q -F "$also" <<<"$out"; then
     echo "PASS: guard $name"
   else
-    echo "FAIL: guard $name: the error does not name limits.enabled: $out" >&2; fail=1
+    echo "FAIL: guard $name: the error does not name limits.enabled and $also: $out" >&2; fail=1
   fi
 }
 guard "limits without usage.enabled" --set usage.enabled=false
 guard "limits without an OpenMeter" --set usage.enabled=true --set openmeter.enabled=false
-guard "limits without the key manager" --set usage.enabled=true --set keyManager.enabled=false --set keyManager.nebariApp.enabled=false
+guard "limits with the bundled OpenMeter without its tag dimensions" --names openmeter.meters.tagDimensions \
+  --set usage.enabled=true
+guard "limits without the key manager" --names keyManager.enabled --set usage.enabled=true --set openmeter.meters.tagDimensions=true \
+  --set keyManager.enabled=false --set keyManager.nebariApp.enabled=false
+# An external OpenMeter (usage.openmeter.url) is not checked: the chart cannot
+# see its meters, so the render goes through whatever tagDimensions says.
+if helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" --set limits.enabled=true \
+     --set usage.enabled=true --set openmeter.enabled=false --set usage.openmeter.url=http://openmeter.example.test >/dev/null 2>&1; then
+  echo "PASS: limits with an external OpenMeter render without tagDimensions"
+else
+  echo "FAIL: limits with an external OpenMeter (usage.openmeter.url) failed to render" >&2; fail=1
+fi
 
 # Install notes (Q64): with limits on, the unpriced-model and catchAll
 # warnings; the empty-modelResources warning only when the list is empty.

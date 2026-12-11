@@ -298,6 +298,10 @@ fi
 # as a limits.enabled install renders them, with the image built above, debug
 # logging (each check logs the route and the header names, never values) and
 # the dev key-owner lookup Service (manifests/limit-checker-dev-patch.yaml).
+# It reads spend from the dev OpenMeter as an external one (usage.openmeter.url),
+# which the chart's tagDimensions guard does not check: the checker needs the
+# meters' subject groupBy key, which manifests/usage-openmeter-values.yaml turns
+# on (meters.tagDimensions).
 mkdir -p "$WORK/checker"
 CHECKER_TEMPLATES=()
 for t in deployment service pdb serviceaccount role rolebinding networkpolicy extensionpolicy; do

@@ -333,8 +333,12 @@ usage:
 # ConfigMap <fullname>-limits in the pack's namespace. Spend comes from
 # OpenMeter, so limits need usage.enabled and an OpenMeter (bundled, or
 # usage.openmeter.url); the chart refuses to render without them, or without
-# the key manager. When on, the limit checker below runs in front of every
-# model route on both endpoints and answers 429 to a person over their limit.
+# the key manager. Spend is read per person by the meters' subject groupBy
+# key: the bundled OpenMeter needs openmeter.meters.tagDimensions: true (the
+# chart refuses to render without it), and an external one must have that key
+# on its meters (the chart can't check). When on, the limit checker below
+# runs in front of every model route on both endpoints and answers 429 to a
+# person over their limit.
 limits:
   enabled: false
   # adminGroups - who may read and change everyone's limits. Compared with
