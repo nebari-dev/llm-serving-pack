@@ -443,8 +443,9 @@ limits, and sets or removes each. An amount is a plain decimal in USD (`10`,
 `10.50`, `0`); `0` refuses the first request. "Set no limit" stores an entry
 that says no limit, which beats a lower default. A person is set by their
 Keycloak user id, and the list shows their username once they have signed in
-to the key manager. The chart passes `limits.adminGroups` to the page, which matches them against
-the person's groups in either name or path form;  who may change limits whatever the page shows.
+to the key manager. The chart passes `limits.adminGroups` to the page, which
+matches them against the person's groups in either name or path form. The
+server decides who may change limits, whatever the page shows.
 
 ## Uninstall and reinstall
 
