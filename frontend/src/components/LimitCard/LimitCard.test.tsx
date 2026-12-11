@@ -1,5 +1,5 @@
 import { screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/render";
 
@@ -29,6 +29,19 @@ const mine = {
   over: false,
 };
 
+// Pin a zone west of UTC: the reset date must still read as the UTC date.
+const originalTZ = process.env.TZ;
+beforeAll(() => {
+  process.env.TZ = "America/New_York";
+});
+afterAll(() => {
+  if (originalTZ === undefined) {
+    delete process.env.TZ;
+  } else {
+    process.env.TZ = originalTZ;
+  }
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -40,7 +53,28 @@ describe("LimitCard", () => {
     expect(await screen.findByText("$4.20")).toBeInTheDocument();
     expect(screen.getByText("$10.00")).toBeInTheDocument();
     expect(screen.getByText("From group /org/team-a")).toBeInTheDocument();
-    expect(screen.getByText(/2027/)).toBeInTheDocument();
+    expect(screen.getByText(/Jan 1, 2027/)).toBeInTheDocument();
+  });
+
+  it("shows amounts with two decimals", async () => {
+    stub(200, { ...mine, spent: "4.2", limit: "10" });
+    renderWithProviders(<LimitCard />);
+    expect(await screen.findByText("$4.20")).toBeInTheDocument();
+    expect(screen.getByText("$10.00")).toBeInTheDocument();
+  });
+
+  it("renders nothing while loading", () => {
+    stub(200, mine);
+    const { container } = renderWithProviders(<LimitCard />);
+    expect(container).toBeEmptyDOMElement();
+  });
+
+  it("shows a generic message for other errors", async () => {
+    stub(500, null, "reading limits failed: boom");
+    renderWithProviders(<LimitCard />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/could not load your limit/i);
+    expect(alert).not.toHaveTextContent("boom");
   });
 
   it("shows No limit when the limit is null", async () => {

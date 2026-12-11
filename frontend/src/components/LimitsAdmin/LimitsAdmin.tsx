@@ -1,7 +1,8 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { getAppConfig } from "@/app/config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Table,
   TableBody,
@@ -13,9 +14,8 @@ import {
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { type LimitTarget, useLimits, useRemoveLimit, useSaveLimit } from "@/hooks/useLimits";
 import { ApiError } from "@/lib/api";
+import { formatAmount } from "@/lib/format";
 import { cn } from "@/lib/utils";
-
-const DEFAULT_ADMIN_GROUPS = ["llm-usage-admins"];
 
 // The server compares groups after normalising both sides in the install's
 // group form. The page does not know the form, so it matches if the names are
@@ -33,30 +33,42 @@ export function sameGroup(a: string, b: string): boolean {
   return a.trim() === b.trim() || (asPath(a) !== "" && asPath(a) === asPath(b));
 }
 
+const GENERIC_ERROR = "Something went wrong. Try again shortly.";
+
+// The server's own words for a refused request (400, 403, ...); for a 5xx or a
+// network failure they would be internals, so say something generic.
 function errorText(err: unknown): string {
-  if (err instanceof ApiError) {
-    return err.body || err.message;
+  if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.body) {
+    return err.body;
   }
-  return err instanceof Error ? err.message : "unknown error";
+  return GENERIC_ERROR;
 }
 
 function amountText(limit: string | null): string {
-  return limit === null ? "No limit" : `$${limit}`;
+  return limit === null ? "No limit" : `$${formatAmount(limit)}`;
 }
+
+type Fields = { name: string; label: string }[];
 
 /** The set form for one kind of entry: key fields, an amount, Save and No limit. */
 function SetForm({
   label,
   fields,
   buildTarget,
+  initialValues,
 }: {
   label: string;
-  fields: { name: string; label: string }[];
+  fields: Fields;
   buildTarget: (values: Record<string, string>) => LimitTarget;
+  initialValues?: Record<string, string>;
 }) {
   const save = useSaveLimit();
-  const [values, setValues] = useState<Record<string, string>>({});
+  const uid = useId();
+  const errorId = `${uid}-error`;
+  const [values, setValues] = useState<Record<string, string>>(initialValues ?? {});
   const [amount, setAmount] = useState("");
+  const invalid = save.isError;
+  const described = invalid ? errorId : undefined;
 
   function submit(limit: string | null) {
     save.mutate(
@@ -79,19 +91,23 @@ function SetForm({
     <form className="flex flex-wrap items-end gap-2" onSubmit={onSubmit} aria-label={label}>
       {fields.map((f) => (
         <div key={f.name} className="flex min-w-48 flex-col gap-1">
+          <Label htmlFor={`${uid}-${f.name}`}>{f.label}</Label>
           <Input
-            aria-label={f.label}
-            placeholder={f.label}
+            id={`${uid}-${f.name}`}
+            aria-invalid={invalid || undefined}
+            aria-describedby={described}
             value={values[f.name] ?? ""}
             onChange={(e) => setValues({ ...values, [f.name]: e.target.value })}
           />
         </div>
       ))}
       <div className="flex w-36 flex-col gap-1">
+        <Label htmlFor={`${uid}-amount`}>Amount (USD)</Label>
         <Input
-          aria-label={`${label} amount in USD`}
-          placeholder="Amount (USD)"
+          id={`${uid}-amount`}
           inputMode="decimal"
+          aria-invalid={invalid || undefined}
+          aria-describedby={described}
           value={amount}
           onChange={(e) => setAmount(e.target.value)}
         />
@@ -107,8 +123,8 @@ function SetForm({
       >
         Set no limit
       </Button>
-      {save.isError ? (
-        <p className="basis-full text-destructive-foreground text-sm" role="alert">
+      {invalid ? (
+        <p id={errorId} className="basis-full text-destructive-foreground text-sm" role="alert">
           {errorText(save.error)}
         </p>
       ) : null}
@@ -138,7 +154,7 @@ function RemoveButton({ target, what }: { target: LimitTarget; what: string }) {
   );
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-3">
       <h3 className="font-medium text-base text-foreground">{title}</h3>
@@ -147,18 +163,23 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/** A row to load into a form for editing; `n` re-creates the form each time. */
+type Edit = { values: Record<string, string>; n: number };
+
 /** Admin page for the default, group and personal limits. Hidden for everyone else. */
 export function LimitsAdmin({ className }: { className?: string }) {
   const { data: me } = useCurrentUser();
-  const adminGroups = getAppConfig()?.limitsAdminGroups ?? DEFAULT_ADMIN_GROUPS;
+  // The chart writes limitsAdminGroups only with limits on, so without it there
+  // is nothing to ask the server for.
+  const adminGroups = getAppConfig()?.limitsAdminGroups ?? [];
   const isAdmin = (me?.groups ?? []).some((g) => adminGroups.some((a) => sameGroup(g, a)));
   const { data, isLoading, isError, error } = useLimits(isAdmin);
+  const [groupEdit, setGroupEdit] = useState<Edit | null>(null);
+  const [personEdit, setPersonEdit] = useState<Edit | null>(null);
 
-  if (!isAdmin) {
-    return null;
-  }
-  // Limits off (404) or not an admin after all (403): the hook resolves to null.
-  if (!isLoading && !isError && !data) {
+  // Nothing while loading, for a non-admin, or when the server says limits are
+  // off (404) or not for this person (403): the hook resolves to null then.
+  if (!isAdmin || isLoading || (!isError && !data)) {
     return null;
   }
 
@@ -168,11 +189,9 @@ export function LimitsAdmin({ className }: { className?: string }) {
   return (
     <section className={cn("flex flex-col gap-6", className)}>
       <h2 className="font-semibold text-foreground text-lg">Spend limits</h2>
-      {isLoading ? (
-        <p className="text-muted-foreground text-sm">Loading limits…</p>
-      ) : isError ? (
+      {isError ? (
         <p className="text-destructive-foreground text-sm" role="alert">
-          Failed to load limits: {errorText(error)}
+          Could not load limits. {errorText(error)}
         </p>
       ) : data ? (
         <>
@@ -206,6 +225,16 @@ export function LimitsAdmin({ className }: { className?: string }) {
                       <TableCell className="font-mono text-xs">{g.group}</TableCell>
                       <TableCell>{amountText(g.limit)}</TableCell>
                       <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Edit limit for ${g.group}`}
+                          onClick={() =>
+                            setGroupEdit({ values: { group: g.group }, n: (groupEdit?.n ?? 0) + 1 })
+                          }
+                        >
+                          Edit
+                        </Button>
                         <RemoveButton target={{ kind: "group", group: g.group }} what={g.group} />
                       </TableCell>
                     </TableRow>
@@ -214,8 +243,10 @@ export function LimitsAdmin({ className }: { className?: string }) {
               </Table>
             )}
             <SetForm
+              key={groupEdit?.n ?? 0}
               label="Group limit"
               fields={[{ name: "group", label: "Group" }]}
+              initialValues={groupEdit?.values}
               buildTarget={(v) => ({ kind: "group", group: (v.group ?? "").trim() })}
             />
           </Section>
@@ -236,10 +267,24 @@ export function LimitsAdmin({ className }: { className?: string }) {
                 <TableBody>
                   {people.map((p) => (
                     <TableRow key={p.subject}>
-                      <TableCell>{p.username || "—"}</TableCell>
+                      <TableCell>{p.username || "-"}</TableCell>
                       <TableCell className="font-mono text-xs">{p.subject}</TableCell>
                       <TableCell>{amountText(p.limit)}</TableCell>
                       <TableCell className="text-right">
+                        {/* Editing pre-fills the name so saving does not clear it. */}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Edit limit for ${p.username || p.subject}`}
+                          onClick={() =>
+                            setPersonEdit({
+                              values: { subject: p.subject, name: p.username },
+                              n: (personEdit?.n ?? 0) + 1,
+                            })
+                          }
+                        >
+                          Edit
+                        </Button>
                         <RemoveButton
                           target={{ kind: "person", subject: p.subject }}
                           what={p.username || p.subject}
@@ -251,11 +296,13 @@ export function LimitsAdmin({ className }: { className?: string }) {
               </Table>
             )}
             <SetForm
+              key={personEdit?.n ?? 0}
               label="Personal limit"
               fields={[
                 { name: "subject", label: "Subject (user id)" },
                 { name: "name", label: "Name (optional)" },
               ]}
+              initialValues={personEdit?.values}
               buildTarget={(v) => ({
                 kind: "person",
                 subject: (v.subject ?? "").trim(),

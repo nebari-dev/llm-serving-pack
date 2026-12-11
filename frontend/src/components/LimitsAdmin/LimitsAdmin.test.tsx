@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as appConfig from "@/app/config";
 import { renderWithProviders } from "@/test/render";
@@ -40,6 +40,17 @@ const list = {
 function calls(fn: ReturnType<typeof stub>, method: string) {
   return fn.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === method);
 }
+
+function configure(groups: string[] | undefined) {
+  vi.spyOn(appConfig, "getAppConfig").mockReturnValue({
+    keycloak: { url: "", realm: "", clientId: "" },
+    limitsAdminGroups: groups,
+  });
+}
+
+beforeEach(() => {
+  configure(["llm-usage-admins"]);
+});
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -85,7 +96,7 @@ describe("LimitsAdmin", () => {
     renderWithProviders(<LimitsAdmin />);
     expect(await screen.findByText(/\$5\.00/)).toBeInTheDocument();
     expect(screen.getByText("/org/team-a")).toBeInTheDocument();
-    expect(screen.getByText("$20")).toBeInTheDocument();
+    expect(screen.getByText("$20.00")).toBeInTheDocument();
     expect(screen.getByText("jane")).toBeInTheDocument();
     expect(screen.getByText("No limit")).toBeInTheDocument();
   });
@@ -198,5 +209,123 @@ describe("LimitsAdmin", () => {
     await user.type(within(form).getByLabelText(/amount/i), "abc");
     await user.click(within(form).getByRole("button", { name: "Save" }));
     expect(await within(form).findByRole("alert")).toHaveTextContent(/^limit must be a decimal$/);
+  });
+
+  it("renders nothing and asks for nothing when the config lists no admin groups", async () => {
+    configure(undefined);
+    const fn = stub({ "GET /api/me": { status: 200, body: admin } });
+    const { container } = renderWithProviders(<LimitsAdmin />);
+    await waitFor(() => expect(fn).toHaveBeenCalledTimes(1));
+    expect(container).toBeEmptyDOMElement();
+    expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/limits"))).toBe(false);
+  });
+
+  it("renders nothing while loading", async () => {
+    stub({
+      "GET /api/me": { status: 200, body: admin },
+      "GET /api/limits": { status: 200, body: list },
+    });
+    renderWithProviders(<LimitsAdmin />);
+    expect(screen.queryByText(/loading/i)).not.toBeInTheDocument();
+    await screen.findByText("jane");
+  });
+
+  it("hides itself when the server says the caller is not an admin (403)", async () => {
+    stub({
+      "GET /api/me": { status: 200, body: admin },
+      "GET /api/limits": { status: 403, text: "forbidden: not a limits admin" },
+    });
+    const { container } = renderWithProviders(<LimitsAdmin />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+    expect(screen.queryByText(/forbidden/i)).not.toBeInTheDocument();
+  });
+
+  it("removes the default", async () => {
+    const user = userEvent.setup();
+    const fn = stub({
+      "GET /api/me": { status: 200, body: admin },
+      "GET /api/limits": { status: 200, body: list },
+      "DELETE /api/limits/default": { status: 204 },
+    });
+    renderWithProviders(<LimitsAdmin />);
+    await screen.findByText(/\$5\.00/);
+    await user.click(screen.getByRole("button", { name: "Remove limit for the default" }));
+    await waitFor(() => expect(calls(fn, "DELETE")).toHaveLength(1));
+    expect(calls(fn, "DELETE")[0][0]).toBe("/api/limits/default");
+  });
+
+  it("shows the server's text when a removal is refused", async () => {
+    const user = userEvent.setup();
+    stub({
+      "GET /api/me": { status: 200, body: admin },
+      "GET /api/limits": { status: 200, body: list },
+      "DELETE /api/limits/people?subject=sub-1": { status: 400, text: "subject is required" },
+    });
+    renderWithProviders(<LimitsAdmin />);
+    await screen.findByText("jane");
+    await user.click(screen.getByRole("button", { name: "Remove limit for jane" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("subject is required");
+  });
+
+  it("does not show a server error's text for a 500", async () => {
+    const user = userEvent.setup();
+    stub({
+      "GET /api/me": { status: 200, body: admin },
+      "GET /api/limits": { status: 200, body: list },
+      "DELETE /api/limits/people?subject=sub-1": {
+        status: 500,
+        text: "writing limit failed: boom",
+      },
+    });
+    renderWithProviders(<LimitsAdmin />);
+    await screen.findByText("jane");
+    await user.click(screen.getByRole("button", { name: "Remove limit for jane" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/something went wrong/i);
+    expect(alert).not.toHaveTextContent("boom");
+  });
+
+  it("links the error to the inputs", async () => {
+    const user = userEvent.setup();
+    stub({
+      "GET /api/me": { status: 200, body: admin },
+      "GET /api/limits": { status: 200, body: list },
+      "PUT /api/limits/groups": { status: 400, text: "limit must be a decimal" },
+    });
+    renderWithProviders(<LimitsAdmin />);
+    await screen.findByText("/org/team-a");
+    const form = screen.getByRole("form", { name: "Group limit" });
+    await user.type(within(form).getByLabelText("Group"), "g");
+    await user.type(within(form).getByLabelText("Amount (USD)"), "abc");
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    const alert = await within(form).findByRole("alert");
+    const input = within(form).getByLabelText("Amount (USD)");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input.getAttribute("aria-describedby")).toBe(alert.id);
+  });
+
+  it("pre-fills the stored name when editing a person, so a save keeps it", async () => {
+    const user = userEvent.setup();
+    const fn = stub({
+      "GET /api/me": { status: 200, body: admin },
+      "GET /api/limits": { status: 200, body: list },
+      "PUT /api/limits/people": { status: 200, body: {} },
+    });
+    renderWithProviders(<LimitsAdmin />);
+    await screen.findByText("jane");
+    await user.click(screen.getByRole("button", { name: "Edit limit for jane" }));
+    const form = screen.getByRole("form", { name: "Personal limit" });
+    expect(within(form).getByLabelText("Subject (user id)")).toHaveValue("sub-1");
+    expect(within(form).getByLabelText("Name (optional)")).toHaveValue("jane");
+    await user.type(within(form).getByLabelText("Amount (USD)"), "3");
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(calls(fn, "PUT")).toHaveLength(1));
+    const [, init] = calls(fn, "PUT")[0];
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({
+      subject: "sub-1",
+      name: "jane",
+      limit: "3",
+    });
   });
 });

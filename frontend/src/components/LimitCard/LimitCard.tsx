@@ -1,8 +1,23 @@
 import { useMyLimit } from "@/hooks/useMyLimit";
 import { ApiError } from "@/lib/api";
-import { formatDate } from "@/lib/format";
+import { formatAmount } from "@/lib/format";
 import type { LimitSource } from "@/lib/types";
 import { cn } from "@/lib/utils";
+
+// The period is a calendar month in UTC, so the reset date is shown in UTC: in
+// the browser's zone, 2027-01-01T00:00:00Z reads as Dec 31 west of Greenwich.
+function formatResetDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return "-";
+  }
+  return d.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
 
 function sourceText(source: LimitSource, group: string): string {
   switch (source) {
@@ -21,33 +36,32 @@ function sourceText(source: LimitSource, group: string): string {
 export function LimitCard({ className }: { className?: string }) {
   const { data, isLoading, isError, error } = useMyLimit();
 
-  // Limits are off: the route answers 404 and the hook resolves to null.
-  if (!isLoading && !isError && !data) {
+  // Nothing while loading: with limits off the route answers 404 and the card
+  // never appears, so a "Loading" flash would show on every default install.
+  if (isLoading || (!isError && !data)) {
     return null;
   }
 
   return (
     <section className={cn("flex flex-col gap-4", className)}>
       <h2 className="font-semibold text-foreground text-lg">My spend limit</h2>
-      {isLoading ? (
-        <p className="py-2 text-muted-foreground text-sm">Loading limit…</p>
-      ) : isError ? (
+      {isError ? (
         <p className="py-2 text-destructive-foreground text-sm" role="alert">
           {error instanceof ApiError && error.status === 503
             ? "Spend is unavailable right now. Try again shortly."
-            : `Failed to load limit: ${error instanceof Error ? error.message : "unknown error"}`}
+            : "Could not load your limit. Try again shortly."}
         </p>
       ) : data ? (
         <>
           <dl className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div>
               <dt className="text-muted-foreground text-sm">Spent this month</dt>
-              <dd className="font-semibold text-foreground text-xl">${data.spent}</dd>
+              <dd className="font-semibold text-foreground text-xl">${formatAmount(data.spent)}</dd>
             </div>
             <div>
               <dt className="text-muted-foreground text-sm">Limit</dt>
               <dd className="font-semibold text-foreground text-xl">
-                {data.limit === null ? "No limit" : `$${data.limit}`}
+                {data.limit === null ? "No limit" : `$${formatAmount(data.limit)}`}
               </dd>
             </div>
             <div>
@@ -56,7 +70,7 @@ export function LimitCard({ className }: { className?: string }) {
             </div>
             <div>
               <dt className="text-muted-foreground text-sm">Resets</dt>
-              <dd className="text-foreground text-sm">{formatDate(data.resetsAt)}</dd>
+              <dd className="text-foreground text-sm">{formatResetDate(data.resetsAt)}</dd>
             </div>
           </dl>
           {data.over ? (
