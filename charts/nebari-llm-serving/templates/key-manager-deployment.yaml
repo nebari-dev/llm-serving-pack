@@ -48,10 +48,14 @@ spec:
               value: {{ .Values.auth.oidc.groupsClaimForm | quote }}
             - name: LLM_LISTEN_ADDR
               value: ":8080"
+            {{- /* Slice 11 extends this condition to `or .Values.usage.enabled .Values.limits.enabled`; limits.* does not exist yet. */}}
+            {{- if .Values.usage.enabled }}
             # Each person's current groups and username, recorded from the
             # tokens the key manager sees (contract P17), in its own namespace.
+            # Only with usage.enabled: the key-owner lookup is its reader.
             - name: LLM_IDENTITIES_CONFIGMAP
               value: {{ printf "%s-identities" (include "nebari-llm-serving.fullname" .) | quote }}
+            {{- end }}
             {{- if not .Values.keyManager.devMode.enabled }}
             # Model B: the key-manager validates the SPA's bearer token against
             # Keycloak's JWKS. LLM_KEYCLOAK_URL is the URL used to fetch JWKS
