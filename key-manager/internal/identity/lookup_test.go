@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -28,6 +29,51 @@ type fakeKeys struct {
 	keys  []secrets.KeyInfo
 	reads int           // ListAllKeys calls
 	delay time.Duration // how long a read takes
+
+	backfills     int           // BackfillCreatorSubject calls
+	backfillErr   error         // what a backfill fails with
+	backfillDelay time.Duration // how long a backfill takes
+}
+
+// BackfillCreatorSubject stores subject on the key when it has none, as
+// secrets.Manager does, and returns the subject the key then carries.
+func (f *fakeKeys) BackfillCreatorSubject(_ context.Context, model, clientID, subject string) (string, error) {
+	f.mu.Lock()
+	f.backfills++
+	err, delay := f.backfillErr, f.backfillDelay
+	f.mu.Unlock()
+	time.Sleep(delay)
+	if err != nil {
+		return "", err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i, k := range f.keys {
+		if k.ClientID == clientID && k.ModelName == model {
+			if k.CreatorSubject == "" {
+				f.keys[i].CreatorSubject = subject
+			}
+			return f.keys[i].CreatorSubject, nil
+		}
+	}
+	return "", errors.New("key not found")
+}
+
+func (f *fakeKeys) backfillCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.backfills
+}
+
+func (f *fakeKeys) subjectOf(clientID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, k := range f.keys {
+		if k.ClientID == clientID {
+			return k.CreatorSubject
+		}
+	}
+	return ""
 }
 
 func (f *fakeKeys) ListAllKeysIncludingRevoked(context.Context) ([]secrets.KeyInfo, error) {
@@ -406,5 +452,137 @@ func TestKeyOwnerCurrentGroupsAreNotRemembered(t *testing.T) {
 
 	if _, o := getOwner(t, mux, "k1"); !slices.Equal(o.CurrentGroups, []string{"team-b"}) {
 		t.Errorf("second lookup currentGroups = %v, want [team-b]", o.CurrentGroups)
+	}
+}
+
+// A key minted before creator subjects were stored is billed and limited as
+// the person its creator's username names in the identity record. The
+// record drops people it has not seen for RecordMaxAge, so the first lookup
+// that finds the owner stores their subject on the key itself, and the key
+// keeps its owner after that (P13, P17, Q59).
+func TestKeyOwnerBackfillsAnOlderKeysSubject(t *testing.T) {
+	recordedAt := time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)
+	alice := Seen{Subject: "sub-alice", Username: "alice", Groups: []string{"team-b"}, RecordedAt: recordedAt}
+	older := secrets.KeyInfo{ClientID: "k1", Creator: "alice", CreatorGroups: []string{"team-a"}, ModelName: "m"}
+	minted := older
+	minted.CreatorSubject = "sub-alice"
+
+	tests := []struct {
+		name    string
+		key     secrets.KeyInfo
+		records map[string]Seen
+		fail    error         // the backfill write fails with this
+		slow    time.Duration // the backfill write takes this long
+
+		wantSubject      string // the first answer's subject
+		wantStored       string // the key's subject afterwards
+		wantBackfills    int
+		wantWarns        int
+		wantLaterSubject string // after the record drops alice, and after a restart
+	}{
+		{
+			name: "older key: its owner is stored on the first lookup and answered once the record drops them",
+			key:  older, records: map[string]Seen{"sub-alice": alice},
+			wantSubject: "sub-alice", wantStored: "sub-alice", wantBackfills: 1, wantLaterSubject: "sub-alice",
+		},
+		{
+			name: "key minted with a subject: never rewritten",
+			key:  minted, records: map[string]Seen{"sub-alice": alice},
+			wantSubject: "sub-alice", wantStored: "sub-alice", wantLaterSubject: "sub-alice",
+		},
+		{
+			name: "older key with no record for its username: nothing stored",
+			key:  older, records: map[string]Seen{},
+			wantSubject: "", wantStored: "", wantLaterSubject: "",
+		},
+		{
+			name: "the backfill fails: answered from the record, warned once",
+			key:  older, records: map[string]Seen{"sub-alice": alice}, fail: errors.New("configmaps is forbidden"),
+			wantSubject: "sub-alice", wantStored: "", wantBackfills: 1, wantWarns: 1, wantLaterSubject: "",
+		},
+		{
+			name: "a slow backfill does not hold up the answer",
+			key:  older, records: map[string]Seen{"sub-alice": alice}, slow: 2 * time.Second,
+			wantSubject: "sub-alice", wantStored: "sub-alice", wantBackfills: 1, wantLaterSubject: "sub-alice",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keys := &fakeKeys{keys: []secrets.KeyInfo{tt.key}, backfillErr: tt.fail, backfillDelay: tt.slow}
+			records := fakeRecords{bySubject: map[string]Seen{}}
+			for k, v := range tt.records {
+				records.bySubject[k] = v
+			}
+			var logs syncBuffer
+			h := NewHandler(keys, records)
+			h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+			mux := http.NewServeMux()
+			h.RegisterRoutes(mux)
+
+			start := time.Now()
+			code, o := getOwner(t, mux, "k1")
+			if took := time.Since(start); took > time.Second {
+				t.Errorf("the first lookup took %v, want it not to wait for the backfill", took)
+			}
+			if code != http.StatusOK || o.Subject != tt.wantSubject {
+				t.Fatalf("first lookup: status %d subject %q, want 200 %q", code, o.Subject, tt.wantSubject)
+			}
+			// A second lookup while the record still holds alice: no second
+			// write for a key that is being, or has been, backfilled.
+			if _, o := getOwner(t, mux, "k1"); o.Subject != tt.wantSubject {
+				t.Errorf("second lookup subject %q, want %q", o.Subject, tt.wantSubject)
+			}
+			h.waitBackfills()
+			if got := keys.subjectOf("k1"); got != tt.wantStored {
+				t.Errorf("the key's stored subject = %q, want %q", got, tt.wantStored)
+			}
+			if got := keys.backfillCount(); got != tt.wantBackfills {
+				t.Errorf("%d backfill writes, want %d", got, tt.wantBackfills)
+			}
+			if got := strings.Count(logs.String(), "level=WARN"); got != tt.wantWarns {
+				t.Errorf("%d warnings, want %d:\n%s", got, tt.wantWarns, logs.String())
+			}
+			if strings.Contains(logs.String(), "team-") {
+				t.Errorf("the log carries record content:\n%s", logs.String())
+			}
+
+			// 30 days on, the record has dropped alice.
+			clear(records.bySubject)
+			if _, o := getOwner(t, mux, "k1"); o.Subject != tt.wantLaterSubject || o.GroupsRecorded {
+				t.Errorf("after the record dropped alice: subject %q recorded %v, want %q false", o.Subject, o.GroupsRecorded, tt.wantLaterSubject)
+			}
+			restarted := http.NewServeMux()
+			NewHandler(keys, records).RegisterRoutes(restarted)
+			if _, o := getOwner(t, restarted, "k1"); o.Subject != tt.wantLaterSubject {
+				t.Errorf("after a restart: subject %q, want %q", o.Subject, tt.wantLaterSubject)
+			}
+		})
+	}
+}
+
+// A key-store read that started before a backfill was written must not
+// take the backfilled subject away again: a subject is never removed.
+func TestKeyOwnerBackfilledSubjectSurvivesAnOlderRead(t *testing.T) {
+	recordedAt := time.Date(2026, 12, 9, 8, 30, 0, 0, time.UTC)
+	keys := &fakeKeys{keys: []secrets.KeyInfo{{ClientID: "k1", Creator: "alice", ModelName: "m"}}}
+	records := fakeRecords{bySubject: map[string]Seen{"sub-alice": {Subject: "sub-alice", Username: "alice", RecordedAt: recordedAt}}}
+	h := NewHandler(keys, records)
+	h.minInterval = 0
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	if _, o := getOwner(t, mux, "k1"); o.Subject != "sub-alice" {
+		t.Fatalf("first lookup subject %q, want sub-alice", o.Subject)
+	}
+	h.waitBackfills()
+
+	// A read of the key store as it was before the backfill.
+	stale := &fakeKeys{keys: []secrets.KeyInfo{{ClientID: "k1", Creator: "alice", ModelName: "m"}, {ClientID: "k2", Creator: "bob", CreatorSubject: "sub-bob", ModelName: "m"}}}
+	h.keys = stale
+	if code, _ := getOwner(t, mux, "k2"); code != http.StatusOK {
+		t.Fatalf("k2: status %d", code)
+	}
+	clear(records.bySubject)
+	if _, o := getOwner(t, mux, "k1"); o.Subject != "sub-alice" {
+		t.Errorf("after an older read: subject %q, want sub-alice", o.Subject)
 	}
 }

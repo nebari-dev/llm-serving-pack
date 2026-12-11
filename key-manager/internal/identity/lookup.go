@@ -13,6 +13,7 @@ package identity
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -33,18 +34,30 @@ type Owner struct {
 	CurrentGroups    []string   `json:"currentGroups,omitempty"`
 	GroupsRecorded   bool       `json:"groupsRecorded"`
 	GroupsRecordedAt *time.Time `json:"groupsRecordedAt,omitempty"`
+
+	modelName string // the key's model, to find it for a backfill; never sent
 }
 
 // KeyLister lists the metadata of every API key, and the owners of recently
-// revoked ones (secrets.Manager).
+// revoked ones, and stores the creator subject of a key that has none
+// (secrets.Manager).
 type KeyLister interface {
 	ListAllKeysIncludingRevoked(ctx context.Context) ([]secrets.KeyInfo, error)
+	BackfillCreatorSubject(ctx context.Context, modelName, clientID, subject string) (string, error)
 }
 
 // minRefreshInterval is the least time between two reads of the key store.
 // Each read lists every key from the Kubernetes API, and an unknown client ID
 // is what triggers one.
 const minRefreshInterval = time.Second
+
+// backfillTimeout bounds one write of a key's creator subject. The write
+// runs apart from the lookup, which never waits for it.
+const backfillTimeout = 10 * time.Second
+
+// backfillRetry is how long after a failed backfill the next lookup of the
+// key may try again. Until then the key is answered from the record.
+const backfillRetry = 5 * time.Minute
 
 // Handler serves the key-owner lookup.
 type Handler struct {
@@ -57,13 +70,23 @@ type Handler struct {
 	refreshMu   sync.Mutex // held while reading the key store
 	lastRefresh time.Time  // when the last read started
 	minInterval time.Duration
+
+	logger *slog.Logger
+
+	backfillMu sync.Mutex
+	// backfillNext holds, per client ID, when a backfill of its creator
+	// subject may next start: the far future while one runs, backfillRetry
+	// after one failed.
+	backfillNext map[string]time.Time
+	backfills    sync.WaitGroup // running backfills, for tests
 }
 
 // NewHandler returns a Handler over keys that answers owners' current groups
 // from names. With names nil it answers owners as they were when their keys
 // were minted.
 func NewHandler(keys KeyLister, names Recorder) *Handler {
-	return &Handler{keys: keys, names: names, owners: map[string]Owner{}, minInterval: minRefreshInterval}
+	return &Handler{keys: keys, names: names, owners: map[string]Owner{}, minInterval: minRefreshInterval,
+		logger: slog.Default(), backfillNext: map[string]time.Time{}}
 }
 
 // RegisterRoutes registers GET /internal/v1/key-owners/{clientID}.
@@ -110,7 +133,13 @@ func (h *Handler) owner(ctx context.Context, clientID string) (Owner, bool, erro
 	}
 	h.mu.Lock()
 	for _, k := range keys {
-		h.owners[k.ClientID] = Owner{ClientID: k.ClientID, Subject: k.CreatorSubject, Username: k.Creator, Groups: k.CreatorGroups}
+		o := Owner{ClientID: k.ClientID, Subject: k.CreatorSubject, Username: k.Creator, Groups: k.CreatorGroups, modelName: k.ModelName}
+		if prev, ok := h.owners[k.ClientID]; ok && o.Subject == "" {
+			// A read that started before a backfill was written: a key's
+			// subject, once known, is never taken away.
+			o.Subject = prev.Subject
+		}
+		h.owners[k.ClientID] = o
 	}
 	h.mu.Unlock()
 	o, ok := h.cached(clientID)
@@ -144,6 +173,7 @@ func (h *Handler) withRecord(ctx context.Context, o Owner) (Owner, error) {
 		s, ok, err = h.names.ByUsername(ctx, o.Username)
 		if ok {
 			o.Subject = s.Subject
+			h.backfill(o)
 		}
 	}
 	if err != nil || !ok {
@@ -158,6 +188,55 @@ func (h *Handler) withRecord(ctx context.Context, o Owner) (Owner, error) {
 	o.GroupsRecordedAt = &recordedAt
 	return o, nil
 }
+
+// backfill stores o.Subject, found in the identity record by o's username,
+// on o's key, so the key keeps its owner after the record drops them (the
+// record keeps people seen in the last RecordMaxAge). It runs apart from the
+// lookup, which answers from the record meanwhile; at most one runs per key,
+// and after a failure (logged at Warn) the key is not tried again for
+// backfillRetry. A success also fills the remembered owner, so later lookups
+// use the stored subject.
+func (h *Handler) backfill(o Owner) {
+	if o.Subject == "" || o.modelName == "" {
+		return
+	}
+	now := time.Now()
+	h.backfillMu.Lock()
+	if next, ok := h.backfillNext[o.ClientID]; ok && now.Before(next) {
+		h.backfillMu.Unlock()
+		return
+	}
+	h.backfillNext[o.ClientID] = now.Add(100 * 365 * 24 * time.Hour) // running
+	h.backfillMu.Unlock()
+
+	h.backfills.Add(1)
+	go func() {
+		defer h.backfills.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), backfillTimeout)
+		defer cancel()
+		stored, err := h.keys.BackfillCreatorSubject(ctx, o.modelName, o.ClientID, o.Subject)
+		h.backfillMu.Lock()
+		if err != nil {
+			h.backfillNext[o.ClientID] = time.Now().Add(backfillRetry)
+		} else {
+			delete(h.backfillNext, o.ClientID)
+		}
+		h.backfillMu.Unlock()
+		if err != nil {
+			h.logger.Warn("storing a key's creator subject failed; answering its owner from the identity record", "clientId", o.ClientID, "error", err)
+			return
+		}
+		h.mu.Lock()
+		if cur, ok := h.owners[o.ClientID]; ok && cur.Subject == "" {
+			cur.Subject = stored
+			h.owners[o.ClientID] = cur
+		}
+		h.mu.Unlock()
+	}()
+}
+
+// waitBackfills waits for the backfills running now.
+func (h *Handler) waitBackfills() { h.backfills.Wait() }
 
 func (h *Handler) getOwner(w http.ResponseWriter, r *http.Request) {
 	o, ok, err := h.owner(r.Context(), r.PathValue("clientID"))
