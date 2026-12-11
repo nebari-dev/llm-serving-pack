@@ -4,14 +4,19 @@
 // hand-tuned shares, so the breakdown and the trend reconcile to the same
 // totals.
 
-import { dataMode, keys, modelById, now, seedRates, type SpendDim, type SpendRow, type SpendView, spendSeries, teams } from '@/data/catalog'
+import { dataMode, keys, modelById, now, seedRates, type SpendDim, type SpendRow, type SpendView, spendSeries, tagDimensionsOn, tagVariants, teams } from '@/data/catalog'
 import { keyModels } from '@/data/mock'
+import { appendTagParams, groupName, hasTagFilter, type TagFilters } from '@/lib/tags'
 import type { TimeRange } from '@/state/app-state'
 
 export type Dim = SpendDim
 
-/** The Spend page's dimensions. Person needs a control plane that knows who made each request; the mock data doesn't. */
-export function spendDims(mode: 'api' | 'mock'): { value: Dim; label: string }[] {
+/**
+ * The Spend page's dimensions. Person needs a control plane that knows who
+ * made each request; the mock data doesn't. Surface, agent and instance need
+ * the meters' tag dimensions (tags).
+ */
+export function spendDims(mode: 'api' | 'mock', tags = true): { value: Dim; label: string }[] {
   return [
     { value: 'team', label: 'Team' },
     ...(mode === 'api' ? [{ value: 'person' as const, label: 'Person' }] : []),
@@ -19,10 +24,41 @@ export function spendDims(mode: 'api' | 'mock'): { value: Dim; label: string }[]
     { value: 'key', label: 'Key' },
     { value: 'model', label: 'Model' },
     { value: 'provider', label: 'Provider' },
+    ...(tags
+      ? [
+          { value: 'surface' as const, label: 'Surface' },
+          { value: 'agent' as const, label: 'Agent' },
+          { value: 'instance' as const, label: 'Instance' },
+        ]
+      : []),
   ]
 }
 
-export const dims = spendDims(dataMode)
+/** The dimensions this console offers now, which depends on the server (tagDimensionsOn). */
+export const currentDims = () => spendDims(dataMode, tagDimensionsOn())
+
+/** The GET /spend path: the range, the grouping, and each filter as a repeated parameter. */
+export function spendPath(range: TimeRange, by: Dim, filters: Partial<TagFilters>) {
+  return `/spend?${appendTagParams(new URLSearchParams({ range, by }), filters)}`
+}
+
+/**
+ * Traffic has no provider filter: receipts don't carry one. The row's own
+ * group and the page's filters both carry over, so the receipts behind a
+ * filtered row are the ones it counted. An untagged row drills as `surface=`.
+ */
+export function trafficHref(dim: Dim, r: SpendRow, filters: Partial<TagFilters> = {}) {
+  if (r.noDrill || dim === 'provider') return null
+  const q = new URLSearchParams()
+  // Traffic calls the person filter `user`. A filter on the grouped dimension is replaced by the row, not added to it.
+  const param = dim === 'person' ? 'user' : dim
+  appendTagParams(q, { ...filters, [param]: [] })
+  q.append(param, r.id)
+  return `/traffic?${q}`
+}
+
+/** True while a filter narrows the rows. The month figures are never narrowed. */
+export const isFiltered = hasTagFilter
 
 /**
  * Cost per request the row's spend covers. Null (no price) when the row has
@@ -45,6 +81,9 @@ export interface Cell {
   person: string
   model: string
   provider: string
+  surface: string
+  agent: string
+  instance: string
   /** fraction of the team's daily spend */
   share: number
   avgCost: number
@@ -89,19 +128,24 @@ const cells: Cell[] = (() => {
       const allowed = (keyModels[k.id] ?? []).filter((m) => weights[m])
       const wSum = allowed.reduce((a, m) => a + weights[m], 0) || 1
       for (const m of allowed) {
-        out.push({
-          team: t.id,
-          project: k.project,
-          projectId: k.projectId,
-          key: k.name,
-          keyId: k.id,
-          person: k.owner,
-          model: m,
-          provider: modelById[m].provider,
-          share: kShare * (weights[m] / wSum),
-          avgCost: avgCost(m),
-          p50: p50ByModel[m],
-        })
+        for (const tag of tagVariants) {
+          out.push({
+            team: t.id,
+            project: k.project,
+            projectId: k.projectId,
+            key: k.name,
+            keyId: k.id,
+            person: k.owner,
+            model: m,
+            provider: modelById[m].provider,
+            surface: tag.surface,
+            agent: tag.agent,
+            instance: tag.instance,
+            share: kShare * (weights[m] / wSum) * tag.share,
+            avgCost: avgCost(m),
+            p50: p50ByModel[m],
+          })
+        }
       }
     }
   }
@@ -148,13 +192,25 @@ interface BreakdownRow {
   sub?: string
 }
 
-export function breakdown(dim: Dim, range: TimeRange): BreakdownRow[] {
+/** A cell passes when, for each named filter, its value is one of those named. The owner stands in for the user. */
+function passes(c: Cell, f: Partial<TagFilters>) {
+  const ok = (vals: string[] | undefined, v: string) => !vals?.length || vals.includes(v)
+  return ok(f.surface, c.surface) && ok(f.agent, c.agent) && ok(f.instance, c.instance) && ok(f.user, c.person)
+}
+
+/** A group's display label: the untagged group is named, never blank. */
+function groupLabel(dim: Dim, id: string, fallback: string) {
+  return groupName(dim, id, fallback)
+}
+
+export function breakdown(dim: Dim, range: TimeRange, filters: Partial<TagFilters> = {}): BreakdownRow[] {
   const days = windowDays[range]
   const now = teamSpendOver(days)
   // previous window of equal length; for short ranges compare with the same window yesterday
   const prev = teamSpendOver(days, Math.max(1, Math.ceil(days)))
   const groups = new Map<string, BreakdownRow & { p50w: number }>()
   for (const c of cells) {
+    if (!passes(c, filters)) continue
     // Projects group by id, as the control plane does: names repeat across teams.
     const id = dim === 'project' ? c.projectId : c[dim]
     const spend = (now[c.team] ?? 0) * c.share
@@ -164,7 +220,7 @@ export function breakdown(dim: Dim, range: TimeRange): BreakdownRow[] {
       groups.get(id) ??
       ({
         id,
-        label: dim === 'team' ? (teams.find((t) => t.id === id)?.name ?? id) : dim === 'project' ? c.project : id,
+        label: groupLabel(dim, id, dim === 'team' ? (teams.find((t) => t.id === id)?.name ?? id) : dim === 'project' ? c.project : id),
         dim,
         spend: 0,
         prevSpend: 0,
@@ -201,18 +257,19 @@ export function breakdown(dim: Dim, range: TimeRange): BreakdownRow[] {
 }
 
 /** Daily spend per group over the last `days` days, and every group ranked by its 30-day total. */
-function trend(dim: Dim, days: number): SpendView['trend'] {
+function trend(dim: Dim, days: number, filters: Partial<TagFilters> = {}): SpendView['trend'] {
+  const cells_ = cells.filter((c) => passes(c, filters))
   const points = spendSeries.slice(-days).map((d) => {
     const values: Record<string, number> = {}
-    for (const c of cells) values[c[dim]] = (values[c[dim]] ?? 0) + (d.byTeam[c.team] ?? 0) * c.share
+    for (const c of cells_) values[c[dim]] = (values[c[dim]] ?? 0) + (d.byTeam[c.team] ?? 0) * c.share
     return { t: dayStart(d.day), values }
   })
   const totals = new Map<string, number>()
   for (const d of spendSeries) {
-    for (const c of cells) totals.set(c[dim], (totals.get(c[dim]) ?? 0) + (d.byTeam[c.team] ?? 0) * c.share)
+    for (const c of cells_) totals.set(c[dim], (totals.get(c[dim]) ?? 0) + (d.byTeam[c.team] ?? 0) * c.share)
   }
   const order = [...totals.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k)
-  const labels = Object.fromEntries(order.map((k) => [k, dim === 'team' ? (teams.find((t) => t.id === k)?.name ?? k) : k]))
+  const labels = Object.fromEntries(order.map((k) => [k, groupLabel(dim, k, dim === 'team' ? (teams.find((t) => t.id === k)?.name ?? k) : k)]))
   return { bucketMs: 86_400_000, points, order, labels }
 }
 
@@ -229,7 +286,7 @@ function dayStart(day: string) {
  * daily grain, since the fixtures have no finer one: short ranges show the
  * last 14 days.
  */
-export function mockSpendView(range: TimeRange, dim: Dim): SpendView {
+export function mockSpendView(range: TimeRange, dim: Dim, filters: Partial<TagFilters> = {}): SpendView {
   const t = now()
   const span = windowDays[range] * 86_400_000
   const at = new Date(t)
@@ -244,7 +301,7 @@ export function mockSpendView(range: TimeRange, dim: Dim): SpendView {
     from: t - span,
     to: t,
     prevFrom: t - 2 * span,
-    rows: breakdown(dim, range).map((r) => ({
+    rows: breakdown(dim, range, filters).map((r) => ({
       id: r.id,
       label: r.label,
       sub: r.sub,
@@ -254,7 +311,7 @@ export function mockSpendView(range: TimeRange, dim: Dim): SpendView {
       tokens: r.tokens,
       p50Ms: r.p50,
     })),
-    trend: trend(dim, trendDays(range)),
+    trend: trend(dim, trendDays(range), filters),
     period: { periodStart, periodEnd, monthToDateUsd, trailingDailyUsd, trailingDays: 7, remainingDays, projectedUsd: monthToDateUsd + trailingDailyUsd * remainingDays },
   }
 }

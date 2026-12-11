@@ -39,10 +39,10 @@ def _write(tmp_path: Path, text: str) -> Path:
     return path
 
 
-def test_load_features_reads_all_fifteen():
+def test_load_features_reads_all_seventeen():
     features = load_features(FEATURES_TOML)
 
-    assert list(features) == [f"F{n}" for n in range(1, 16)]
+    assert list(features) == [f"F{n}" for n in range(1, 18)]
     assert features["F12"].tiers == ("integration", "journey")
     assert features["F13"].tiers == ("release",)
     for feature_id, feature in features.items():

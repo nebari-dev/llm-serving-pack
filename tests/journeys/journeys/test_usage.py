@@ -11,6 +11,8 @@ As in the script (usage-e2e.sh:267-283,290), what was sent counts each
 warm-up's final 200 and the cancelled stream. "At least": a warm-up's
 rejected attempts may be metered too.
 
+F17 (agent tags) is at the end of the file.
+
 F14 ports dev/usage-forgery-check.sh. Each case sends every forged identity
 header and its own x-request-id to a model only that test uses, then reads
 the gateway's access log for that model. The record of the one request is
@@ -33,12 +35,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
+from kubernetes import client
 from nebari_journeys import constants
 
-from llm_journeys import gateway, usage
+from llm_journeys import checker, gateway, limits, usage
 
 CONVERGE_TIMEOUT = 240  # see test_models.CONVERGE_TIMEOUT
 USAGE_TIMEOUT = 240  # collector, OpenMeter's Kafka and sink, ClickHouse (usage-e2e.sh waited 180 s)
@@ -476,3 +480,150 @@ def test_large_body_http1(target, forgery, api_key):
     status = case.send(target.external, lambda: key.secret, body_bytes=LARGE_HTTP1)
     assert status == 200, f"a {LARGE_HTTP1}-byte body over HTTP/1.1"
     case.check(case.record("a large body over HTTP/1.1"), 200, client_id=key.client_id)
+
+
+# --- F17 ------------------------------------------------------------------------
+#
+# Usage events carry surface, agent and instance only for a token request from a
+# trusted client (charts/nebari-llm-serving/files/usage-collector.yaml:36-43), and
+# subject always. kind-dev has one client, the password-grant one: each case sets
+# the collector's LLM_TRUSTED_CLIENTS to say whether that client (its azp and an
+# audience of its token) is trusted, and the previous value is put back
+# (llm_journeys.checker.env_changed; the profile's own trusts that client). Events are
+# read from OpenMeter by subject, surface, agent and instance; every case tags
+# its calls with an instance of its own, so a row is its row. A case that must
+# see nothing sends a trusted control call after the forged one, and looks only
+# once the control's row has landed: the pipeline is one queue, so the forged
+# call's event, sent first, has landed too if it ever will.
+
+TAG_SURFACE, TAG_AGENT, TAG_INSTANCE = "x-llm-usage-surface", "x-llm-usage-agent", "x-llm-usage-instance"
+TAG_TIMEOUT = USAGE_TIMEOUT
+
+
+def _tags(surface: str, agent: str, instance: str) -> list[tuple[str, str]]:
+    return [(TAG_SURFACE, surface), (TAG_AGENT, agent), (TAG_INSTANCE, instance)]
+
+
+def _instance() -> str:
+    return f"journey-{uuid.uuid4().hex[:10]}"
+
+
+def _tag_source(usage_source) -> usage.OpenMeterUsage:
+    assert isinstance(usage_source, usage.OpenMeterUsage), "F17 reads OpenMeter's events: an integration-tier test"
+    return usage_source
+
+
+def _wait_for_row(source: usage.OpenMeterUsage, since: datetime, match: Callable[[usage.TagRow], bool], description: str):
+    deadline = time.monotonic() + TAG_TIMEOUT
+    while True:
+        rows = source.tag_rows(since)
+        found = [r for r in rows if match(r)]
+        if found:
+            return found
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{description}: no such row in OpenMeter after {TAG_TIMEOUT} s; rows for the subject: "
+                               f"{[r for r in rows][:20]}")
+        time.sleep(POLL)
+
+
+@pytest.fixture
+def tagging(target, scratch_model, scratch_user, user_token, api_key, usage_source):
+    """A member with a token and a key, a model of their own, and the senders of tagged calls; calls are 200 first."""
+    source = _tag_source(usage_source)
+    model = scratch_model(public=False, groups=[target.llm_group])
+    served = _served(model)
+    member = scratch_user(groups=[target.llm_group])
+    key = api_key(model["metadata"]["name"], user=member, description="journey F17")
+    sub = _claims(lambda: user_token(*member))["sub"]
+    since = _minute(datetime.now(UTC))
+
+    def internal(tags=()):
+        return lambda: gateway.chat(target.internal, served, user_token(*member), extra_headers=list(tags))
+
+    def external(tags=()):
+        return lambda: gateway.chat(target.external, served, key.secret, extra_headers=list(tags))
+
+    _converged(internal(), "the member's token on the internal endpoint")
+    _converged(external(), "the member's key on the external endpoint")
+    return SimpleNamespace(source=source, since=since, sub=sub, claims=_claims(lambda: user_token(*member)),
+                           internal=internal, external=external)
+
+
+@pytest.fixture
+def collector_trusts(target, tagging):
+    """factory(entries) -> context manager: LLM_TRUSTED_CLIENTS on the usage collector is `entries`, then put back.
+
+    The profile's own value trusts the dev realm's client (dev/integration-up.sh), so
+    each case says what it trusts instead of relying on that.
+    """
+    apps = client.AppsV1Api(target.cluster.core.api_client)
+    deployment = checker.named(apps, target.namespace, checker.COLLECTOR_SUFFIX)
+    return lambda entries: checker.env_changed(apps, target.namespace, deployment.metadata.name, checker.COLLECTOR_CONTAINER,
+                                               {"LLM_TRUSTED_CLIENTS": json.dumps(entries)})
+
+
+@pytest.mark.feature("F17")
+@pytest.mark.integration
+def test_trusted_client_tags_land_in_the_event(tagging, collector_trusts):
+    instance, bad = _instance(), "bad instance!"
+    # Read inside the block: the events must land while the collector still trusts the client.
+    with collector_trusts([limits.trusted_entry(tagging.claims)]):
+        assert tagging.internal(_tags("app", "pi", instance))() == 200
+        # A value outside [A-Za-z0-9._:/-] is dropped on its own: the other tags and the event stay.
+        assert tagging.internal(_tags("chat", "pi", bad))() == 200
+        [row] = _wait_for_row(tagging.source, tagging.since, lambda r: r.instance == instance,
+                              "the trusted client's tags")
+        assert (row.subject, row.surface, row.agent) == (tagging.sub, "app", "pi")
+        [dropped] = _wait_for_row(tagging.source, tagging.since,
+                                  lambda r: r.subject == tagging.sub and r.surface == "chat" and r.agent == "pi",
+                                  "a call with one bad tag value")
+        assert dropped.instance == "", f"the bad instance value was kept: {dropped}"
+        assert not [r for r in tagging.source.tag_rows(tagging.since) if r.instance == bad]
+
+
+def _untagged(rows: list[usage.TagRow], sub: str) -> int:
+    return sum(r.value for r in rows if r.subject == sub and (r.surface, r.agent, r.instance) == ("", "", ""))
+
+
+def _settled_untagged(tagging, quiet: float = 12.0) -> int:
+    """The member's untagged event count once it has held still for `quiet` seconds (and is at least the 2 warm-ups)."""
+    deadline = time.monotonic() + TAG_TIMEOUT
+    last, since = None, time.monotonic()
+    while True:
+        count = _untagged(tagging.source.tag_rows(tagging.since), tagging.sub)
+        if count != last:
+            last, since = count, time.monotonic()
+        elif count >= 2 and time.monotonic() - since >= quiet:
+            return count
+        assert time.monotonic() < deadline, f"the warm-up's events never settled: {count}"
+        time.sleep(POLL)
+
+
+@pytest.mark.feature("F17")
+@pytest.mark.integration
+def test_forged_tags_from_an_untrusted_client_are_dropped(tagging, collector_trusts):
+    forged, control = _instance(), _instance()
+    # No client is trusted: the member's token tags are as good as a stranger's. Tags on an
+    # API-key request are never read either, whoever the key's owner is. The two forged calls
+    # are billed to the member with no tags, so the untagged count rises by exactly 2 over what
+    # the warm-up left (counted once it has stopped changing).
+    before = _settled_untagged(tagging)
+    with collector_trusts([]):
+        assert tagging.internal(_tags("job", "forged-agent", forged))() == 200
+        assert tagging.external(_tags("job", "forged-agent", forged))() == 200
+        # Leave the block only once the events have landed, so the collector still distrusts the
+        # client when it handles them.
+        deadline = time.monotonic() + TAG_TIMEOUT
+        while _untagged(tagging.source.tag_rows(tagging.since), tagging.sub) < before + 2:
+            assert time.monotonic() < deadline, "the forged calls' untagged events never landed"
+            time.sleep(POLL)
+    with collector_trusts([limits.trusted_entry(tagging.claims)]):
+        assert tagging.internal(_tags("app", "pi", control))() == 200
+        rows = _wait_for_row(tagging.source, tagging.since, lambda r: r.instance == control,
+                             "the trusted control call")
+    assert rows[0].subject == tagging.sub
+
+    seen = tagging.source.tag_rows(tagging.since)
+    kept = [r for r in seen if r.instance == forged or r.agent == "forged-agent"]
+    assert not kept, f"forged tags reached an event: {kept}"
+    assert _untagged(seen, tagging.sub) >= before + 2

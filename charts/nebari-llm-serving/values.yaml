@@ -273,7 +273,8 @@ openmeter:
   meters:
     # tagDimensions - the meters llm_tokens and llm_requests also group by
     # surface, agent, instance and subject, so usage and cost split by agent
-    # tag and by the person billed. Needs a pre-upgrade hook: with it on, every
+    # tag and by the person billed, and the usage console groups and filters
+    # by them. Needs a pre-upgrade hook: with it on, every
     # upgrade first runs the <release>-openmeter-meters Job (Argo CD: PreSync,
     # which on a first sync needs the CreateNamespace=true sync option or an
     # existing namespace), which adds the keys to the meters OpenMeter has

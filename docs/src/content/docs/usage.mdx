@@ -506,7 +506,14 @@ read-only: everyone who reaches it is a viewer. It is the Stargate gateway
 console (`usage-console/console`) on `openmeter-api`
 (`usage-console/server/cmd/openmeter-api`), cut down to the pages above. A
 receipt shows its request at today's price, so receipts add up to the spend
-totals. Requests and tokens are counted for every model resource. A resource
+totals. With `openmeter.meters.tagDimensions: true`, Spend can also be grouped
+by surface, agent or instance, both Spend and Traffic filter by surface,
+agent, instance and user, and a receipt shows its tags (or "Source:
+untagged"); with it off the console shows none of these. Filters in the same
+box match any of their values, and different boxes must all match. Usage with
+no tag, including usage from before tags existed, shows as "untagged". The
+month to date and the projection always cover the whole tenant, so they do not
+change when a filter is on. Requests and tokens are counted for every model resource. A resource
 never added to `openmeter.modelResources` has no priced feature, so the
 console marks its requests that report tokens as having no price and leaves
 them out of spend rather than counting them as free. Removing a resource from
@@ -573,6 +580,105 @@ once for everyone watching, and reads up to 5,000 requests of the last two
 minutes. Consecutive reads overlap, so it keeps up until one 5-second
 interval holds more than 5,000 requests. Past that it says how many it
 missed, on every open view whatever its filters.
+
+## Setting limits
+
+With `limits.enabled`, the key manager's web page shows each person a "My spend
+limit" card: what they have spent this month, their limit (or "No limit"),
+where it comes from (their own limit, a group's, or the default) and the date
+it resets (the first of the next month, UTC). Everyone sees the card; it is
+hidden when limits are off.
+
+People in a group listed in `limits.adminGroups` (default `llm-usage-admins`)
+also see a "Spend limits" section. It lists the default, group and personal
+limits, and sets or removes each. An amount is a plain decimal in USD (`10`,
+`10.50`, `0`); `0` refuses the first request. "Set no limit" stores an entry
+that says no limit, which beats a lower default. A person is set by their
+Keycloak user id, and the list shows their username once they have signed in
+to the key manager. The chart passes `limits.adminGroups` to the page, which
+matches them against the person's groups in either name or path form. The
+server decides who may change limits, whatever the page shows.
+
+### Which limit applies, and when it resets
+
+Spend limits are off on a default install. With `limits.enabled`, a person's
+limit is the first of these that exists:
+
+1. their own entry;
+2. the highest limit among the entries of the groups they are in, where "no
+   limit" counts as higher than any amount;
+3. the default entry;
+4. none, which is no limit.
+
+Group names are compared in `auth.oidc.groupsClaimForm`. In path form (the
+default) `team-a` and `/team-a` are the same group, and `/team-a` is not
+`/team-a-b`. In name form the values are compared exactly as written, apart
+from surrounding spaces. On the external endpoint the checker takes the
+groups from the identity record the key manager keeps of each person (the
+ConfigMap `<fullname>-identities`, written by the key manager only with
+`usage.enabled` or `limits.enabled`). Only a request with the person's token
+that reaches the key manager writes it (its page, or a client such as Tapas
+calling its API); model calls on the internal endpoint never refresh it. A
+record is rewritten at most once a day when nothing changed, and one older
+than 7 days is ignored, so that person's own entry and then the default apply
+until a request with their token next reaches the key manager.
+
+The period is the calendar month in UTC: spend counts from the first instant
+of the month and resets at the start of the next one. Spend is one dollar
+figure per person across every model and both endpoints, the number the usage
+console shows.
+
+A limit is not exact. Spend is recorded when a request ends, so a person can
+go past their limit by what the requests already in flight cost, plus what is
+spent during one `limits.checker.spendRefresh` and OpenMeter's ingest lag. It
+grows with how many requests a person runs at once, and is not bounded by time
+alone.
+
+Usage OpenMeter cannot price costs $0 and never counts toward a limit. With
+limits on, the chart's install notes warn about the two cases to check before
+you rely on limits: a model resource with no priced feature (add it to
+`openmeter.modelResources`, or give it a price in `openmeter.prices`), and a
+`PassthroughModel` with `catchAll: true`, which routes model ids no price list
+was written for. The usage console marks unpriced tokens.
+
+### What a person over their limit sees
+
+A request from a person whose spend this month has reached their limit gets
+`429` with the header `x-llm-limit: exceeded` and an OpenAI error body whose
+`type` is `spend_limit_exceeded`. There is no `Retry-After`: the limit resets
+on the first of the next month (UTC), or when an admin raises it. It is the
+same on the internal endpoint with the person's token and on the external
+endpoint with one of their API keys, for every model, and nobody else is
+affected. A model provider's own `429` carries no `x-llm-limit` header, so a
+client can tell the two apart. `GET /api/limits/me` on the key manager answers
+the person's spend, limit, where it comes from and the reset date.
+
+### When a limit is not enforced
+
+The checker decides from totals it keeps in memory and refreshes from OpenMeter
+every `limits.checker.spendRefresh` (30 seconds), never on the request. It lets
+a call through, and counts and logs it with a reason, when it cannot decide:
+
+- OpenMeter is unreachable. The checker keeps the last totals it read this
+  month, so a person who was under their limit still passes and one who was
+  over stays refused, however long the outage. A checker that starts during the
+  outage has no totals yet and lets everyone through (`spend_not_loaded`) until
+  its first successful read. The same holds at the start of a new month, until
+  the first read for that month succeeds.
+- The limits or an API key's owner cannot be read (`limits`, `owner_lookup`).
+- A call carries neither a person nor an API key (`no_subject`), or arrives on
+  a route whose name ends in neither `-internal` nor `-external` (`no_route`).
+- The checker itself is down or answers slower than
+  `limits.checker.messageTimeout`: Envoy lets the call through
+  (`failOpen: true`).
+
+With `OTEL_*` set through `limits.checker.extraEnv`, the checker exports the
+counters `llm.limit.checks`, `llm.limit.refusals` and `llm.limit.fail_open`
+(attribute `reason`, one of the values above), the gauge `llm.limit.spend_age`
+(seconds since the last successful refresh; it climbs past the refresh interval
+during an OpenMeter outage) and one span per check. With no endpoint, or one
+that cannot be reached, it exports nothing and every check and request is
+unaffected.
 
 ## Uninstall and reinstall
 

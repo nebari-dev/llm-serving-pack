@@ -15,6 +15,17 @@ export const dataMode: 'api' | 'mock' = import.meta.env.VITE_DATA === 'api' ? 'a
 
 export const API_BASE = '/api/v1/demo'
 
+/**
+ * Whether the server answers the surface, agent and instance groupings, the
+ * tag and user filters, and receipt tags (the chart's
+ * openmeter.meters.tagDimensions). Off, the console shows none of them.
+ * Read at render: the session loads before the pages do.
+ */
+export const tagDimensionsOn = () => session.features?.tagDimensions === true
+
+/** Mock-mode fixture: how calls split by surface, agent and instance. */
+export const tagVariants = mock.tagVariants
+
 export let teams: Team[] = mock.teams
 export let models: Model[] = mock.models
 export let modelById: Record<string, Model> = mock.modelById

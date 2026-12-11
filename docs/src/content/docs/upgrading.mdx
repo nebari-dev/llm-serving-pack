@@ -87,6 +87,28 @@ A release that changes a behavior listed on
 its heading here, says what changed, and says what a deployment that relies on
 it must do.
 
+### Turning on `openmeter.meters.tagDimensions`
+
+Spend limits and the usage console's agent-tag filters need the bundled
+OpenMeter's meters to group by `surface`, `agent`, `instance` and `subject`.
+That is off by default, and every new feature is off on a default install, so
+an upgrade changes nothing until you set it.
+
+Turning `openmeter.meters.tagDimensions` on is one way. Every upgrade then
+first runs the `<release>-openmeter-meters` Job (a Helm pre-upgrade hook;
+Argo CD runs it as PreSync, which on a first sync needs the
+`CreateNamespace=true` sync option or an existing namespace). The Job adds the
+keys to the meters OpenMeter has stored and keeps every recorded event. Usage
+recorded before has an empty value for the four keys. Setting the value back
+to `false` leaves OpenMeter's API unable to start (`group by mismatch`) until
+each meter's old `groupBy` is put back by hand. Read [Meters on
+upgrade](/usage/#meters-on-upgrade) before you turn it on: it covers a Job
+that fails, an OpenMeter that is down when the Job runs, and the way back.
+
+With an external OpenMeter (`usage.openmeter.url`) the chart does not touch
+its meters: to use `limits.enabled`, give them the `subject` groupBy key
+(`$.subject`) yourself.
+
 ### Upgrading from 0.1.4 or earlier: a patched Envoy proxy image
 
 The Envoy proxy images that Envoy Gateway 1.8.1 and 1.9.1 (the version NIC

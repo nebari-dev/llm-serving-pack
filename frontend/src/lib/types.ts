@@ -21,6 +21,8 @@ export interface RawModelInfo {
   Groups: string[] | null;
   Passthrough: boolean;
   Provider: string;
+  /** Model ids this entry serves: an LLMModel's name, or a PassthroughModel's declared ids. */
+  Models?: string[] | null;
 }
 
 /** Normalized model the UI works with. */
@@ -50,4 +52,42 @@ export interface CreateKeyInput {
 export interface CreateKeyResult {
   clientId: string;
   apiKey: string;
+}
+
+/** Where a person's effective limit comes from (GET /api/limits/me). */
+export type LimitSource = "person" | "group" | "default" | "none";
+
+/** GET /api/limits/me. Amounts are decimal strings; `limit` is null for no limit. */
+export interface MyLimit {
+  subject: string;
+  spent: string;
+  limit: string | null;
+  source: LimitSource;
+  group: string;
+  periodStart: string;
+  resetsAt: string;
+  currency: string;
+  over: boolean;
+}
+
+export interface DefaultLimit {
+  limit: string | null;
+}
+
+export interface GroupLimit {
+  group: string;
+  limit: string | null;
+}
+
+export interface PersonLimit {
+  subject: string;
+  username: string;
+  limit: string | null;
+}
+
+/** GET /api/limits. `default` is null when no default is stored. */
+export interface LimitsList {
+  default: DefaultLimit | null;
+  groups: GroupLimit[] | null;
+  people: PersonLimit[] | null;
 }

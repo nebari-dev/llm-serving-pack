@@ -6,7 +6,7 @@ from kubernetes.client.rest import ApiException
 from llm_journeys import models
 from llm_journeys.keys import ApiKey
 from llm_journeys.release import ReleaseState, write_state
-from tests_lib.fakes import FakeKeycloak, FakeObjects, fake_cluster, make_target
+from tests_lib.fakes import FakeKeycloak, FakeNetworking, FakeObjects, fake_cluster, make_target
 
 NS = "llm-operator-system"
 LLM = ("llm.nebari.dev", "llmmodels")
@@ -208,3 +208,48 @@ def test_sweep_leaves_issue_194_objects_alone_when_a_model_kind_cannot_be_listed
     assert objects.names(*POOLS, NS) == ["journey-gone", "journey-live"]
     assert result.deleted == []
     assert result.failed == ["<listing llmmodels failed: ApiException 500 Internal Server Error>"]
+
+
+@pytest.mark.parametrize(
+    "policies, held, deleted, skipped, left",
+    [
+        pytest.param({(NS, "journey-block-aaaa"): JOURNEY}, (), ["NetworkPolicy/journey-block-aaaa"], [], [],
+                     id="a labelled journey policy is deleted"),
+        pytest.param({(NS, "prod-allow"): JOURNEY}, (), [], ["NetworkPolicy/prod-allow"], ["prod-allow"],
+                     id="labelled but outside the prefix is skipped"),
+        pytest.param({(NS, "journey-block-bbbb"): {}}, (), [], [], ["journey-block-bbbb"],
+                     id="a journey-named policy without the label is not listed"),
+        pytest.param({(NS, "journey-block-cccc"): JOURNEY}, ("journey-block-cccc",), [], [], ["journey-block-cccc"],
+                     id="a held name is spared"),
+        pytest.param({("other", "journey-block-dddd"): JOURNEY}, (), [], [], ["journey-block-dddd"],
+                     id="another namespace is left alone"),
+    ],
+)
+def test_sweep_network_policies(policies, held, deleted, skipped, left):
+    networking = FakeNetworking(policies)
+    target = make_target(cluster=fake_cluster(networking=networking))
+
+    result = models.sweep_stale_network_policies(target, held=held)
+
+    assert (result.deleted, result.skipped, result.failed) == (deleted, skipped, [])
+    assert sorted(name for _, name in networking.policies) == sorted(left)
+
+
+def test_sweep_network_policies_records_a_failed_delete_and_continues():
+    networking = FakeNetworking({(NS, "journey-block-a"): JOURNEY, (NS, "journey-block-b"): JOURNEY})
+    networking.delete_errors["journey-block-a"] = ApiException(status=500, reason="boom")
+    target = make_target(cluster=fake_cluster(networking=networking))
+
+    result = models.sweep_stale_network_policies(target)
+
+    assert result.deleted == ["NetworkPolicy/journey-block-b"]
+    assert len(result.failed) == 1 and "journey-block-a" in result.failed[0]
+
+
+def test_session_sweep_includes_network_policies(tmp_path):
+    networking = FakeNetworking({(NS, "journey-block-a"): JOURNEY})
+    target = make_target(cluster=fake_cluster(custom=FakeObjects(), networking=networking), keycloak=FakeKeycloak())
+
+    results = models.sweep_leftovers(target, tmp_path / "absent.json", interval=0)
+
+    assert results["network policies"].deleted == ["NetworkPolicy/journey-block-a"]

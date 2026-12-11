@@ -2,6 +2,7 @@ package models_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -379,6 +380,53 @@ func TestWatcher_FilterModelsForUserIncludesPassthrough(t *testing.T) {
 				if !names[n] {
 					t.Errorf("expected model %q in result", n)
 				}
+			}
+		})
+	}
+}
+
+func TestWatcher_ModelsListsServedIDs(t *testing.T) {
+	scheme := buildScheme(t)
+
+	declared := makePassthroughModel("openrouter", "default", "openrouter.ai", boolPtr(false), []string{"llm"})
+	declared.Spec.Models = llmv1alpha1.PassthroughModels{Declared: []string{"a", "b"}}
+	catchAll := makePassthroughModel("catch", "default", "example.com", boolPtr(false), []string{"llm"})
+	llm := makeLLMModel("gpt-model", "default", "openai/gpt-4", boolPtr(false), []string{"data-team"})
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(declared, catchAll, llm).Build()
+	w := models.NewWatcher(fakeClient)
+	if err := w.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync error: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		entry      string
+		wantModels []string
+		wantModel  string
+		wantProv   string
+	}{
+		{"passthrough declares two ids", "openrouter", []string{"a", "b"}, "openrouter.ai", "openrouter.ai"},
+		{"passthrough with no declared ids", "catch", nil, "example.com", "example.com"},
+		{"llmmodel lists its model name", "gpt-model", []string{"openai/gpt-4"}, "openai/gpt-4", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got *models.ModelInfo
+			for _, m := range w.ListModels() {
+				if m.Name == tc.entry {
+					m := m
+					got = &m
+				}
+			}
+			if got == nil {
+				t.Fatalf("entry %q not listed", tc.entry)
+			}
+			if !reflect.DeepEqual(got.Models, tc.wantModels) {
+				t.Errorf("Models = %v, want %v", got.Models, tc.wantModels)
+			}
+			if got.ModelName != tc.wantModel || got.Provider != tc.wantProv {
+				t.Errorf("ModelName/Provider = %q/%q, want %q/%q", got.ModelName, got.Provider, tc.wantModel, tc.wantProv)
 			}
 		})
 	}
