@@ -58,7 +58,11 @@ func (s *Server) scanRequests(ctx context.Context, limit int, f receiptFilter) (
 	scanned := 0
 	err = s.Client.EachEvent(ctx, q, func(e Event) bool {
 		scanned++
-		if r := receiptFrom(e); f.matchReceipt(r) {
+		r := receiptFrom(e)
+		if !s.TagDimensions {
+			r.Surface, r.Agent, r.Instance = "", "", ""
+		}
+		if f.matchReceipt(r) {
 			out = append(out, r)
 		}
 		if len(out) < limit && scanned >= receiptScanCap {

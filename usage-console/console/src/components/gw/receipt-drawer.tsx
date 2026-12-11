@@ -4,7 +4,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Drawer, DrawerBody, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
 import { toast } from '@/components/ui/toast'
-import { dataMode, type Receipt } from '@/data/catalog'
+import { dataMode, type Receipt, tagDimensionsOn } from '@/data/catalog'
 import { ago, clock } from '@/lib/format'
 import { untaggedLabel } from '@/lib/tags'
 import { cn } from '@/lib/utils'
@@ -233,7 +233,7 @@ function ReceiptBody({ r }: { r: Receipt }) {
               <span className="font-mono">{r.backend}</span>
             </KV>
             {r.actor && <KV k="Actor">{r.actor}</KV>}
-            <ReceiptTags r={r} />
+            {tagDimensionsOn() && <ReceiptTags r={r} />}
             {r.sessionId && (
               <KV k="Session">
                 <span className="font-mono">{r.sessionId}</span>

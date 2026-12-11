@@ -16,16 +16,20 @@ type receiptFilter struct {
 	since, before                                                      int64
 }
 
-func filterOf(q url.Values) receiptFilter {
+func filterOf(q url.Values, tags bool) receiptFilter {
 	ms := func(name string) int64 {
 		v, _ := strconv.ParseInt(q.Get(name), 10, 64)
 		return v
 	}
-	return receiptFilter{
+	f := receiptFilter{
 		key: q["key"], team: q["team"], project: q["project"], model: q["model"], verdict: q["verdict"],
-		surface: q["surface"], agent: q["agent"], instance: q["instance"], user: q["user"],
 		since: ms("since"), before: ms("before"),
 	}
+	// Without the meters' tag dimensions these filters don't exist (Server.TagDimensions).
+	if tags {
+		f.surface, f.agent, f.instance, f.user = q["surface"], q["agent"], q["instance"], q["user"]
+	}
+	return f
 }
 
 // fields is what a filter compares, for a receipt or a meter row.
@@ -54,8 +58,8 @@ func (f receiptFilter) inWindow(ms int64) (older, in bool) {
 
 // spendFilterOf is /spend's filter: only the tag and person parameters apply
 // to a usage cell.
-func spendFilterOf(q url.Values) receiptFilter {
-	f := filterOf(q)
+func spendFilterOf(q url.Values, tags bool) receiptFilter {
+	f := filterOf(q, tags)
 	return receiptFilter{surface: f.surface, agent: f.agent, instance: f.instance, user: f.user}
 }
 

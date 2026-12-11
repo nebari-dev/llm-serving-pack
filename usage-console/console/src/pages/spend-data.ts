@@ -4,15 +4,19 @@
 // hand-tuned shares, so the breakdown and the trend reconcile to the same
 // totals.
 
-import { dataMode, keys, modelById, now, seedRates, type SpendDim, type SpendRow, type SpendView, spendSeries, tagVariants, teams } from '@/data/catalog'
+import { dataMode, keys, modelById, now, seedRates, type SpendDim, type SpendRow, type SpendView, spendSeries, tagDimensionsOn, tagVariants, teams } from '@/data/catalog'
 import { keyModels } from '@/data/mock'
 import { appendTagParams, groupName, hasTagFilter, type TagFilters } from '@/lib/tags'
 import type { TimeRange } from '@/state/app-state'
 
 export type Dim = SpendDim
 
-/** The Spend page's dimensions. Person needs a control plane that knows who made each request; the mock data doesn't. */
-export function spendDims(mode: 'api' | 'mock'): { value: Dim; label: string }[] {
+/**
+ * The Spend page's dimensions. Person needs a control plane that knows who
+ * made each request; the mock data doesn't. Surface, agent and instance need
+ * the meters' tag dimensions (tags).
+ */
+export function spendDims(mode: 'api' | 'mock', tags = true): { value: Dim; label: string }[] {
   return [
     { value: 'team', label: 'Team' },
     ...(mode === 'api' ? [{ value: 'person' as const, label: 'Person' }] : []),
@@ -20,13 +24,18 @@ export function spendDims(mode: 'api' | 'mock'): { value: Dim; label: string }[]
     { value: 'key', label: 'Key' },
     { value: 'model', label: 'Model' },
     { value: 'provider', label: 'Provider' },
-    { value: 'surface', label: 'Surface' },
-    { value: 'agent', label: 'Agent' },
-    { value: 'instance', label: 'Instance' },
+    ...(tags
+      ? [
+          { value: 'surface' as const, label: 'Surface' },
+          { value: 'agent' as const, label: 'Agent' },
+          { value: 'instance' as const, label: 'Instance' },
+        ]
+      : []),
   ]
 }
 
-export const dims = spendDims(dataMode)
+/** The dimensions this console offers now, which depends on the server (tagDimensionsOn). */
+export const currentDims = () => spendDims(dataMode, tagDimensionsOn())
 
 /** The GET /spend path: the range, the grouping, and each filter as a repeated parameter. */
 export function spendPath(range: TimeRange, by: Dim, filters: Partial<TagFilters>) {

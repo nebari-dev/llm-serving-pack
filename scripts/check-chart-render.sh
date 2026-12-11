@@ -13,9 +13,10 @@
 # Also guards OpenMeter's meters (spec P5). With openmeter.meters.tagDimensions
 # off (the default), neither meter groups by surface, agent, instance or
 # subject and there is no pre-upgrade meters hook Job. With it on, both group
-# by all four, and the hook Job that adds new groupBy keys to the stored
-# meters takes them from its own env, not the release's config ConfigMap, and
-# carries pod labels the API's NetworkPolicy admits.
+# by all four, the usage console gets METERS_TAG_DIMENSIONS=true, and the
+# hook Job that adds new groupBy keys to the stored meters takes them from its
+# own env, not the release's config ConfigMap, and carries pod labels the
+# API's NetworkPolicy admits.
 #
 # And guards the limit checker (spec P11, P12, C5; Q53, Q64): with
 # limits.enabled its EnvoyExtensionPolicy selects the pack namespace's model
@@ -149,6 +150,9 @@ check "limits on: LLM_LIMITS_ADMIN_GROUPS joined" "$WORK/render-limits-api.yaml"
 check "limits on: LLM_LIMITS_CONFIGMAP is <fullname>-limits on the key manager and the checker" "$WORK/render-limits-api.yaml" LLM_LIMITS_CONFIGMAP "$KM_DEPLOY=nebari-llm-serving-limits"$'\n'"nebari-llm-serving-limit-checker=nebari-llm-serving-limits"
 check "set: LLM_OIDC_JWKS_URL only on the operator Deployment, with auth.oidc.jwksURL" "$WORK/render-set.yaml" LLM_OIDC_JWKS_URL "$OPERATOR_DEPLOY=$JWKS_URL"
 check "set: OIDC_KEYS_URL only on the console Deployment, with openmeter.console.oidc.keysURL" "$WORK/render-set.yaml" OIDC_KEYS_URL "$CONSOLE_DEPLOY=$JWKS_URL"
+# The usage console queries the tag dimensions only when the meters have them.
+check "tagDimensions off: no METERS_TAG_DIMENSIONS on any Deployment" "$WORK/render-unset.yaml" METERS_TAG_DIMENSIONS ""
+check "tagDimensions on: METERS_TAG_DIMENSIONS=true only on the console Deployment" "$WORK/render-tags.yaml" METERS_TAG_DIMENSIONS "$CONSOLE_DEPLOY=true"
 
 # Setting the two values adds those two env entries and changes nothing else.
 if diff <(grep -v -e 'LLM_OIDC_JWKS_URL' -e 'OIDC_KEYS_URL' "$WORK/render-set.yaml" | grep -v -F "$JWKS_URL") \
