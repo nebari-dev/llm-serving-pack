@@ -24,6 +24,11 @@ type KeyInfo struct {
 	// CreatorSubject is the creator's OIDC subject. Empty for keys minted
 	// before it was recorded, and when the key manager runs in dev mode.
 	CreatorSubject string `json:"creatorSubject,omitempty"`
+	// InferredSubject is, for a key with no CreatorSubject, the subject the
+	// key-owner lookup inferred from the creator's username in the identity
+	// record (BackfillInferredSubject). Lookups and limits use it; the
+	// OpenMeter customer sync does not, since a username may be reused.
+	InferredSubject string `json:"inferredSubject,omitempty"`
 	// CreatorGroups are the creator's OIDC groups when they minted the key.
 	// Usage reports use them to total usage per team.
 	CreatorGroups []string  `json:"creatorGroups,omitempty"`
@@ -447,14 +452,15 @@ func (m *Manager) revokeKeyOnce(ctx context.Context, modelName, clientID string)
 		}
 	}
 	tombstone, err := json.Marshal(KeyInfo{
-		ClientID:       clientID,
-		Creator:        keyInfo.Creator,
-		CreatorSubject: keyInfo.CreatorSubject,
-		CreatorGroups:  keyInfo.CreatorGroups,
-		CreatedAt:      keyInfo.CreatedAt,
-		ModelName:      keyInfo.ModelName,
-		Namespace:      keyInfo.Namespace,
-		RevokedAt:      &now,
+		ClientID:        clientID,
+		Creator:         keyInfo.Creator,
+		CreatorSubject:  keyInfo.CreatorSubject,
+		InferredSubject: keyInfo.InferredSubject,
+		CreatorGroups:   keyInfo.CreatorGroups,
+		CreatedAt:       keyInfo.CreatedAt,
+		ModelName:       keyInfo.ModelName,
+		Namespace:       keyInfo.Namespace,
+		RevokedAt:       &now,
 	})
 	if err != nil {
 		return fmt.Errorf("marshaling revoked key metadata: %w", err)
@@ -470,18 +476,20 @@ func (m *Manager) revokeKeyOnce(ctx context.Context, modelName, clientID string)
 	return nil
 }
 
-// BackfillCreatorSubject stores subject as the creator subject of the key
-// clientID of modelName, when the key has none: a key minted before creator
-// subjects were stored, whose creator the key-owner lookup has found by
-// username. A subject already on the key is never changed. It returns the
-// subject the key carries afterwards, which is another one when the key
-// already had it, or another replica stored it first.
+// BackfillInferredSubject stores subject as the inferred subject of the key
+// clientID of modelName, when the key has neither a creator subject nor an
+// inferred one: a key minted before creator subjects were stored, whose
+// creator the key-owner lookup has found by username. CreatorSubject is
+// never written, and a subject already on the key is never changed. It
+// returns the subject the key answers to afterwards (CreatorSubject, else
+// InferredSubject), which is another one when the key already had one, or
+// another replica stored one first.
 //
 // Only the key's metadata ConfigMap is written, never the Secret holding the
 // key value. The update carries the resourceVersion read, so it never
 // overwrites a concurrent mint, revoke or backfill: on a conflict it reads
 // again and retries.
-func (m *Manager) BackfillCreatorSubject(ctx context.Context, modelName, clientID, subject string) (string, error) {
+func (m *Manager) BackfillInferredSubject(ctx context.Context, modelName, clientID, subject string) (string, error) {
 	if subject == "" {
 		return "", fmt.Errorf("backfilling key %s: no subject", clientID)
 	}
@@ -514,7 +522,10 @@ func (m *Manager) backfillOnce(ctx context.Context, modelName, clientID, subject
 	if info.CreatorSubject != "" {
 		return info.CreatorSubject, nil
 	}
-	info.CreatorSubject = subject
+	if info.InferredSubject != "" {
+		return info.InferredSubject, nil
+	}
+	info.InferredSubject = subject
 	b, err := json.Marshal(info)
 	if err != nil {
 		return "", fmt.Errorf("backfilling key %s: encoding its metadata: %w", clientID, err)

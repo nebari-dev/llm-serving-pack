@@ -31,9 +31,10 @@ const recordRefresh = 24 * time.Hour
 // confirming it: each write drops the records at least this old. It must
 // equal the limit checker's check.GroupsMaxAge (limit-checker/internal/check),
 // which ignores groups recorded that long ago, so a dropped record is one no
-// limit uses. A key whose owner was found by username has the owner's
-// subject stored on it by the key-owner lookup, so it keeps its owner after
-// the record drops them.
+// limit uses. An older key (no creator subject) whose owner the key-owner
+// lookup found by username while the person was in the record has that
+// subject stored on it as its inferred subject, and keeps its owner after the
+// record drops them; one not looked up in that time loses it.
 const RecordMaxAge = 7 * 24 * time.Hour
 
 // SnapshotTTL is how long Lookup and ByUsername reuse one read of the
@@ -57,8 +58,9 @@ type Recorder interface {
 	Record(ctx context.Context, s Seen) error
 	Lookup(ctx context.Context, subject string) (Seen, bool, error)
 	// ByUsername finds the record for a username, for keys with no creator
-	// subject. When two subjects carry the name, the newer record wins.
-	ByUsername(ctx context.Context, username string) (Seen, bool, error)
+	// subject, and how many subjects' records carry the name (0: none
+	// found). When two subjects carry the name, the newer record wins.
+	ByUsername(ctx context.Context, username string) (Seen, int, error)
 }
 
 // ConfigMapRecorder is a Recorder over one ConfigMap (the chart's
@@ -211,26 +213,27 @@ func (r *ConfigMapRecorder) Lookup(ctx context.Context, subject string) (Seen, b
 }
 
 // ByUsername implements Recorder.
-func (r *ConfigMapRecorder) ByUsername(ctx context.Context, username string) (Seen, bool, error) {
+func (r *ConfigMapRecorder) ByUsername(ctx context.Context, username string) (Seen, int, error) {
 	if username == "" {
-		return Seen{}, false, nil
+		return Seen{}, 0, nil
 	}
 	records, err := r.snapshot(ctx)
 	if err != nil {
-		return Seen{}, false, err
+		return Seen{}, 0, err
 	}
 	var best Seen
-	found := false
+	n := 0
 	for _, s := range records {
 		if s.Username != username {
 			continue
 		}
-		if !found || s.RecordedAt.After(best.RecordedAt) || (s.RecordedAt.Equal(best.RecordedAt) && s.Subject < best.Subject) {
-			best, found = s, true
+		if n == 0 || s.RecordedAt.After(best.RecordedAt) || (s.RecordedAt.Equal(best.RecordedAt) && s.Subject < best.Subject) {
+			best = s
 		}
+		n++
 	}
 	best.Groups = slices.Clone(best.Groups)
-	return best, found, nil
+	return best, n, nil
 }
 
 // snapshot returns the records of the last good read of the ConfigMap,

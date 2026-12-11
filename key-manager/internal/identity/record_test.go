@@ -315,12 +315,13 @@ func TestConfigMapRecorderLookup(t *testing.T) {
 		wantFound   bool
 		wantSubject string
 		wantGroups  []string
+		wantCount   int // ByUsername: how many subjects carry the name
 	}{
 		{name: "Lookup finds a subject", key: "sub-alice", wantFound: true, wantSubject: "sub-alice", wantGroups: []string{"/llm"}},
 		{name: "Lookup of an unknown subject", key: "sub-nobody"},
 		{name: "Lookup with no ConfigMap", missing: true, key: "sub-alice"},
-		{name: "ByUsername finds the record", byUsername: true, key: "alice", wantFound: true, wantSubject: "sub-alice", wantGroups: []string{"/llm"}},
-		{name: "ByUsername picks the newest of two subjects", byUsername: true, key: "bob", wantFound: true, wantSubject: "sub-bob", wantGroups: []string{"/team-b"}},
+		{name: "ByUsername finds the record", byUsername: true, key: "alice", wantFound: true, wantSubject: "sub-alice", wantGroups: []string{"/llm"}, wantCount: 1},
+		{name: "ByUsername picks the newest of two subjects", byUsername: true, key: "bob", wantFound: true, wantSubject: "sub-bob", wantGroups: []string{"/team-b"}, wantCount: 2},
 		{name: "ByUsername of an unknown name", byUsername: true, key: "carol"},
 		{name: "ByUsername of an empty name", byUsername: true, key: ""},
 		{name: "ByUsername with no ConfigMap", missing: true, byUsername: true, key: "alice"},
@@ -337,7 +338,12 @@ func TestConfigMapRecorderLookup(t *testing.T) {
 			var found bool
 			var err error
 			if tc.byUsername {
-				got, found, err = r.ByUsername(context.Background(), tc.key)
+				var n int
+				got, n, err = r.ByUsername(context.Background(), tc.key)
+				found = n > 0
+				if n != tc.wantCount {
+					t.Errorf("ByUsername count = %d, want %d", n, tc.wantCount)
+				}
 			} else {
 				got, found, err = r.Lookup(context.Background(), tc.key)
 			}
@@ -370,7 +376,9 @@ func TestConfigMapRecorderRecordThenLookup(t *testing.T) {
 		if by == "subject" {
 			got, ok, err = r.Lookup(context.Background(), "sub-alice")
 		} else {
-			got, ok, err = r.ByUsername(context.Background(), "alice")
+			var n int
+			got, n, err = r.ByUsername(context.Background(), "alice")
+			ok = n == 1
 		}
 		if err != nil || !ok || got.Subject != "sub-alice" || got.Username != "alice" || !got.RecordedAt.Equal(t0) {
 			t.Errorf("by %s: %+v %v %v", by, got, ok, err)
@@ -535,7 +543,9 @@ func TestConfigMapRecorderSnapshot(t *testing.T) {
 							defer wg.Done()
 							var a answer
 							if st.byUsername {
-								a.s, a.found, a.err = r.ByUsername(context.Background(), "alice")
+								var n int
+								a.s, n, a.err = r.ByUsername(context.Background(), "alice")
+								a.found = n > 0
 							} else {
 								a.s, a.found, a.err = r.Lookup(context.Background(), "sub-alice")
 							}
@@ -679,9 +689,9 @@ func TestConfigMapRecorderDropsOldRecordsOnWrite(t *testing.T) {
 			if err != nil || !ok || s.Username != "carol" || !slices.Equal(s.Groups, []string{"/team-c"}) || !s.RecordedAt.Equal(carol.RecordedAt) {
 				t.Errorf("Lookup(sub-carol) = %+v %v %v, want carol", s, ok, err)
 			}
-			s, ok, err = r.ByUsername(context.Background(), "carol")
-			if err != nil || !ok || s.Subject != "sub-carol" {
-				t.Errorf("ByUsername(carol) = %+v %v %v, want sub-carol", s, ok, err)
+			s, n, err := r.ByUsername(context.Background(), "carol")
+			if err != nil || n != 1 || s.Subject != "sub-carol" {
+				t.Errorf("ByUsername(carol) = %+v %v %v, want sub-carol", s, n, err)
 			}
 		})
 	}
@@ -797,37 +807,55 @@ func TestConfigMapRecorderBacksOffWhenFull(t *testing.T) {
 // A request waiting for another write gives up when its context ends,
 // rather than queueing behind a slow API server.
 func TestConfigMapRecorderWriteWaitRespectsContext(t *testing.T) {
-	release := make(chan struct{})
-	entered := make(chan struct{})
-	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+		want error
+	}{
+		{name: "deadline passes while waiting", want: context.DeadlineExceeded, ctx: func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 50*time.Millisecond)
+		}},
+		{name: "client goes away while waiting", want: context.Canceled, ctx: func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(50*time.Millisecond, cancel)
+			return ctx, cancel
+		}},
 	}
-	var once sync.Once
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(identitiesCM(t, map[string]Seen{})).WithInterceptorFuncs(interceptor.Funcs{
-		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
-			once.Do(func() { close(entered); <-release })
-			return c.Update(ctx, obj, opts...)
-		},
-	}).Build()
-	r := NewConfigMapRecorder(kube, recNamespace, recName, func() time.Time { return t0 })
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			entered := make(chan struct{})
+			scheme := runtime.NewScheme()
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			var once sync.Once
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(identitiesCM(t, map[string]Seen{})).WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					once.Do(func() { close(entered); <-release })
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
+			r := NewConfigMapRecorder(kube, recNamespace, recName, func() time.Time { return t0 })
 
-	done := make(chan error, 1)
-	go func() { done <- r.Record(context.Background(), Seen{Subject: "sub-alice", Username: "alice"}) }()
-	<-entered
+			done := make(chan error, 1)
+			go func() { done <- r.Record(context.Background(), Seen{Subject: "sub-alice", Username: "alice"}) }()
+			<-entered
 
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	err := r.Record(ctx, Seen{Subject: "sub-bob", Username: "bob"})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("waiting write: %v, want the context's deadline", err)
-	}
-	if took := time.Since(start); took > time.Second {
-		t.Errorf("waiting write took %v after its context ended", took)
-	}
-	close(release)
-	if err := <-done; err != nil {
-		t.Errorf("first write: %v", err)
+			ctx, cancel := tc.ctx()
+			defer cancel()
+			start := time.Now()
+			err := r.Record(ctx, Seen{Subject: "sub-bob", Username: "bob"})
+			if !errors.Is(err, tc.want) {
+				t.Errorf("waiting write: %v, want %v", err, tc.want)
+			}
+			if took := time.Since(start); took > time.Second {
+				t.Errorf("waiting write took %v after its context ended", took)
+			}
+			close(release)
+			if err := <-done; err != nil {
+				t.Errorf("first write: %v", err)
+			}
+		})
 	}
 }

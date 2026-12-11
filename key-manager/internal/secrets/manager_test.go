@@ -903,12 +903,14 @@ func TestCreateKey_ClientIDIsNewAfterItsTombstoneIsDropped(t *testing.T) {
 	}
 }
 
-// A key minted before creator subjects were stored gets its creator's
-// subject once the key-owner lookup has found it, so the owner is still
-// known after the identity record drops the person. The subject is only
-// ever added: a key that has one keeps it, and two replicas backfilling at
-// once never overwrite each other.
-func TestBackfillCreatorSubject(t *testing.T) {
+// A key minted before creator subjects were stored gets the subject the
+// key-owner lookup inferred from its creator's username, in a field of its
+// own, so the owner is still known after the identity record drops the
+// person. CreatorSubject is never written: the OpenMeter customer sync keys
+// on it alone. The inferred subject is only ever added: a key with either
+// subject keeps it, and two replicas backfilling at once never overwrite
+// each other.
+func TestBackfillInferredSubject(t *testing.T) {
 	const (
 		model    = "my-model"
 		clientID = "user-alice-my-model-abc-0123456789abcdef"
@@ -920,6 +922,8 @@ func TestBackfillCreatorSubject(t *testing.T) {
 	withSubject.CreatorSubject = "sub-alice"
 	tombstone := legacy
 	tombstone.RevokedAt = &revokedAt
+	inferred := legacy
+	inferred.InferredSubject = "sub-alice"
 
 	tests := []struct {
 		name    string
@@ -929,15 +933,17 @@ func TestBackfillCreatorSubject(t *testing.T) {
 		// between this call's read and its update, which then conflicts.
 		raceSubject string
 
-		wantErr     bool
-		wantStored  string // the subject returned and on the key afterwards
-		wantUpdates int
+		wantErr      bool
+		wantReturned string // the subject the key answers to afterwards
+		wantInferred string // the key's inferred subject afterwards
+		wantUpdates  int
 	}{
-		{name: "no subject yet: stored", entry: &legacy, subject: "sub-alice", wantStored: "sub-alice", wantUpdates: 1},
-		{name: "a revoked key's owner: stored", entry: &tombstone, subject: "sub-alice", wantStored: "sub-alice", wantUpdates: 1},
-		{name: "already has a subject: never rewritten", entry: &withSubject, subject: "sub-mallory", wantStored: "sub-alice"},
-		{name: "another replica stored one first: theirs is kept", entry: &legacy, subject: "sub-alice", raceSubject: "sub-other", wantStored: "sub-other", wantUpdates: 1},
-		{name: "another replica stored the same one first", entry: &legacy, subject: "sub-alice", raceSubject: "sub-alice", wantStored: "sub-alice", wantUpdates: 1},
+		{name: "no subject yet: stored as inferred", entry: &legacy, subject: "sub-alice", wantReturned: "sub-alice", wantInferred: "sub-alice", wantUpdates: 1},
+		{name: "a revoked key's owner: stored as inferred", entry: &tombstone, subject: "sub-alice", wantReturned: "sub-alice", wantInferred: "sub-alice", wantUpdates: 1},
+		{name: "minted with a subject: nothing stored", entry: &withSubject, subject: "sub-mallory", wantReturned: "sub-alice"},
+		{name: "already inferred: never rewritten", entry: &inferred, subject: "sub-mallory", wantReturned: "sub-alice", wantInferred: "sub-alice"},
+		{name: "another replica stored one first: theirs is kept", entry: &legacy, subject: "sub-alice", raceSubject: "sub-other", wantReturned: "sub-other", wantInferred: "sub-other", wantUpdates: 1},
+		{name: "another replica stored the same one first", entry: &legacy, subject: "sub-alice", raceSubject: "sub-alice", wantReturned: "sub-alice", wantInferred: "sub-alice", wantUpdates: 1},
 		{name: "unknown key", subject: "sub-alice", wantErr: true},
 		{name: "no subject given", entry: &legacy, wantErr: true},
 	}
@@ -973,7 +979,7 @@ func TestBackfillCreatorSubject(t *testing.T) {
 							if err := json.Unmarshal([]byte(cur.Data[clientID]), &info); err != nil {
 								return err
 							}
-							info.CreatorSubject = tc.raceSubject
+							info.InferredSubject = tc.raceSubject
 							b, _ := json.Marshal(info)
 							cur.Data[clientID] = string(b)
 							if err := c.Update(ctx, &cur); err != nil {
@@ -984,7 +990,7 @@ func TestBackfillCreatorSubject(t *testing.T) {
 					},
 				}).Build()
 
-			got, err := secrets.NewManager(c, testNamespace).BackfillCreatorSubject(context.Background(), model, clientID, tc.subject)
+			got, err := secrets.NewManager(c, testNamespace).BackfillInferredSubject(context.Background(), model, clientID, tc.subject)
 			if err != nil && strings.Contains(err.Error(), apiKey) {
 				t.Errorf("error carries the key value: %v", err)
 			}
@@ -997,8 +1003,8 @@ func TestBackfillCreatorSubject(t *testing.T) {
 			if err != nil {
 				t.Fatalf("BackfillCreatorSubject: %v", err)
 			}
-			if got != tc.wantStored {
-				t.Errorf("returned subject %q, want %q", got, tc.wantStored)
+			if got != tc.wantReturned {
+				t.Errorf("returned subject %q, want %q", got, tc.wantReturned)
 			}
 			if updates != tc.wantUpdates {
 				t.Errorf("%d updates, want %d", updates, tc.wantUpdates)
@@ -1012,8 +1018,8 @@ func TestBackfillCreatorSubject(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := *tc.entry
-			want.CreatorSubject = tc.wantStored
-			if info.ClientID != want.ClientID || info.Creator != want.Creator || info.CreatorSubject != want.CreatorSubject ||
+			want.InferredSubject = tc.wantInferred
+			if info.ClientID != want.ClientID || info.Creator != want.Creator || info.CreatorSubject != want.CreatorSubject || info.InferredSubject != want.InferredSubject ||
 				!slices.Equal(info.CreatorGroups, want.CreatorGroups) || info.Description != want.Description ||
 				!info.CreatedAt.Equal(want.CreatedAt) || info.ModelName != want.ModelName || (info.RevokedAt == nil) != (want.RevokedAt == nil) {
 				t.Errorf("stored metadata = %+v, want %+v", info, want)
@@ -1027,6 +1033,48 @@ func TestBackfillCreatorSubject(t *testing.T) {
 			}
 			if string(s.Data[clientID]) != apiKey {
 				t.Errorf("the key value changed")
+			}
+		})
+	}
+}
+
+// A revoked key's leftover entry keeps who minted it, the subject inferred
+// for an older key included, so usage arriving after the revoke is still
+// attributed.
+func TestRevokeKey_KeepsTheSubjects(t *testing.T) {
+	const (
+		model    = "my-model"
+		clientID = "user-alice-my-model-abc-0123456789abcdef"
+	)
+	tests := []struct {
+		name     string
+		creator  string
+		inferred string
+	}{
+		{name: "minted with a subject", creator: "sub-alice"},
+		{name: "older key with an inferred subject", inferred: "sub-alice"},
+		{name: "older key with neither"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := makeSecret(model, testNamespace)
+			secret.Data = map[string][]byte{clientID: []byte("sk-secretvalue0000000000000000000")}
+			cm := makeConfigMap(model, testNamespace)
+			b, err := json.Marshal(secrets.KeyInfo{ClientID: clientID, Creator: "alice", CreatorSubject: tc.creator, InferredSubject: tc.inferred, ModelName: model, Namespace: testNamespace})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm.Data[clientID] = string(b)
+			mgr := secrets.NewManager(fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(secret, cm).Build(), testNamespace)
+			if err := mgr.RevokeKey(context.Background(), model, clientID); err != nil {
+				t.Fatalf("RevokeKey: %v", err)
+			}
+			all, err := mgr.ListAllKeysIncludingRevoked(context.Background())
+			if err != nil || len(all) != 1 {
+				t.Fatalf("ListAllKeysIncludingRevoked = %+v, %v; want the revoked key", all, err)
+			}
+			if k := all[0]; k.RevokedAt == nil || k.CreatorSubject != tc.creator || k.InferredSubject != tc.inferred {
+				t.Errorf("revoked key = %+v, want creatorSubject %q inferredSubject %q", k, tc.creator, tc.inferred)
 			}
 		})
 	}
