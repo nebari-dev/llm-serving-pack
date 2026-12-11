@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -467,6 +468,62 @@ func (m *Manager) revokeKeyOnce(ctx context.Context, modelName, clientID string)
 	}
 
 	return nil
+}
+
+// BackfillCreatorSubject stores subject as the creator subject of the key
+// clientID of modelName, when the key has none: a key minted before creator
+// subjects were stored, whose creator the key-owner lookup has found by
+// username. A subject already on the key is never changed. It returns the
+// subject the key carries afterwards, which is another one when the key
+// already had it, or another replica stored it first.
+//
+// Only the key's metadata ConfigMap is written, never the Secret holding the
+// key value. The update carries the resourceVersion read, so it never
+// overwrites a concurrent mint, revoke or backfill: on a conflict it reads
+// again and retries.
+func (m *Manager) BackfillCreatorSubject(ctx context.Context, modelName, clientID, subject string) (string, error) {
+	if subject == "" {
+		return "", fmt.Errorf("backfilling key %s: no subject", clientID)
+	}
+	const maxRetries = 3
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		stored, err := m.backfillOnce(ctx, modelName, clientID, subject)
+		if err == nil {
+			return stored, nil
+		}
+		if !apierrors.IsConflict(err) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("backfilling key %s for model %s: too many conflicts", clientID, modelName)
+}
+
+func (m *Manager) backfillOnce(ctx context.Context, modelName, clientID, subject string) (string, error) {
+	cm, err := m.getConfigMap(ctx, modelName)
+	if err != nil {
+		return "", err
+	}
+	raw, ok := cm.Data[clientID]
+	if !ok {
+		return "", fmt.Errorf("backfilling key %s: no metadata for it in model %s", clientID, modelName)
+	}
+	var info KeyInfo
+	if err := json.Unmarshal([]byte(raw), &info); err != nil {
+		return "", fmt.Errorf("backfilling key %s: unreadable metadata in model %s", clientID, modelName)
+	}
+	if info.CreatorSubject != "" {
+		return info.CreatorSubject, nil
+	}
+	info.CreatorSubject = subject
+	b, err := json.Marshal(info)
+	if err != nil {
+		return "", fmt.Errorf("backfilling key %s: encoding its metadata: %w", clientID, err)
+	}
+	cm.Data[clientID] = string(b)
+	if err := m.client.Update(ctx, cm); err != nil {
+		return "", fmt.Errorf("backfilling key %s: updating ConfigMap for model %s: %w", clientID, modelName, err)
+	}
+	return subject, nil
 }
 
 // parseConfigMapKeys parses all KeyInfo entries, revoked ones included, from

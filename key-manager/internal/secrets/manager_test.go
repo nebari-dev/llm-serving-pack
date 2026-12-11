@@ -15,7 +15,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
 )
@@ -898,5 +900,134 @@ func TestCreateKey_ClientIDIsNewAfterItsTombstoneIsDropped(t *testing.T) {
 
 	if third := mint(); third == old || third == second {
 		t.Fatalf("client ID %q issued again after its tombstone was dropped", third)
+	}
+}
+
+// A key minted before creator subjects were stored gets its creator's
+// subject once the key-owner lookup has found it, so the owner is still
+// known after the identity record drops the person. The subject is only
+// ever added: a key that has one keeps it, and two replicas backfilling at
+// once never overwrite each other.
+func TestBackfillCreatorSubject(t *testing.T) {
+	const (
+		model    = "my-model"
+		clientID = "user-alice-my-model-abc-0123456789abcdef"
+		apiKey   = "sk-secretvalue0000000000000000000"
+	)
+	revokedAt := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	legacy := secrets.KeyInfo{ClientID: clientID, Creator: "alice", CreatorGroups: []string{"team-a"}, Description: "old", CreatedAt: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), ModelName: model, Namespace: testNamespace}
+	withSubject := legacy
+	withSubject.CreatorSubject = "sub-alice"
+	tombstone := legacy
+	tombstone.RevokedAt = &revokedAt
+
+	tests := []struct {
+		name    string
+		entry   *secrets.KeyInfo // nil: no metadata for clientID
+		subject string
+		// raceSubject, when set, is written to the entry by "another replica"
+		// between this call's read and its update, which then conflicts.
+		raceSubject string
+
+		wantErr     bool
+		wantStored  string // the subject returned and on the key afterwards
+		wantUpdates int
+	}{
+		{name: "no subject yet: stored", entry: &legacy, subject: "sub-alice", wantStored: "sub-alice", wantUpdates: 1},
+		{name: "a revoked key's owner: stored", entry: &tombstone, subject: "sub-alice", wantStored: "sub-alice", wantUpdates: 1},
+		{name: "already has a subject: never rewritten", entry: &withSubject, subject: "sub-mallory", wantStored: "sub-alice"},
+		{name: "another replica stored one first: theirs is kept", entry: &legacy, subject: "sub-alice", raceSubject: "sub-other", wantStored: "sub-other", wantUpdates: 1},
+		{name: "another replica stored the same one first", entry: &legacy, subject: "sub-alice", raceSubject: "sub-alice", wantStored: "sub-alice", wantUpdates: 1},
+		{name: "unknown key", subject: "sub-alice", wantErr: true},
+		{name: "no subject given", entry: &legacy, wantErr: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			secret := makeSecret(model, testNamespace)
+			secret.Data = map[string][]byte{clientID: []byte(apiKey)}
+			cm := makeConfigMap(model, testNamespace)
+			if tc.entry != nil {
+				b, err := json.Marshal(tc.entry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cm.Data[clientID] = string(b)
+			}
+			cm.Data["user-bob-my-model-def-fedcba9876543210"] = `{"clientId":"user-bob-my-model-def-fedcba9876543210","creator":"bob","modelName":"my-model"}`
+			updates := 0
+			raced := false
+			c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(secret, cm).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+						if _, ok := obj.(*corev1.Secret); ok {
+							t.Errorf("the Secret holding the key value was written")
+						}
+						updates++
+						if tc.raceSubject != "" && !raced {
+							raced = true
+							var cur corev1.ConfigMap
+							if err := c.Get(ctx, types.NamespacedName{Namespace: testNamespace, Name: model + "-api-key-metadata"}, &cur); err != nil {
+								return err
+							}
+							var info secrets.KeyInfo
+							if err := json.Unmarshal([]byte(cur.Data[clientID]), &info); err != nil {
+								return err
+							}
+							info.CreatorSubject = tc.raceSubject
+							b, _ := json.Marshal(info)
+							cur.Data[clientID] = string(b)
+							if err := c.Update(ctx, &cur); err != nil {
+								return err
+							}
+						}
+						return c.Update(ctx, obj, opts...)
+					},
+				}).Build()
+
+			got, err := secrets.NewManager(c, testNamespace).BackfillCreatorSubject(context.Background(), model, clientID, tc.subject)
+			if err != nil && strings.Contains(err.Error(), apiKey) {
+				t.Errorf("error carries the key value: %v", err)
+			}
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("want an error, got subject %q", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("BackfillCreatorSubject: %v", err)
+			}
+			if got != tc.wantStored {
+				t.Errorf("returned subject %q, want %q", got, tc.wantStored)
+			}
+			if updates != tc.wantUpdates {
+				t.Errorf("%d updates, want %d", updates, tc.wantUpdates)
+			}
+			var after corev1.ConfigMap
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: model + "-api-key-metadata"}, &after); err != nil {
+				t.Fatal(err)
+			}
+			var info secrets.KeyInfo
+			if err := json.Unmarshal([]byte(after.Data[clientID]), &info); err != nil {
+				t.Fatal(err)
+			}
+			want := *tc.entry
+			want.CreatorSubject = tc.wantStored
+			if info.ClientID != want.ClientID || info.Creator != want.Creator || info.CreatorSubject != want.CreatorSubject ||
+				!slices.Equal(info.CreatorGroups, want.CreatorGroups) || info.Description != want.Description ||
+				!info.CreatedAt.Equal(want.CreatedAt) || info.ModelName != want.ModelName || (info.RevokedAt == nil) != (want.RevokedAt == nil) {
+				t.Errorf("stored metadata = %+v, want %+v", info, want)
+			}
+			if !strings.Contains(after.Data["user-bob-my-model-def-fedcba9876543210"], `"creator":"bob"`) {
+				t.Errorf("another key's metadata changed: %s", after.Data["user-bob-my-model-def-fedcba9876543210"])
+			}
+			var s corev1.Secret
+			if err := c.Get(context.Background(), types.NamespacedName{Namespace: testNamespace, Name: model + "-api-keys"}, &s); err != nil {
+				t.Fatal(err)
+			}
+			if string(s.Data[clientID]) != apiKey {
+				t.Errorf("the key value changed")
+			}
+		})
 	}
 }

@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -628,5 +629,205 @@ func TestConfigMapRecorderConcurrentRecords(t *testing.T) {
 				t.Errorf("%d records stored, want %d", got, tc.people)
 			}
 		})
+	}
+}
+
+// Every write drops the records of people not seen for RecordMaxAge (the
+// limit checker's GroupsMaxAge, which ignores them), so the ConfigMap holds
+// the people seen in the last week rather than everyone ever seen.
+func TestConfigMapRecorderDropsOldRecordsOnWrite(t *testing.T) {
+	alice := Seen{Subject: "sub-alice", Username: "alice", Groups: []string{"/llm"}}
+	tests := []struct {
+		name     string
+		age      time.Duration // how long before the write bob was recorded
+		write    bool          // false: alice's record is current, nothing is written
+		wantKept bool
+	}{
+		{name: "an hour old: kept", age: time.Hour, write: true, wantKept: true},
+		{name: "a nanosecond short of the max age: kept", age: RecordMaxAge - time.Nanosecond, write: true, wantKept: true},
+		{name: "exactly the max age: dropped", age: RecordMaxAge, write: true},
+		{name: "30 days old: dropped", age: 30 * 24 * time.Hour, write: true},
+		{name: "no write: nothing is dropped", age: 30 * 24 * time.Hour, write: false, wantKept: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bob := Seen{Username: "bob", Groups: []string{"/team-b"}, RecordedAt: t0.Add(-tc.age)}
+			carol := Seen{Username: "carol", Groups: []string{"/team-c"}, RecordedAt: t0.Add(-time.Minute)}
+			existing := map[string]Seen{"sub-bob": bob, "sub-carol": carol}
+			if !tc.write {
+				existing["sub-alice"] = Seen{Username: "alice", Groups: []string{"/llm"}, RecordedAt: t0.Add(-time.Hour)}
+			}
+			w := &writeCounter{}
+			kube := newFakeKube(t, w, identitiesCM(t, existing))
+			r := NewConfigMapRecorder(kube, recNamespace, recName, func() time.Time { return t0 })
+
+			if err := r.Record(context.Background(), alice); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			if got, want := w.updates, map[bool]int{true: 1, false: 0}[tc.write]; got != want {
+				t.Fatalf("%d updates, want %d", got, want)
+			}
+			got := stored(t, kube)
+			if _, ok := got["sub-bob"]; ok != tc.wantKept {
+				t.Errorf("bob's record kept = %v, want %v (%v)", ok, tc.wantKept, got)
+			}
+			if c := got["sub-carol"]; c.Username != "carol" || !c.RecordedAt.Equal(carol.RecordedAt) {
+				t.Errorf("carol's fresh record = %+v, want %+v", c, carol)
+			}
+			// Readers answer a fresh record as before.
+			s, ok, err := r.Lookup(context.Background(), "sub-carol")
+			if err != nil || !ok || s.Username != "carol" || !slices.Equal(s.Groups, []string{"/team-c"}) || !s.RecordedAt.Equal(carol.RecordedAt) {
+				t.Errorf("Lookup(sub-carol) = %+v %v %v, want carol", s, ok, err)
+			}
+			s, ok, err = r.ByUsername(context.Background(), "carol")
+			if err != nil || !ok || s.Subject != "sub-carol" {
+				t.Errorf("ByUsername(carol) = %+v %v %v, want sub-carol", s, ok, err)
+			}
+		})
+	}
+}
+
+// When the ConfigMap is full (the API server caps a ConfigMap's data at
+// 1 MiB), a write fails once, is logged by the caller, and further writes
+// are skipped until recordRefresh later, so requests do not queue behind
+// writes bound to fail. Readers keep answering what is stored.
+func TestConfigMapRecorderBacksOffWhenFull(t *testing.T) {
+	tooLong := apierrors.NewInvalid(schema.GroupKind{Kind: "ConfigMap"}, recName, field.ErrorList{field.TooLong(field.NewPath(""), "", corev1.MaxSecretSize)})
+	tooLarge := apierrors.NewRequestEntityTooLargeError("limit is 3145728")
+	bob := Seen{Username: "bob", Groups: []string{"/team-b"}, RecordedAt: t0.Add(-time.Hour)}
+
+	tests := []struct {
+		name string
+		// reject is what the API server answers an update with while full;
+		// nil leaves the fake to accept it.
+		reject error
+		// padding is extra stored data, so the write is too big before it
+		// is sent.
+		padding int
+		// wantFirstUpdates is how many updates the failing write sends.
+		wantFirstUpdates int
+	}{
+		{name: "the API server rejects the data as too long", reject: tooLong, wantFirstUpdates: 1},
+		{name: "the API server rejects the request as too large", reject: tooLarge, wantFirstUpdates: 1},
+		{name: "too big to send: nothing is sent", padding: corev1.MaxSecretSize, wantFirstUpdates: 0},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			full := true
+			updates := 0
+			cm := identitiesCM(t, map[string]Seen{"sub-bob": bob})
+			if tc.padding > 0 {
+				cm.Data["padding"] = strings.Repeat("x", tc.padding)
+			}
+			scheme := runtime.NewScheme()
+			if err := corev1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).WithInterceptorFuncs(interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					updates++
+					if full && tc.reject != nil {
+						return tc.reject
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+			}).Build()
+			now := t0
+			r := NewConfigMapRecorder(kube, recNamespace, recName, func() time.Time { return now })
+			seen := func(name string) Seen {
+				return Seen{Subject: "sub-" + name, Username: name, Groups: []string{"/llm"}}
+			}
+
+			err := r.Record(context.Background(), seen("carol"))
+			if err == nil {
+				t.Fatal("first write: want an error")
+			}
+			if !strings.Contains(err.Error(), "full") {
+				t.Errorf("first write error %q does not say the record is full", err)
+			}
+			if updates != tc.wantFirstUpdates {
+				t.Errorf("first write sent %d updates, want %d", updates, tc.wantFirstUpdates)
+			}
+
+			// Within recordRefresh: skipped, no error, nothing sent.
+			for _, step := range []struct {
+				advance time.Duration
+				who     string
+			}{{time.Minute, "dave"}, {recordRefresh - time.Minute - time.Nanosecond, "erin"}} {
+				now = now.Add(step.advance)
+				if err := r.Record(context.Background(), seen(step.who)); err != nil {
+					t.Errorf("%s during the back-off: %v, want it skipped", step.who, err)
+				}
+				if updates != tc.wantFirstUpdates {
+					t.Errorf("%s during the back-off sent an update (%d)", step.who, updates)
+				}
+			}
+			// Reads still answer what is stored.
+			if s, ok, err := r.Lookup(context.Background(), "sub-bob"); err != nil || !ok || s.Username != "bob" {
+				t.Errorf("Lookup during the back-off = %+v %v %v", s, ok, err)
+			}
+
+			// At recordRefresh after the failure, the next write is tried again.
+			now = t0.Add(recordRefresh)
+			full = false
+			if tc.padding > 0 {
+				var cur corev1.ConfigMap
+				if err := kube.Get(context.Background(), client.ObjectKey{Namespace: recNamespace, Name: recName}, &cur); err != nil {
+					t.Fatal(err)
+				}
+				delete(cur.Data, "padding")
+				if err := kube.Update(context.Background(), &cur); err != nil {
+					t.Fatal(err)
+				}
+				updates--
+			}
+			if err := r.Record(context.Background(), seen("frank")); err != nil {
+				t.Fatalf("after the back-off: %v", err)
+			}
+			if updates != tc.wantFirstUpdates+1 {
+				t.Errorf("after the back-off: %d updates, want %d", updates, tc.wantFirstUpdates+1)
+			}
+			if _, ok := stored(t, kube)["sub-frank"]; !ok {
+				t.Error("frank's record was not written after the back-off")
+			}
+		})
+	}
+}
+
+// A request waiting for another write gives up when its context ends,
+// rather than queueing behind a slow API server.
+func TestConfigMapRecorderWriteWaitRespectsContext(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(identitiesCM(t, map[string]Seen{})).WithInterceptorFuncs(interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			once.Do(func() { close(entered); <-release })
+			return c.Update(ctx, obj, opts...)
+		},
+	}).Build()
+	r := NewConfigMapRecorder(kube, recNamespace, recName, func() time.Time { return t0 })
+
+	done := make(chan error, 1)
+	go func() { done <- r.Record(context.Background(), Seen{Subject: "sub-alice", Username: "alice"}) }()
+	<-entered
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := r.Record(ctx, Seen{Subject: "sub-bob", Username: "bob"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("waiting write: %v, want the context's deadline", err)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Errorf("waiting write took %v after its context ended", took)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Errorf("first write: %v", err)
 	}
 }
