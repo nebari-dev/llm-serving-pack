@@ -6,6 +6,7 @@ import { Drawer, DrawerBody, DrawerContent, DrawerDescription, DrawerFooter, Dra
 import { toast } from '@/components/ui/toast'
 import { dataMode, type Receipt } from '@/data/catalog'
 import { ago, clock } from '@/lib/format'
+import { untaggedLabel } from '@/lib/tags'
 import { cn } from '@/lib/utils'
 import { receiptStream, useApp, useReceipts } from '@/state/app-state'
 import { useLive } from '@/state/live'
@@ -21,6 +22,30 @@ function failure(r: Receipt) {
 }
 
 const api = dataMode === 'api'
+
+/** Where the call came from. A receipt with none of the three tags says so, rather than leaving a gap. */
+export function ReceiptTags({ r }: { r: Pick<Receipt, 'surface' | 'agent' | 'instance'> }) {
+  if (!r.surface && !r.agent && !r.instance) return <KV k="Source">{untaggedLabel}</KV>
+  return (
+    <>
+      {r.surface && (
+        <KV k="Surface">
+          <span className="font-mono">{r.surface}</span>
+        </KV>
+      )}
+      {r.agent && (
+        <KV k="Agent">
+          <span className="font-mono">{r.agent}</span>
+        </KV>
+      )}
+      {r.instance && (
+        <KV k="Instance">
+          <span className="font-mono">{r.instance}</span>
+        </KV>
+      )}
+    </>
+  )
+}
 
 /** Downloads the receipt as JSON, as the console received it. */
 function exportJson(r: Receipt) {
@@ -208,6 +233,7 @@ function ReceiptBody({ r }: { r: Receipt }) {
               <span className="font-mono">{r.backend}</span>
             </KV>
             {r.actor && <KV k="Actor">{r.actor}</KV>}
+            <ReceiptTags r={r} />
             {r.sessionId && (
               <KV k="Session">
                 <span className="font-mono">{r.sessionId}</span>

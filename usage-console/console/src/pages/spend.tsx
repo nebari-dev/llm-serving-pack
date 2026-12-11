@@ -1,9 +1,10 @@
 import { Download } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { StackedBars } from '@/components/gw/charts'
 import { Delta, Duration, Money, TokenCount } from '@/components/gw/numbers'
 import { PageHeader, Section } from '@/components/gw/page'
+import { TagFilterControls } from '@/components/gw/tag-filters'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -13,10 +14,11 @@ import { toast } from '@/components/ui/toast'
 import { dataMode, type SpendRow, type SpendView } from '@/data/catalog'
 import { downloadText, spendCsv } from '@/lib/csv'
 import { int, money, unpricedNote } from '@/lib/format'
+import { hasTagFilter, type TagDim, tagDims, tagFiltersOf } from '@/lib/tags'
 import { cn } from '@/lib/utils'
 import { rangeLabel, type TimeRange, useApp } from '@/state/app-state'
 import { useLive } from '@/state/live'
-import { costPerRequest, type Dim, dims, mockSpendView } from './spend-data'
+import { costPerRequest, type Dim, dims, mockSpendView, spendPath, trafficHref } from './spend-data'
 
 // Spend. Two modes on one screen (trend / breakdown), every cell drills
 // through to the filtered traffic view, and projections always carry their
@@ -43,6 +45,11 @@ function emptyView(range: TimeRange, by: Dim): SpendView {
   }
 }
 
+/** The filters' identity, so a change to another parameter doesn't refetch. */
+function tagDimsKey(params: URLSearchParams) {
+  return JSON.stringify(tagDims.map((d) => params.getAll(d)))
+}
+
 function DimSelect({ value, onChange, label }: { value: Dim; onChange: (d: Dim) => void; label: string }) {
   return (
     <label className="flex items-center gap-2 text-sm">
@@ -63,11 +70,6 @@ function DimSelect({ value, onChange, label }: { value: Dim; onChange: (d: Dim) 
   )
 }
 
-/** Traffic has no provider filter: receipts don't carry one. */
-function trafficHref(dim: Dim, r: SpendRow) {
-  return r.noDrill || dim === 'provider' ? null : `/traffic?${new URLSearchParams({ [dim]: r.id }).toString()}`
-}
-
 function pctChange(now: number, prev: number) {
   return prev > 0 ? ((now - prev) / prev) * 100 : null
 }
@@ -83,14 +85,27 @@ export function SpendPage() {
   const navigate = useNavigate()
   const [mode, setMode] = useState<'trend' | 'breakdown'>('trend')
   const [dim, setDim] = useState<Dim>('team')
+  // The filters live in the URL, so a view can be shared and the back button keeps it.
+  const [params, setParams] = useSearchParams()
+  const filterKey = tagDimsKey(params)
+  const filters = useMemo(() => tagFiltersOf(params), [filterKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const filtered = hasTagFilter(filters)
+  const setFilter = (d: TagDim, values: string[]) => {
+    const next = new URLSearchParams(params)
+    next.delete(d)
+    for (const v of values) next.append(d, v)
+    setParams(next, { replace: true })
+  }
 
-  const initial = useMemo(() => (api ? emptyView(range, dim) : mockSpendView(range, dim)), [range, dim])
-  const { data: view, loaded } = useLive<SpendView>(api ? `/spend?range=${range}&by=${dim}` : null, initial, 60_000)
+  const initial = useMemo(() => (api ? emptyView(range, dim) : mockSpendView(range, dim, filters)), [range, dim, filters])
+  const { data: view, loaded } = useLive<SpendView>(api ? spendPath(range, dim, filters) : null, initial, 60_000)
   const { period } = view
   const windowTotal = view.rows.reduce((a, r) => a + r.spendUsd, 0)
   const prevTotal = view.rows.reduce((a, r) => a + r.prevSpendUsd, 0)
   const delta = pctChange(windowTotal, prevTotal)
   const lastDay = period.periodEnd - 1
+  // The month figures cover the whole tenant even when a filter narrows the rest.
+  const wholeMonth = filtered ? <span className="block text-xs text-muted-foreground">Whole tenant, not filtered.</span> : null
 
   return (
     <div className="flex flex-col">
@@ -131,6 +146,7 @@ export function SpendPage() {
                 <>
                   <Money value={period.monthToDateUsd} className="text-xl font-semibold" />
                   <span className="ml-2 text-xs text-muted-foreground">since {utcDate(period.periodStart)}</span>
+                  {wholeMonth}
                 </>
               ) : (
                 <Skeleton className="my-1.5 h-5 w-28" />
@@ -145,6 +161,7 @@ export function SpendPage() {
                 <>
                   <Money value={period.projectedUsd} className="text-xl font-semibold" />
                   <span className="ml-2 text-xs text-muted-foreground">by {utcDate(lastDay)}</span>
+                  {wholeMonth}
                 </>
               ) : (
                 <Skeleton className="my-1.5 h-5 w-28" />
@@ -179,6 +196,23 @@ export function SpendPage() {
             </TabsList>
             <DimSelect label={mode === 'trend' ? 'Stack by' : 'Group by'} value={dim} onChange={setDim} />
           </div>
+          <div className="mt-3 flex flex-wrap items-center gap-2" role="toolbar" aria-label="Spend filters">
+            <span className="text-xs text-muted-foreground">Filter</span>
+            <TagFilterControls values={filters} onChange={setFilter} />
+            {filtered && (
+              <Button
+                variant="link"
+                size="xs"
+                onClick={() => {
+                  const next = new URLSearchParams(params)
+                  for (const d of tagDims) next.delete(d)
+                  setParams(next, { replace: true })
+                }}
+              >
+                Clear filters
+              </Button>
+            )}
+          </div>
 
           <TabsPanel value="trend" className="flex flex-col gap-4">
             {loaded ? <TrendChart view={view} dim={dim} /> : <Skeleton shape="block" className="h-[252px]" />}
@@ -203,13 +237,13 @@ export function SpendPage() {
                 rows={view.rows}
                 dim={dim}
                 onDrill={(r) => {
-                  const href = trafficHref(dim, r)
+                  const href = trafficHref(dim, r, filters)
                   if (href) navigate(href)
                 }}
               />
             ) : (
               <p className="py-8 text-center text-sm text-muted-foreground">
-                No spend in {rangeLabel(range)}.
+                No spend in {rangeLabel(range)}{filtered ? ' for these filters' : ''}.
               </p>
             )}
           </TabsPanel>
