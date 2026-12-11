@@ -2,6 +2,8 @@ import { CreateKeyDialog } from "@/components/CreateKeyDialog";
 import { ErrorBanner } from "@/components/ErrorBanner";
 import { KeyCreatedDialog } from "@/components/KeyCreatedDialog";
 import { KeysCard } from "@/components/KeysCard";
+import { LimitCard } from "@/components/LimitCard";
+import { LimitsAdmin } from "@/components/LimitsAdmin";
 import { RevokeKeyDialog } from "@/components/RevokeKeyDialog";
 import { Topbar } from "@/components/Topbar";
 
@@ -21,7 +23,11 @@ export default function App() {
 
         <ErrorBanner />
 
+        <LimitCard className="pt-4" />
+
         <KeysCard className="pt-4" />
+
+        <LimitsAdmin className="pt-4" />
       </main>
 
       <CreateKeyDialog />
