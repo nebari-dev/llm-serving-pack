@@ -610,15 +610,18 @@ limit is the first of these that exists:
 3. the default entry;
 4. none, which is no limit.
 
-Group names match in either name or path form (`team-a` and `/team-a` are the
-same group, `/team-a` is not `/team-a-b`), compared in
-`auth.oidc.groupsClaimForm`. On the external endpoint the checker takes the
+Group names are compared in `auth.oidc.groupsClaimForm`. In path form (the
+default) `team-a` and `/team-a` are the same group, and `/team-a` is not
+`/team-a-b`. In name form the values are compared exactly as written, apart
+from surrounding spaces. On the external endpoint the checker takes the
 groups from the identity record the key manager keeps of each person (the
-ConfigMap `<fullname>-identities`, written only with `usage.enabled` or
-`limits.enabled`). A record is rewritten at most once a day when nothing
-changed, and one older than 7 days is ignored, so that person's own entry and
-then the default apply until they next use the key manager's page or the
-internal endpoint.
+ConfigMap `<fullname>-identities`, written by the key manager only with
+`usage.enabled` or `limits.enabled`). Only a request with the person's token
+that reaches the key manager writes it (its page, or a client such as Tapas
+calling its API); model calls on the internal endpoint never refresh it. A
+record is rewritten at most once a day when nothing changed, and one older
+than 7 days is ignored, so that person's own entry and then the default apply
+until a request with their token next reaches the key manager.
 
 The period is the calendar month in UTC: spend counts from the first instant
 of the month and resets at the start of the next one. Spend is one dollar
@@ -664,7 +667,7 @@ a call through, and counts and logs it with a reason, when it cannot decide:
   the first read for that month succeeds.
 - The limits or an API key's owner cannot be read (`limits`, `owner_lookup`).
 - A call carries neither a person nor an API key (`no_subject`), or arrives on
-  a route that is not a model's (`no_route`).
+  a route whose name ends in neither `-internal` nor `-external` (`no_route`).
 - The checker itself is down or answers slower than
   `limits.checker.messageTimeout`: Envoy lets the call through
   (`failOpen: true`).
