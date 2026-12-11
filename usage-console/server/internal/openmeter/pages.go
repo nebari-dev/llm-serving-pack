@@ -20,7 +20,7 @@ func (s *Server) receiptCount(r *http.Request) (any, error) {
 		to = time.UnixMilli(f.before)
 	}
 	rows, err := s.Client.meterQuery(r.Context(), "llm_requests", from, to, nil,
-		[]string{"api_key", "team", "model", "model_resource", "response_code", "usage_reported", "surface", "agent", "instance"})
+		[]string{"api_key", "team", "model", "model_resource", "response_code", "usage_reported", "surface", "agent", "instance", "user"})
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +36,7 @@ func (s *Server) receiptCount(r *http.Request) (any, error) {
 		if f.match(fields{
 			key: g("api_key"), team: g("team"), project: projectID(g("team"), g("model_resource")),
 			model: g("model"), verdict: verdictOf(status, g("usage_reported")),
-			surface: g("surface"), agent: g("agent"), instance: g("instance"),
+			surface: g("surface"), agent: g("agent"), instance: g("instance"), user: g("user"),
 		}) {
 			n += int(row.Value)
 		}

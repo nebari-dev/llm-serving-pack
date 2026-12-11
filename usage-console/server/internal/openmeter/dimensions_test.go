@@ -37,22 +37,28 @@ func TestSpendGroupsBySurfaceAgentAndInstance(t *testing.T) {
 	for _, tc := range []struct {
 		by   string
 		want map[string]int // id -> tokens
+		usd  map[string]float64
 	}{
-		{"surface", map[string]int{"": 10, "chat": 50, "job": 40, "platform": 50}},
-		{"agent", map[string]int{"": 10, "session": 50, "job": 40, "explain": 50}},
-		{"instance", map[string]int{"": 60, "conv-1": 20, "conv-2": 30, "job-9": 40}},
+		{"surface", map[string]int{"": 10, "chat": 50, "job": 40, "platform": 50}, map[string]float64{"": 0.01, "chat": 0.05, "job": 0.04, "platform": 0.05}},
+		{"agent", map[string]int{"": 10, "session": 50, "job": 40, "explain": 50}, map[string]float64{"": 0.01, "session": 0.05, "job": 0.04, "explain": 0.05}},
+		{"instance", map[string]int{"": 60, "conv-1": 20, "conv-2": 30, "job-9": 40}, map[string]float64{"": 0.06, "conv-1": 0.02, "conv-2": 0.03, "job-9": 0.04}},
 	} {
 		t.Run(tc.by, func(t *testing.T) {
 			v := get[openmeter.SpendView](t, h, "/spend?range=24h&by="+tc.by)
 			if v.By != tc.by {
 				t.Fatalf("by %q", v.By)
 			}
-			got := map[string]int{}
+			got, usd := map[string]int{}, map[string]float64{}
 			for _, r := range v.Rows {
-				got[r.ID] = r.Tokens
+				got[r.ID], usd[r.ID] = r.Tokens, r.SpendUSD
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("rows %+v, want %v", v.Rows, tc.want)
+			}
+			for id, want := range tc.usd {
+				if math.Abs(usd[id]-want) > 1e-9 {
+					t.Errorf("%q spend %v, want %v", id, usd[id], want)
+				}
 			}
 			if len(v.Trend.Order) != len(tc.want) {
 				t.Errorf("trend order %v", v.Trend.Order)
@@ -138,5 +144,83 @@ func TestStreamFollowsSurfaceAgentAndInstanceFilters(t *testing.T) {
 	f.add(event("j2", "llm.request", now.Add(2*time.Second), tagged("mock/small", "key-a1", "job", "job", "job-2")))
 	if r := next(); r.ID != "j2" || r.Surface != "job" || r.Agent != "job" || r.Instance != "job-2" {
 		t.Fatalf("got %+v, want only j2", r)
+	}
+}
+
+// filterFake has two people, two surfaces and two agents.
+func filterFake() *fakeOpenMeter {
+	f := &fakeOpenMeter{cost: map[string]float64{"mock/small": 0.001}}
+	f.request("a1", now.Add(-4*time.Hour), tagged("mock/small", "key-a1", "chat", "pi", "conv-1"), map[string]int{"input": 10})
+	f.request("a2", now.Add(-3*time.Hour), tagged("mock/small", "key-a1", "chat", "session", "conv-2"), map[string]int{"input": 20})
+	f.request("a3", now.Add(-2*time.Hour), tagged("mock/small", "key-a1", "job", "pi", "job-1"), map[string]int{"input": 40})
+	b := tagged("mock/small", "key-b1", "chat", "pi", "conv-3")
+	b["team"], b["user"] = "team-b", "bob"
+	f.request("b1", now.Add(-time.Hour), b, map[string]int{"input": 80})
+	f.request("a0", now.Add(-30*time.Hour), tagged("mock/small", "key-a1", "chat", "pi", "conv-1"), map[string]int{"input": 5})
+	return f
+}
+
+func TestSpendFiltersLikeReceipts(t *testing.T) {
+	h := newAPI(t, filterFake())
+	for _, tc := range []struct {
+		q    string
+		usd  map[string]float64
+		prev map[string]float64
+	}{
+		{"by=surface&agent=pi", map[string]float64{"chat": 0.09, "job": 0.04}, map[string]float64{"chat": 0.005}},
+		{"by=surface&agent=pi&agent=session", map[string]float64{"chat": 0.11, "job": 0.04}, nil},
+		{"by=agent&surface=chat", map[string]float64{"pi": 0.09, "session": 0.02}, nil},
+		{"by=agent&instance=conv-1&instance=job-1", map[string]float64{"pi": 0.05}, nil},
+		{"by=agent&user=alice", map[string]float64{"pi": 0.05, "session": 0.02}, nil},
+		{"by=surface&user=bob&agent=session", map[string]float64{}, nil},
+		{"by=team&surface=job", map[string]float64{"team-a": 0.04}, nil},
+	} {
+		v := get[openmeter.SpendView](t, h, "/spend?range=24h&"+tc.q)
+		got := map[string]float64{}
+		for _, r := range v.Rows {
+			if r.SpendUSD != 0 {
+				got[r.ID] = r.SpendUSD
+			}
+		}
+		if !reflect.DeepEqual(got, tc.usd) && len(got)+len(tc.usd) > 0 {
+			t.Errorf("%s: rows %v, want %v", tc.q, got, tc.usd)
+		}
+		if tc.prev != nil {
+			for _, r := range v.Rows {
+				if math.Abs(r.PrevSpendUSD-tc.prev[r.ID]) > 1e-9 {
+					t.Errorf("%s: %s previous %v", tc.q, r.ID, r.PrevSpendUSD)
+				}
+			}
+		}
+		trend := 0.0
+		for _, p := range v.Trend.Points {
+			for _, x := range p.Values {
+				trend += x
+			}
+		}
+		sum := 0.0
+		for _, x := range tc.usd {
+			sum += x
+		}
+		if math.Abs(trend-sum) > 1e-9 {
+			t.Errorf("%s: trend %v, want %v", tc.q, trend, sum)
+		}
+	}
+}
+
+func TestReceiptsFilterByUser(t *testing.T) {
+	h := newAPI(t, filterFake())
+	var ids []string
+	for _, r := range get[[]model.Receipt](t, h, "/receipts?user=bob") {
+		ids = append(ids, r.ID)
+	}
+	if !slices.Equal(ids, []string{"b1"}) {
+		t.Errorf("receipts %v", ids)
+	}
+	since := "since=" + strconv.FormatInt(now.Add(-24*time.Hour).UnixMilli(), 10)
+	for q, want := range map[string]int{since + "&user=alice": 3, since + "&user=alice&user=bob": 4, since + "&user=carol": 0} {
+		if c := get[openmeter.ReceiptCount](t, h, "/receipts/count?"+q); c.Count != want {
+			t.Errorf("%s: %d, want %d", q, c.Count, want)
+		}
 	}
 }
