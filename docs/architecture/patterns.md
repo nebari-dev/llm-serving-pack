@@ -67,3 +67,27 @@ The token of such a workflow can read the repository and nothing else. A job tha
 ### Shell scripts are tested by `test-*.sh` or `*.test.sh` files that run the real script against stubs on `PATH` and temp trees, with no cluster and no network
 Each test runs the real script with stub commands first on `PATH` and a temporary tree for its files, so it needs no cluster and no network. See `dev/nic/tests/run.sh` and `dev/nic/tests/test-*.sh`, `tests/journeys/tests_lib/run-suite.test.sh:1-40` and `dev/tests/profile-check-branch.test.sh`.
 **Confirmed:** 2026-12-04 (spec: docs/superpowers/specs/2026-12-03-ci-journeys-phase2-design.md)
+
+### Each Go service is its own module at the repo root and reaches common code through `shared/`
+`key-manager/`, `openmeter-setup/` and `usage-console/server/` each have their own `go.mod`, and common code (`shared/oidc`, `shared/openmeterapi`) is a third module they require, so a service imports another's code only through `shared/`. See `key-manager/go.mod`, `shared/go.mod` and `shared/openmeterapi/client.go`.
+**Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
+
+### A key-manager setting is an `LLM_*` environment variable read once in `main.go`, set on the Deployment from a chart value
+`key-manager/cmd/main.go` reads each `LLM_*` variable once at start (`getEnvOrDefault` or `os.Getenv`) and passes the values on; the Deployment template sets the variable from a chart value, an optional one only when the value is set. See `key-manager/cmd/main.go:30-53` and `charts/nebari-llm-serving/templates/key-manager-deployment.yaml:63-70`.
+**Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
+
+### Key-manager handlers are stdlib `http.ServeMux` routes on a `Handler` that depends on narrow interfaces; errors are plain-text `http.Error`
+`api.Handler` holds a `ModelLister` and a `KeyManager`, each an interface of only the methods the handler calls, and registers its routes with `RegisterRoutes(mux)` using method-and-path patterns such as `GET /api/keys`. A failure is `http.Error` with a plain-text message and a status. The key-owner lookup (`key-manager/internal/identity`) follows the same shape. See `key-manager/internal/api/handler.go:14-56`.
+**Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
+
+### A pack pod that calls OpenMeter carries the label `llm.nebari.dev/openmeter-client: "true"`, which the pack's NetworkPolicy admits
+OpenMeter's API admits only labelled pods; the pack's policy adds the same label for pods in the operator namespace when OpenMeter runs in another one. The key-manager (customer sync) and the usage collector (ingest) carry it. See `charts/nebari-llm-serving/templates/openmeter-networkpolicy.yaml`, `key-manager-deployment.yaml:21` and `usage-collector.yaml:35`.
+**Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
+
+### The collector pipeline is one Benthos file with a Benthos test file beside it
+`usage-collector.yaml` holds the whole pipeline (normalize, identify, events) and `usage-collector_benthos_test.yaml` beside it tests it with the collector's own test command, mocking the key-owner lookup (`make test-usage-collector`). See `charts/nebari-llm-serving/files/usage-collector.yaml` and `charts/nebari-llm-serving/files/usage-collector_benthos_test.yaml`.
+**Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
+
+### Dollars are computed by OpenMeter at query time, one priced feature per model resource over `llm_tokens`
+The pack stores no dollar amounts. `openmeter-setup` creates one feature per model resource over the `llm_tokens` meter with an `llm` unit cost, and readers ask OpenMeter's cost query for dollars when they need them, so a price change re-prices past usage. See `openmeter-setup/internal/openmeter/bootstrap.go:91-99` and `usage-console/server/internal/openmeter/usage.go:89-97`.
+**Confirmed:** 2026-12-10 (spec: nebari-dev/tapas docs/superpowers/specs/2026-12-10-per-person-model-cost-design.md)
