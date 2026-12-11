@@ -40,6 +40,9 @@ const (
 	defaultMessageTimeout = 200 * time.Millisecond // Envoy's ext_proc default
 	defaultSpendRefresh   = 30 * time.Second
 	defaultOwnerTTL       = 5 * time.Minute
+	// defaultOwnerNegativeTTL keeps an unknown key's answer briefly, so a
+	// key minted moments ago is soon limited as its owner.
+	defaultOwnerNegativeTTL = 10 * time.Second
 	// minMessageTimeout keeps the owner lookup's share of it usable.
 	minMessageTimeout = 20 * time.Millisecond
 	// openMeterTimeout bounds one OpenMeter request of a spend refresh.
@@ -62,6 +65,7 @@ type config struct {
 	MessageTimeout  time.Duration  // LLM_EXTPROC_MESSAGE_TIMEOUT: the extension policy's messageTimeout
 	SpendRefresh    time.Duration  // LLM_SPEND_REFRESH
 	OwnerTTL        time.Duration  // LLM_OWNER_TTL
+	OwnerNegTTL     time.Duration  // LLM_OWNER_NEGATIVE_TTL
 }
 
 // loadConfig reads the settings with getenv. It never returns a secret in
@@ -111,6 +115,7 @@ func loadConfig(getenv func(string) string) (config, error) {
 		// and a zero owner TTL would look up every API-key call.
 		{"LLM_SPEND_REFRESH", defaultSpendRefresh, time.Second, &c.SpendRefresh},
 		{"LLM_OWNER_TTL", defaultOwnerTTL, time.Second, &c.OwnerTTL},
+		{"LLM_OWNER_NEGATIVE_TTL", defaultOwnerNegativeTTL, time.Second, &c.OwnerNegTTL},
 	}
 	for _, d := range durations {
 		v := or(d.key, d.def.String())
@@ -169,9 +174,10 @@ func main() {
 	go cache.Run(ctx)
 
 	owners := &sources.Owners{
-		BaseURL: cfg.KeyOwnersURL,
-		HTTP:    &http.Client{Timeout: lookupTimeout(cfg.MessageTimeout)},
-		TTL:     cfg.OwnerTTL,
+		BaseURL:     cfg.KeyOwnersURL,
+		HTTP:        &http.Client{Timeout: lookupTimeout(cfg.MessageTimeout)},
+		TTL:         cfg.OwnerTTL,
+		NegativeTTL: cfg.OwnerNegTTL,
 	}
 
 	metrics, err := extproc.NewMetrics(tel.meters, tel.tracers, cache.Age)
@@ -212,7 +218,7 @@ func main() {
 	logger.Info("limit checker serving",
 		"addr", cfg.ListenAddr, "health_addr", cfg.HealthAddr,
 		"limits", cfg.LimitsNamespace+"/"+cfg.LimitsConfigMap,
-		"spend_refresh", cfg.SpendRefresh.String(), "owner_ttl", cfg.OwnerTTL.String(),
+		"spend_refresh", cfg.SpendRefresh.String(), "owner_ttl", cfg.OwnerTTL.String(), "owner_negative_ttl", cfg.OwnerNegTTL.String(),
 		"message_timeout", cfg.MessageTimeout.String(), "owner_lookup_timeout", lookupTimeout(cfg.MessageTimeout).String())
 	if err := grpcSrv.Serve(lis); err != nil {
 		logger.Error("ext_proc server stopped", "error", err)

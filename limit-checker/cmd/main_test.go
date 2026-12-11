@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/nebari-dev/llm-serving-pack/limit-checker/internal/check"
 	"github.com/nebari-dev/llm-serving-pack/limit-checker/internal/extproc"
@@ -60,7 +61,7 @@ func TestLoadConfig(t *testing.T) {
 			check: func(t *testing.T, c config) {
 				if c.ListenAddr != ":9002" || c.HealthAddr != ":8081" || c.LogLevel != slog.LevelInfo ||
 					c.MessageTimeout != 200*time.Millisecond || c.SpendRefresh != 30*time.Second ||
-					c.OwnerTTL != 5*time.Minute || c.GroupForm != oidc.GroupFormPath {
+					c.OwnerTTL != 5*time.Minute || c.OwnerNegTTL != 10*time.Second || c.GroupForm != oidc.GroupFormPath {
 					t.Errorf("config = %+v", c)
 				}
 			},
@@ -68,12 +69,12 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "every setting",
 			env: with(required(), "LLM_LISTEN_ADDR", ":7000", "LLM_HEALTH_ADDR", ":7001", "LLM_LOG_LEVEL", "debug",
-				"LLM_EXTPROC_MESSAGE_TIMEOUT", "400ms", "LLM_SPEND_REFRESH", "1m", "LLM_OWNER_TTL", "2m",
+				"LLM_EXTPROC_MESSAGE_TIMEOUT", "400ms", "LLM_SPEND_REFRESH", "1m", "LLM_OWNER_TTL", "2m", "LLM_OWNER_NEGATIVE_TTL", "30s",
 				"LLM_OIDC_GROUPS_CLAIM_FORM", "name"),
 			check: func(t *testing.T, c config) {
 				if c.ListenAddr != ":7000" || c.HealthAddr != ":7001" || c.LogLevel != slog.LevelDebug ||
 					c.MessageTimeout != 400*time.Millisecond || c.SpendRefresh != time.Minute ||
-					c.OwnerTTL != 2*time.Minute || c.GroupForm != oidc.GroupFormName ||
+					c.OwnerTTL != 2*time.Minute || c.OwnerNegTTL != 30*time.Second || c.GroupForm != oidc.GroupFormName ||
 					c.LimitsNamespace != "llm" || c.LimitsConfigMap != "pack-limits" ||
 					c.KeyOwnersURL != "http://key-manager:8081" || c.OpenMeterURL != "http://openmeter:8888" {
 					t.Errorf("config = %+v", c)
@@ -95,6 +96,11 @@ func TestLoadConfig(t *testing.T) {
 			name:    "zero owner TTL",
 			env:     with(required(), "LLM_OWNER_TTL", "0"),
 			wantErr: []string{"LLM_OWNER_TTL is 0s"},
+		},
+		{
+			name:    "zero negative owner TTL",
+			env:     with(required(), "LLM_OWNER_NEGATIVE_TTL", "0s"),
+			wantErr: []string{"LLM_OWNER_NEGATIVE_TTL is 0s"},
 		},
 		{
 			name:    "negative spend refresh",
@@ -265,7 +271,9 @@ func answers(t *testing.T, s *extproc.Server) bool {
 	}
 	req := &extprocv3.ProcessingRequest{Request: &extprocv3.ProcessingRequest_RequestHeaders{RequestHeaders: &extprocv3.HttpHeaders{
 		Headers: &corev3.HeaderMap{Headers: []*corev3.HeaderValue{{Key: "x-auth-subject", RawValue: []byte("alice")}}},
-	}}}
+	}}, Attributes: map[string]*structpb.Struct{extproc.AttributesKey: {Fields: map[string]*structpb.Value{
+		extproc.AttrRouteName: structpb.NewStringValue("httproute/llm/m-internal/rule/0/match/0/h"),
+	}}}}
 	if err := stream.Send(req); err != nil {
 		t.Fatal(err)
 	}
