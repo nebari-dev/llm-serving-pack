@@ -403,7 +403,8 @@ kubectl -n <namespace> logs deploy/<release>-openmeter-api | grep "group by mism
 If the API reports `group by mismatch`, its config no longer matches the
 stored meters. Waiting does not help: the old API pod mounts the same
 ConfigMap, whose file changes under it, so it fails the same way when it
-next restarts. Get an API
+next restarts. A `helm upgrade` in this state does not return until the API
+is up, because the chart's other OpenMeter setup step needs it. Get an API
 running on a config that matches the stored meters, then run the upgrade
 again so the Job finds the API and adds the keys:
 
