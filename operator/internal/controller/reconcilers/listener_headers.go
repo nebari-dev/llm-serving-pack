@@ -21,7 +21,7 @@ import (
 // caller is authenticated: the API key's client ID (apiKeyAuth) and the
 // token's claims (jwt claimToHeaders). Usage metering bills from them, so a
 // value the caller sent must never survive to the access log.
-var CallerIdentityHeaders = []string{apiKeyClientIDHeader, "x-auth-user", "x-auth-subject", "x-auth-groups"}
+var CallerIdentityHeaders = []string{apiKeyClientIDHeader, "x-auth-user", "x-auth-subject", "x-auth-groups", "x-auth-client", "x-auth-audience"}
 
 // ListenerHeaderPolicyName is the name of the ClientTrafficPolicy the
 // operator manages for a shared listener.

@@ -48,10 +48,19 @@ any filter runs:
 - `x-auth-user`
 - `x-auth-subject`
 - `x-auth-groups`
+- `x-auth-client`
+- `x-auth-audience`
 
 Authentication then sets them: `x-llm-client-id` from the verified API key on
 the external endpoint, and the `x-auth-*` headers from the verified token on
 the internal endpoint. A filter that runs after authentication may trust them.
+
+`x-auth-client` is the token's `azp` claim (the client it was issued to) and
+`x-auth-audience` its `aud` claim. Envoy writes a string claim as it is and a
+list claim as base64-encoded JSON, so a token whose `aud` is a list such as
+`["tapas", "account"]` gives `x-auth-audience: WyJ0YXBhcyIsImFjY291bnQiXQ==`.
+`x-auth-groups` is always a list and arrives the same way. A header is left
+out when the token has no such claim.
 
 ## C3: Usage events carry the request ID
 
