@@ -24,6 +24,9 @@ const (
 	ReasonLimits         = "limits"
 	ReasonSpendNotLoaded = "spend_not_loaded"
 	ReasonNoSubject      = "no_subject"
+	// ReasonNoRoute is set by the external processor, before Decide, for a
+	// call whose route name does not say which endpoint it came through.
+	ReasonNoRoute = "no_route"
 )
 
 // Caller is who a model call is for, from the request headers.
