@@ -33,6 +33,7 @@ tests:
             time: "2026-01-15T10:00:00.250Z"
             data: {model: "us.anthropic.claude-haiku-4-5-20251001-v1:0", model_resource: bedrock, access_path: api_key,
                    user: alice, team: team-a, api_key: user-alice-bedrock-0123-1,
+                   surface: "", agent: "", instance: "", subject: sub-alice,
                    usage_reported: "true", response_code: "200", response_flags: "", duration_ms: 1807}
         - json_contains: {id: "req-1:cache_read", subject: sub-alice, data: {token_type: cache_read, tokens: 5, team: team-a}}
         - json_contains: {id: "req-1:input", subject: sub-alice, data: {token_type: input, tokens: 6}}
@@ -303,3 +304,206 @@ tests:
         - json_contains: {id: "req-gemini:cache_read", data: {tokens: 100}}
         - json_contains: {id: "req-gemini:input", data: {tokens: 50}}
         - json_contains: {id: "req-gemini:output", data: {tokens: 5}}
+
+  # Agent tags (spec P1 to P6): kept only on the token path, when one
+  # LLM_TRUSTED_CLIENTS entry matches both the token's azp (auth_client) and
+  # one of its audiences (auth_audience: plain for a string aud, base64 JSON
+  # for a list). Otherwise surface, agent and instance are empty strings.
+  - name: A trusted client's token keeps its tags, with aud as a string or as a list holding the audience
+    target_processors: /pipeline/processors
+    environment:
+      LLM_TRUSTED_CLIENTS: '[{"clientId":"tapas","audience":"llm-models"}]'
+    input_batch:
+      - content: |
+          {"record": {"attributes": {"request_id": "req-tag-str", "start_time": "2026-01-15T11:00:00Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "llm-models",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "app:0123/run-1.a_b",
+            "input_tokens": "3", "output_tokens": "2", "response_code": "200", "response_code_details": "via_upstream"}}}
+      - content: |
+          {"record": {"attributes": {"request_id": "req-tag-list", "start_time": "2026-01-15T11:00:00Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "WyJsbG0tbW9kZWxzIiwiYWNjb3VudCJd",
+            "usage_surface": "job", "usage_agent": "nightly-report", "usage_instance": "job-42",
+            "input_tokens": "3", "output_tokens": "2", "response_code": "200", "response_code_details": "via_upstream"}}}
+    output_batches:
+      - - json_contains: {id: req-tag-str, subject: sub-bob, data: {surface: chat, agent: explain, instance: "app:0123/run-1.a_b", subject: sub-bob}}
+        - json_contains: {id: "req-tag-str:input", data: {surface: chat, agent: explain, instance: "app:0123/run-1.a_b", subject: sub-bob}}
+        - json_contains: {id: "req-tag-str:output", data: {surface: chat, agent: explain, instance: "app:0123/run-1.a_b", subject: sub-bob}}
+        - json_contains: {id: req-tag-list, subject: sub-bob, data: {surface: job, agent: nightly-report, instance: job-42, subject: sub-bob}}
+        - json_contains: {id: "req-tag-list:input", data: {surface: job, agent: nightly-report, instance: job-42}}
+        - json_contains: {id: "req-tag-list:output", data: {surface: job, agent: nightly-report, instance: job-42}}
+
+  - name: Tags are dropped, and the usage still billed, unless one trusted entry matches both the client and an audience
+    target_processors: /pipeline/processors
+    environment:
+      LLM_TRUSTED_CLIENTS: '[{"clientId":"tapas","audience":"llm-models"},{"clientId":"other-app","audience":"other-aud"}]'
+    input_batch:
+      # aud is a list without the entry's audience.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-notag-list", "start_time": "2026-01-15T11:00:01Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "WyJhY2NvdW50Iiwib3RoZXIiXQ==",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "i-1",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+      # Only azp matches.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-notag-azp", "start_time": "2026-01-15T11:00:01Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "account",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "i-1",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+      # Only aud matches.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-notag-aud", "start_time": "2026-01-15T11:00:01Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "someone-else", "auth_audience": "llm-models",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "i-1",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+      # azp matches one entry and aud another, but no entry matches both.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-notag-cross", "start_time": "2026-01-15T11:00:01Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "other-aud",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "i-1",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+      # A comma-separated audience is not a list.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-notag-comma", "start_time": "2026-01-15T11:00:01Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "llm-models,account",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "i-1",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+    output_batches:
+      - - json_contains: {id: req-notag-list, subject: sub-bob, data: {surface: "", agent: "", instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-notag-list:input", data: {surface: "", agent: "", instance: ""}}
+        - json_contains: {id: req-notag-azp, subject: sub-bob, data: {surface: "", agent: "", instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-notag-azp:input", data: {surface: "", agent: "", instance: ""}}
+        - json_contains: {id: req-notag-aud, subject: sub-bob, data: {surface: "", agent: "", instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-notag-aud:input", data: {surface: "", agent: "", instance: ""}}
+        - json_contains: {id: req-notag-cross, subject: sub-bob, data: {surface: "", agent: "", instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-notag-cross:input", data: {surface: "", agent: "", instance: ""}}
+        - json_contains: {id: req-notag-comma, subject: sub-bob, data: {surface: "", agent: "", instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-notag-comma:input", data: {surface: "", agent: "", instance: ""}}
+
+  - name: Tags on an API-key request are dropped, even with trusted-looking client and audience fields
+    target_processors: /pipeline/processors
+    environment:
+      LLM_TRUSTED_CLIENTS: '[{"clientId":"tapas","audience":"llm-models"}]'
+    mocks:
+      /pipeline/processors/1/branch/processors/0:
+        mapping: 'root = {"clientId": content().string(), "subject": "sub-alice", "username": "alice", "groups": ["team-a"]}'
+    input_batch:
+      - content: |
+          {"record": {"attributes": {"request_id": "req-notag-key", "start_time": "2026-01-15T11:00:02Z",
+            "route": "httproute/llm-system/m-external/rule/0/match/0/h",
+            "client_id": "user-alice-m-0123-1", "model": "m",
+            "auth_client": "tapas", "auth_audience": "llm-models",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "i-1",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+    output_batches:
+      - - json_contains: {id: req-notag-key, subject: sub-alice, data: {access_path: api_key, surface: "", agent: "", instance: "", subject: sub-alice}}
+        - json_contains: {id: "req-notag-key:input", data: {surface: "", agent: "", instance: "", subject: sub-alice}}
+
+  - name: With no trusted clients configured, no tags are kept
+    target_processors: /pipeline/processors
+    input_batch:
+      - content: |
+          {"record": {"attributes": {"request_id": "req-notag-none", "start_time": "2026-01-15T11:00:03Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "llm-models",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "i-1",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+    output_batches:
+      - - json_contains: {id: req-notag-none, subject: sub-bob, data: {surface: "", agent: "", instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-notag-none:input", data: {surface: "", agent: "", instance: ""}}
+
+  - name: A malformed tag value is dropped and the event and the other tags are kept
+    target_processors: /pipeline/processors
+    environment:
+      LLM_TRUSTED_CLIENTS: '[{"clientId":"tapas","audience":"llm-models"}]'
+    input_batch:
+      # 129 characters.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-tag-long", "start_time": "2026-01-15T11:00:04Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "llm-models",
+            "usage_surface": "chat", "usage_agent": "explain", "usage_instance": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+      # A space.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-tag-space", "start_time": "2026-01-15T11:00:04Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "llm-models",
+            "usage_surface": "chat", "usage_agent": "my agent", "usage_instance": "i-1",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+      # Exactly 128 characters is kept.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-tag-128", "start_time": "2026-01-15T11:00:04Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h", "auth_subject": "sub-bob", "model": "m",
+            "auth_client": "tapas", "auth_audience": "llm-models",
+            "usage_surface": "app", "usage_agent": "explain", "usage_instance": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+    output_batches:
+      - - json_contains: {id: req-tag-long, subject: sub-bob, data: {surface: chat, agent: explain, instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-tag-long:input", data: {surface: chat, agent: explain, instance: ""}}
+        - json_contains: {id: req-tag-space, subject: sub-bob, data: {surface: chat, agent: "", instance: i-1, subject: sub-bob}}
+        - json_contains: {id: "req-tag-space:input", data: {surface: chat, agent: "", instance: i-1}}
+        - json_contains: {id: req-tag-128, subject: sub-bob, data: {surface: app, agent: explain, instance: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+        - json_contains: {id: "req-tag-128:input", data: {surface: app, agent: explain, instance: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+
+  - name: An access log in the format before agent tags maps to empty tags
+    target_processors: /pipeline/processors
+    environment:
+      LLM_TRUSTED_CLIENTS: '[{"clientId":"tapas","audience":"llm-models"}]'
+    input_batch:
+      - content: |
+          {"record": {"attributes": {"request_id": "req-old-format", "start_time": "2026-01-15T11:00:05Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "auth_groups": "WyJsbG0tdXNlcnMiLCJ0ZWFtLWIiXQ==", "model": "m",
+            "input_tokens": "3", "output_tokens": "2", "response_code": "200", "response_code_details": "via_upstream"}}}
+    output_batches:
+      - - json_contains: {id: req-old-format, subject: sub-bob, data: {team: team-b, surface: "", agent: "", instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-old-format:input", data: {surface: "", agent: "", instance: "", subject: sub-bob}}
+        - json_contains: {id: "req-old-format:output", data: {surface: "", agent: "", instance: "", subject: sub-bob}}
+
+  # data.subject repeats the event's subject (who is billed), so a meter can
+  # group by it.
+  - name: Every event's data carries the subject it is billed to, including one the key manager resolved from a recorded username (Q59)
+    target_processors: /pipeline/processors
+    mocks:
+      # A key minted before creator subjects were stored: the key manager
+      # answers the subject of the person its recorded username names.
+      /pipeline/processors/1/branch/processors/0:
+        mapping: |
+          root = {"clientId": content().string(), "subject": "sub-carol", "username": "carol", "groups": ["team-c"],
+                  "currentGroups": ["team-c"], "groupsRecorded": true, "groupsRecordedAt": "2026-01-14T09:00:00Z"}
+    input_batch:
+      - content: |
+          {"record": {"attributes": {"request_id": "req-subj-key", "start_time": "2026-01-15T11:00:06Z",
+            "route": "httproute/llm-system/m-external/rule/0/match/0/h",
+            "client_id": "user-carol-m-0001-1", "model": "m",
+            "input_tokens": "4", "output_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+    output_batches:
+      - - json_contains: {id: req-subj-key, subject: sub-carol, data: {user: carol, subject: sub-carol}}
+        - json_contains: {id: "req-subj-key:input", subject: sub-carol, data: {subject: sub-carol}}
+        - json_contains: {id: "req-subj-key:output", subject: sub-carol, data: {subject: sub-carol}}
+
+  - name: A key the key manager does not know carries the key as the subject in data too
+    target_processors: /pipeline/processors
+    mocks:
+      /pipeline/processors/1/branch/processors/0:
+        mapping: |
+          meta http_status_code = 404
+          root = "unknown API key"
+    input_batch:
+      - content: |
+          {"record": {"attributes": {"request_id": "req-subj-unknown", "start_time": "2026-01-15T11:00:07Z",
+            "route": "httproute/llm-system/m-external/rule/0/match/0/h",
+            "client_id": "user-old-key-2", "model": "m",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream"}}}
+    output_batches:
+      - - json_contains: {id: req-subj-unknown, subject: user-old-key-2, data: {subject: user-old-key-2, surface: "", agent: "", instance: ""}}
+        - json_contains: {id: "req-subj-unknown:input", subject: user-old-key-2, data: {subject: user-old-key-2}}

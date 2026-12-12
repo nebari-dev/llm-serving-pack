@@ -52,8 +52,8 @@ token type that is not zero:
 
 | Event | `id` | Data |
 | --- | --- | --- |
-| `llm.request` | gateway request ID | model, model resource, access path, user, team, API key, whether usage was reported, status |
-| `llm.tokens` | request ID + `:` + token type | model, model resource, access path, user, team, API key, `token_type`, `tokens` |
+| `llm.request` | gateway request ID | model, model resource, access path, user, team, API key, `subject`, `surface`, `agent`, `instance`, whether usage was reported, status |
+| `llm.tokens` | request ID + `:` + token type | model, model resource, access path, user, team, API key, `subject`, `surface`, `agent`, `instance`, `token_type`, `tokens` |
 
 Token types are the ones OpenMeter's price table uses: `input` (uncached
 input), `cache_read`, `cache_write` and `output`. The gateway's input count
@@ -87,6 +87,36 @@ the API key's client ID (`login` for a token):
 
 A key's team is the creator's team when they minted it; someone who changes
 teams keeps billing older keys to the old one until they mint new keys.
+
+Every event's data also repeats the subject it is billed to as `subject`, so
+a meter can group by it.
+
+### Agent tags
+
+A client calling the internal endpoint for a person, such as Tapas, can say
+which of its agents made the call with three request headers:
+`x-llm-usage-surface` (for example `chat`, `app`, `job` or `platform`),
+`x-llm-usage-agent` and `x-llm-usage-instance` (an app or job id). The
+collector records them in every event's data as `surface`, `agent` and
+`instance`, only when the call came with an OIDC token from a client listed
+in `auth.trustedClients`: the token's `azp` must be an entry's `clientId`
+and its `aud` must be, or include, that same entry's `audience`.
+
+```yaml
+auth:
+  trustedClients:
+    - clientId: tapas
+      audience: llm-models
+```
+
+For any other call, including every API-key call, the three fields are empty
+strings. A value longer than 128 characters, or with a character outside
+`A-Z a-z 0-9 . _ : / -`, is recorded as empty and the rest of the event is
+kept. Tags never change who is billed: untagged usage is billed the same
+way. Usage recorded before this release has no tags. Tags also need the
+access log's `auth_client`, `auth_audience` and `usage_*` fields: after
+upgrading, update your access-log entry from `examples/usage-access-log.yaml`;
+until then every call is recorded with empty tags.
 
 The key manager also creates, for each key creator, an OpenMeter customer
 whose key is the creator's `sub` and whose subject keys are that `sub` plus

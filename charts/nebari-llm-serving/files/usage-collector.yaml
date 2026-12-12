@@ -27,7 +27,18 @@
 # API key's client ID (or "login"),
 # so usage can be totalled per person, team, key and model. An x-auth-* header a
 # caller sends on the external endpoint is never read: on that endpoint only
-# the API key, set by the gateway, identifies the caller.
+# the API key, set by the gateway, identifies the caller. The subject is also
+# repeated in every event's data, so a meter can group by it.
+#
+# Agent tags: every event's data carries surface, agent and instance, from the
+# caller's x-llm-usage-surface, x-llm-usage-agent and x-llm-usage-instance
+# headers. They are kept only for a token request (internal endpoint) whose
+# token comes from a trusted client: one entry of LLM_TRUSTED_CLIENTS (JSON
+# list of {"clientId", "audience"}, the chart value auth.trustedClients)
+# matches both the token's azp (x-auth-client) and one of its audiences
+# (x-auth-audience). A value that is not 1 to 128 characters of
+# [A-Za-z0-9._:/-] is dropped on its own. Otherwise the three are empty
+# strings; the usage is billed the same either way.
 #
 # Token types match OpenMeter's LLM price table: input, cache_read,
 # cache_write, output. The gateway's input count includes cache reads and
@@ -71,6 +82,17 @@ pipeline:
         # 401 or 403 is taken as the gateway's.
         let rejected = ["401", "403"].contains($val.response_code.or("")) && $val.response_code_details.or("") != "via_upstream"
 
+        # Agent tags are kept only from a trusted client's token: one
+        # LLM_TRUSTED_CLIENTS entry must match both the token's azp and one of
+        # its audiences. Envoy's jwt_authn writes a string aud as it is and a
+        # list aud as base64-encoded JSON (["tapas","account"]).
+        let trusted = env("LLM_TRUSTED_CLIENTS").or("[]").parse_json().catch([])
+        let auth_client = $val.auth_client.or("")
+        let aud_raw = $val.auth_audience.or("")
+        let aud_list = $aud_raw.decode("base64").string().parse_json().catch(null)
+        let audiences = if $aud_list.type() == "array" { $aud_list } else if $aud_raw != "" { [$aud_raw] } else { [] }
+        let tagged = $access_path == "jwt" && $auth_client != "" && $trusted.type() == "array" && $trusted.any(e -> e.clientId.or("") == $auth_client && e.audience.or("") != "" && $audiences.contains(e.audience)).catch(false)
+
         if $access_path == "" || $caller == "" || $request_id == "" || $rejected {
           # Not a model endpoint, or rejected before the caller was verified.
           root = deleted()
@@ -96,7 +118,16 @@ pipeline:
             "response_code": $val.response_code.or(""),
             "response_flags": $val.response_flags.or(""),
             "duration_ms": $val.duration_ms.number().catch(null),
+            "surface": if $tagged { $val.usage_surface.or("").apply("tag_value") } else { "" },
+            "agent": if $tagged { $val.usage_agent.or("").apply("tag_value") } else { "" },
+            "instance": if $tagged { $val.usage_instance.or("").apply("tag_value") } else { "" },
           }
+        }
+
+        # A tag value is at most 128 characters of [A-Za-z0-9._:/-]; anything
+        # else is dropped (empty) and the event kept.
+        map tag_value {
+          root = if this.re_match("^[A-Za-z0-9._:/-]{1,128}$") { this } else { "" }
         }
 
     - label: identify
@@ -151,6 +182,10 @@ pipeline:
           "user": this.username.or(""),
           "team": $team,
           "api_key": this.client_id,
+          "surface": this.surface.or(""),
+          "agent": this.agent.or(""),
+          "instance": this.instance.or(""),
+          "subject": $subject,
         }.merge(if this.owner_lookup != null { {"owner_lookup": this.owner_lookup} } else { {} })
         let event = {
           "specversion": "1.0",
