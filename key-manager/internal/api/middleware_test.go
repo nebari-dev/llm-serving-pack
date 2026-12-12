@@ -488,3 +488,126 @@ func TestUserFromContextReturnsFalseWhenNoUserSet(t *testing.T) {
 		t.Errorf("expected nil user when not set, got %v", user)
 	}
 }
+
+// newConfiguredValidator is newTestValidator with the client pin and trusted
+// clients of cfg (its KeysURL and Issuer are filled in here).
+func newConfiguredValidator(t *testing.T, pub *rsa.PublicKey, cfg oidc.Config) *oidc.Validator {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{
+			"kty": "RSA", "kid": testKID, "use": "sig",
+			"n": base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
+			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(pub.E)).Bytes()),
+		}}}); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg.KeysURL, cfg.Issuer = srv.URL, testIssuer+"/realms/"+testRealm
+	v := oidc.New(cfg)
+	t.Cleanup(v.Stop)
+	for deadline := time.Now().Add(5 * time.Second); !v.Ready(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("validator never ready")
+		}
+	}
+	return v
+}
+
+// TestAuthMiddlewareTrustedClients is P14: a trusted client's token (azp and
+// aud both matching one entry) reaches the model list and limits routes only
+// and gets 403 everywhere else; the SPA's token is accepted everywhere as
+// today; a half match is 401. With ClientID empty a trusted token is still
+// held to its routes.
+func TestAuthMiddlewareTrustedClients(t *testing.T) {
+	priv := genKey(t)
+	entry := oidc.TrustedClient{ClientID: "javo-javo", Audience: "llm-models"}
+	trusted := []oidc.TrustedClient{entry}
+	pinned := newConfiguredValidator(t, &priv.PublicKey, oidc.Config{ClientID: "spa", Trusted: trusted})
+	open := newConfiguredValidator(t, &priv.PublicKey, oidc.Config{Trusted: trusted})
+
+	spa := jwt.MapClaims{"azp": "spa", "aud": "account"}
+	broker := jwt.MapClaims{"azp": "javo-javo", "aud": "llm-models", "groups": []string{"/llm"}}
+	otherAud := jwt.MapClaims{"azp": "javo-javo", "aud": "frames"}
+	otherAzp := jwt.MapClaims{"azp": "other", "aud": "llm-models"}
+
+	tests := []struct {
+		name        string
+		validator   *oidc.Validator
+		claims      jwt.MapClaims
+		method      string
+		path        string
+		wantStatus  int
+		wantTrusted bool
+	}{
+		{"SPA: model list", pinned, spa, http.MethodGet, "/api/models", http.StatusOK, false},
+		{"SPA: keys", pinned, spa, http.MethodGet, "/api/keys", http.StatusOK, false},
+		{"SPA: create key", pinned, spa, http.MethodPost, "/api/keys", http.StatusOK, false},
+		{"SPA: me", pinned, spa, http.MethodGet, "/api/me", http.StatusOK, false},
+		{"SPA: limits admin", pinned, spa, http.MethodPut, "/api/limits/groups", http.StatusOK, false},
+
+		{"trusted: model list", pinned, broker, http.MethodGet, "/api/models", http.StatusOK, true},
+		{"trusted: own limit", pinned, broker, http.MethodGet, "/api/limits/me", http.StatusOK, true},
+		{"trusted: limits list", pinned, broker, http.MethodGet, "/api/limits", http.StatusOK, true},
+		{"trusted: put default", pinned, broker, http.MethodPut, "/api/limits/default", http.StatusOK, true},
+		{"trusted: delete default", pinned, broker, http.MethodDelete, "/api/limits/default", http.StatusOK, true},
+		{"trusted: put group", pinned, broker, http.MethodPut, "/api/limits/groups", http.StatusOK, true},
+		{"trusted: delete group", pinned, broker, http.MethodDelete, "/api/limits/groups", http.StatusOK, true},
+		{"trusted: put person", pinned, broker, http.MethodPut, "/api/limits/people", http.StatusOK, true},
+		{"trusted: delete person", pinned, broker, http.MethodDelete, "/api/limits/people", http.StatusOK, true},
+		{"trusted: keys", pinned, broker, http.MethodGet, "/api/keys", http.StatusForbidden, false},
+		{"trusted: create key", pinned, broker, http.MethodPost, "/api/keys", http.StatusForbidden, false},
+		{"trusted: delete key", pinned, broker, http.MethodDelete, "/api/keys/ns/m/c", http.StatusForbidden, false},
+		{"trusted: me", pinned, broker, http.MethodGet, "/api/me", http.StatusForbidden, false},
+		{"trusted: post model list", pinned, broker, http.MethodPost, "/api/models", http.StatusForbidden, false},
+		{"trusted: put own limit", pinned, broker, http.MethodPut, "/api/limits/me", http.StatusForbidden, false},
+		{"trusted: model list with a trailing slash", pinned, broker, http.MethodGet, "/api/models/", http.StatusForbidden, false},
+		{"trusted: dot segments", pinned, broker, http.MethodGet, "/api/limits/../keys", http.StatusForbidden, false},
+		{"trusted: under a limits path", pinned, broker, http.MethodDelete, "/api/limits/groups/x", http.StatusForbidden, false},
+
+		{"azp matches, aud another", pinned, otherAud, http.MethodGet, "/api/models", http.StatusUnauthorized, false},
+		{"aud matches, azp another", pinned, otherAzp, http.MethodGet, "/api/models", http.StatusUnauthorized, false},
+
+		{"ClientID empty: trusted on model list", open, broker, http.MethodGet, "/api/models", http.StatusOK, true},
+		{"ClientID empty: trusted on keys", open, broker, http.MethodGet, "/api/keys", http.StatusForbidden, false},
+		{"ClientID empty: trusted on me", open, broker, http.MethodGet, "/api/me", http.StatusForbidden, false},
+		{"ClientID empty: other client on keys", open, otherAud, http.MethodGet, "/api/keys", http.StatusOK, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				called = true
+				got, ok := TrustedClientFromContext(r.Context())
+				if ok != tc.wantTrusted {
+					t.Errorf("TrustedClientFromContext: got %v, want %v", ok, tc.wantTrusted)
+				}
+				if ok && got != entry {
+					t.Errorf("trusted entry: got %+v, want %+v", got, entry)
+				}
+				if _, ok := UserFromContext(r.Context()); !ok {
+					t.Error("expected user in context")
+				}
+				w.WriteHeader(http.StatusOK)
+			})
+			handler := AuthMiddleware(AuthConfig{GroupsClaim: "groups", Validator: tc.validator})(inner)
+			claims := jwt.MapClaims{"preferred_username": "alice"}
+			for k, v := range tc.claims {
+				claims[k] = v
+			}
+			req := httptest.NewRequest(tc.method, "/", nil)
+			req.URL.Path = tc.path
+			req.Header.Set("Authorization", "Bearer "+signToken(t, priv, claims))
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Errorf("status: got %d, want %d (body %q)", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if called != (tc.wantStatus == http.StatusOK) {
+				t.Errorf("inner handler called: %v", called)
+			}
+		})
+	}
+}
