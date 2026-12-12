@@ -53,6 +53,11 @@ spec:
             # Only routes in this namespace are the pack's (files/usage-collector.yaml).
             - name: PACK_NAMESPACE
               value: {{ $ns | quote }}
+            {{- with .Values.auth.trustedClients }}
+            # Clients whose tokens' agent tags are kept (auth.trustedClients).
+            - name: LLM_TRUSTED_CLIENTS
+              value: {{ . | toJson | quote }}
+            {{- end }}
             - name: KEY_OWNER_URL
               value: "http://{{ $name }}-key-owners.{{ $ns }}.svc:{{ .Values.usage.keyOwnerLookup.port }}"
             - name: OPENMETER_URL
