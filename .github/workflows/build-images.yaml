@@ -10,6 +10,7 @@ on:
       - "model-downloader/**"
       - "usage-console/**"
       - "openmeter-setup/**"
+      - "limit-checker/**"
       - "shared/**"
       - ".github/workflows/build-images.yaml"
       # The release workflow pins images to sha-<release-commit>, so the
@@ -26,6 +27,7 @@ on:
       - "model-downloader/**"
       - "usage-console/**"
       - "openmeter-setup/**"
+      - "limit-checker/**"
       - "shared/**"
   workflow_dispatch:
 
@@ -125,6 +127,23 @@ jobs:
       image: openmeter-setup
       context: "."
       dockerfile: openmeter-setup/Dockerfile
+      push: ${{ github.event_name != 'pull_request' }}
+    secrets:
+      QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
+      QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+
+  # The spend-limit external processor (Envoy ext_proc) on the model routes.
+  limit-checker:
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    uses: nebari-dev/.github/.github/workflows/pack-build-image.yaml@ddc8bd9f17cf1d6844bc2b5fb52825ed70f1a688 # v1
+    with:
+      image: limit-checker
+      context: "."
+      dockerfile: limit-checker/Dockerfile
       push: ${{ github.event_name != 'pull_request' }}
     secrets:
       QUAY_TOKEN: ${{ secrets.QUAY_TOKEN }}
