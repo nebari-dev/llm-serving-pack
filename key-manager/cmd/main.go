@@ -24,6 +24,7 @@ import (
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/api"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/audit"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
@@ -60,6 +61,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("invalid LLM_TRUSTED_CLIENTS: %v", err)
 	}
+	// The ConfigMap, in the key manager's own namespace, where each person's
+	// current groups and username are recorded (the chart's
+	// <fullname>-identities). Unset: nothing is recorded.
+	identitiesConfigMap := os.Getenv("LLM_IDENTITIES_CONFIGMAP")
 
 	auditInterval, err := time.ParseDuration(auditIntervalStr)
 	if err != nil {
@@ -117,8 +122,16 @@ func main() {
 		}
 	}()
 
+	// The record of each person's current groups and username (P17): the
+	// auth middleware writes it, the key-owner lookup reads it.
+	var names identity.Recorder
+	if identitiesConfigMap != "" {
+		names = identity.NewConfigMapRecorder(k8sClient, apiKeysNamespace, identitiesConfigMap, time.Now)
+		logger.Info("recording current groups and usernames", "configMap", apiKeysNamespace+"/"+identitiesConfigMap)
+	}
+
 	startCustomerSync(ctx, secretsMgr, logger)
-	startIdentityLookup(ctx, secretsMgr, logger)
+	startIdentityLookup(ctx, secretsMgr, names, logger)
 
 	// 7. Start audit if userinfo URL is configured.
 	if oidcUserinfoURL != "" {
@@ -139,6 +152,8 @@ func main() {
 	authConfig := api.AuthConfig{
 		GroupsClaim: groupsClaim,
 		DevMode:     devMode,
+		Logger:      logger,
+		Recorder:    names,
 	}
 	var validator *oidc.Validator
 	if devMode {

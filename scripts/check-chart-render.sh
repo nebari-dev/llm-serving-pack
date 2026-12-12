@@ -131,6 +131,17 @@ else
   fail=1
 fi
 
+# The identity record (contract P17) is rendered only with usage.enabled (Slice
+# 11 adds limits.enabled): the default render has no LLM_IDENTITIES_CONFIGMAP.
+cat > "$WORK/values-usage.yaml" <<YAML
+usage:
+  enabled: true
+YAML
+render usage "$WORK/values-usage.yaml"
+KEY_MANAGER_DEPLOY="nebari-llm-serving-key-manager"
+check "unset: no LLM_IDENTITIES_CONFIGMAP on any Deployment" "$WORK/render-unset.yaml" LLM_IDENTITIES_CONFIGMAP ""
+check "usage.enabled: LLM_IDENTITIES_CONFIGMAP on the key manager only" "$WORK/render-usage.yaml" LLM_IDENTITIES_CONFIGMAP "$KEY_MANAGER_DEPLOY=nebari-llm-serving-identities"
+
 # --- Meters (spec P5) and the pre-upgrade meters hook --------------------------
 OM_CONFIG="nebari-llm-serving-openmeter-config"
 HOOK_JOB="nebari-llm-serving-openmeter-meters"

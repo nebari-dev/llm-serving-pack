@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
 )
@@ -321,5 +322,31 @@ func TestClientIDOnAnotherCustomerIsReportedAndTheRestAttached(t *testing.T) {
 	}
 	if logs.Len() != 0 {
 		t.Errorf("second Sync logged again for an unchanged conflict:\n%s", logs.String())
+	}
+}
+
+// A subject the key-owner lookup inferred for an older key from its
+// creator's username is not the creator's recorded identity: the username
+// may have been reused. Limits and usage use it, but the sync must not
+// attach the key's client ID (and with it the key's past usage) to that
+// person's customer.
+func TestKeysWithOnlyAnInferredSubjectAreLeftOut(t *testing.T) {
+	tests := []struct {
+		name string
+		key  secrets.KeyInfo
+	}{
+		{name: "inferred subject only", key: secrets.KeyInfo{ClientID: "user-carol-a-1", Creator: "carol", InferredSubject: "sub-carol"}},
+		{name: "revoked, inferred subject only", key: secrets.KeyInfo{ClientID: "user-carol-a-2", Creator: "carol", InferredSubject: "sub-carol", RevokedAt: &time.Time{}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			om, client := newFakeOpenMeter(t)
+			if err := NewCustomerSync(fakeKeys{tc.key}, client, nil).Sync(context.Background()); err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if len(om.customers) != 0 {
+				t.Errorf("customers = %v, want none", om.customers)
+			}
+		})
 	}
 }
