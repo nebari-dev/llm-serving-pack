@@ -1,20 +1,26 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
@@ -607,6 +613,107 @@ func TestAuthMiddlewareTrustedClients(t *testing.T) {
 			}
 			if called != (tc.wantStatus == http.StatusOK) {
 				t.Errorf("inner handler called: %v", called)
+			}
+		})
+	}
+}
+
+// fakeRecorder is an IdentityRecorder stand-in: it keeps what it was handed
+// and answers err.
+type fakeRecorder struct {
+	got []identity.Seen
+	err error
+}
+
+func (f *fakeRecorder) Record(_ context.Context, s identity.Seen) error {
+	f.got = append(f.got, s)
+	return f.err
+}
+
+// TestAuthMiddlewareRecordsIdentity is P14/P17: every accepted token hands
+// its sub, groups and username to the identity record, a trusted client's
+// too, also when its route is then refused; a refused token, dev mode and a
+// token with no sub record nothing; a failed write is logged without the
+// token and the request still succeeds.
+func TestAuthMiddlewareRecordsIdentity(t *testing.T) {
+	priv := genKey(t)
+	trusted := []oidc.TrustedClient{{ClientID: "javo-javo", Audience: "llm-models"}}
+	v := newConfiguredValidator(t, &priv.PublicKey, oidc.Config{ClientID: "spa", Trusted: trusted})
+
+	alice := jwt.MapClaims{"azp": "spa", "sub": "sub-alice", "preferred_username": "alice", "groups": []string{"/llm", "/team-a"}}
+	broker := jwt.MapClaims{"azp": "javo-javo", "aud": "llm-models", "sub": "sub-bob", "preferred_username": "bob", "groups": []string{"/team-b"}}
+	noName := jwt.MapClaims{"azp": "spa", "sub": "sub-carol"}
+	noSub := jwt.MapClaims{"azp": "spa", "preferred_username": "dave"}
+	otherAzp := jwt.MapClaims{"azp": "other", "sub": "sub-eve", "preferred_username": "eve"}
+
+	tests := []struct {
+		name       string
+		claims     jwt.MapClaims // nil: dev mode, no token
+		path       string
+		recordErr  error
+		wantStatus int
+		want       []identity.Seen
+	}{
+		{"SPA token", alice, "/api/keys", nil, http.StatusOK,
+			[]identity.Seen{{Subject: "sub-alice", Username: "alice", Groups: []string{"/llm", "/team-a"}}}},
+		{"trusted client token", broker, "/api/models", nil, http.StatusOK,
+			[]identity.Seen{{Subject: "sub-bob", Username: "bob", Groups: []string{"/team-b"}}}},
+		{"trusted client token on a refused route", broker, "/api/keys", nil, http.StatusForbidden,
+			[]identity.Seen{{Subject: "sub-bob", Username: "bob", Groups: []string{"/team-b"}}}},
+		{"no preferred_username: the sub stands in, as for key ownership", noName, "/api/keys", nil, http.StatusOK,
+			[]identity.Seen{{Subject: "sub-carol", Username: "sub-carol", Groups: []string{}}}},
+		{"no sub: nothing to record", noSub, "/api/keys", nil, http.StatusOK, nil},
+		{"refused token", otherAzp, "/api/keys", nil, http.StatusUnauthorized, nil},
+		{"dev mode", nil, "/api/keys", nil, http.StatusOK, nil},
+		{"failed write: logged, request still succeeds", alice, "/api/keys", errors.New("configmaps is forbidden"), http.StatusOK,
+			[]identity.Seen{{Subject: "sub-alice", Username: "alice", Groups: []string{"/llm", "/team-a"}}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &fakeRecorder{err: tc.recordErr}
+			var logs bytes.Buffer
+			cfg := AuthConfig{
+				GroupsClaim: "groups",
+				Validator:   v,
+				Recorder:    rec,
+				Logger:      slog.New(slog.NewTextHandler(&logs, nil)),
+			}
+			if tc.claims == nil {
+				cfg = AuthConfig{DevMode: true, DevIdentity: UserInfo{Username: "dev", Groups: []string{"llm"}}, Recorder: rec}
+			}
+			inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+			handler := AuthMiddleware(cfg)(inner)
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			token := ""
+			if tc.claims != nil {
+				token = signToken(t, priv, tc.claims)
+				req.Header.Set("Authorization", "Bearer "+token)
+			}
+			w := httptest.NewRecorder()
+
+			handler.ServeHTTP(w, req)
+
+			if w.Code != tc.wantStatus {
+				t.Errorf("status: got %d, want %d (body %q)", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if len(rec.got) != len(tc.want) {
+				t.Fatalf("recorded %+v, want %+v", rec.got, tc.want)
+			}
+			for i, g := range rec.got {
+				wnt := tc.want[i]
+				if g.Subject != wnt.Subject || g.Username != wnt.Username || !slices.Equal(g.Groups, wnt.Groups) {
+					t.Errorf("recorded %+v, want %+v", g, wnt)
+				}
+			}
+			logged := logs.String()
+			if tc.recordErr != nil && !strings.Contains(logged, "configmaps is forbidden") {
+				t.Errorf("failed write not logged: %q", logged)
+			}
+			if tc.recordErr == nil && logged != "" {
+				t.Errorf("unexpected log: %q", logged)
+			}
+			if token != "" && strings.Contains(logged, token) {
+				t.Error("the token was logged")
 			}
 		})
 	}

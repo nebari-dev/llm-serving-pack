@@ -89,6 +89,11 @@ spec:
               value: "groups"
             - name: LLM_LISTEN_ADDR
               value: ":8080"
+            # Each person's current groups and username, recorded from the
+            # tokens the key manager sees (contract P17), in its own namespace;
+            # the chart's <fullname>-identities.
+            - name: LLM_IDENTITIES_CONFIGMAP
+              value: "llm-identities"
             # Dev mode: there is no Keycloak or gateway OIDC layer on the kind
             # cluster, so bypass bearer-token validation and inject a fixed
             # identity. The Vite dev server (VITE_DEV_NO_AUTH=true) proxies
