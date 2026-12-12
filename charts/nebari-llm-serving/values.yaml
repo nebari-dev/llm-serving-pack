@@ -262,6 +262,18 @@ openmeter:
   console:
     image:
       tag: ""
+  meters:
+    # tagDimensions - the meters llm_tokens and llm_requests also group by
+    # surface, agent, instance and subject, so usage and cost split by agent
+    # tag and by the person billed. Needs a pre-upgrade hook: with it on, every
+    # upgrade first runs the <release>-openmeter-meters Job (Argo CD: PreSync,
+    # which on a first sync needs the CreateNamespace=true sync option or an
+    # existing namespace), which adds the keys to the meters OpenMeter has
+    # stored. Turning it on is one way: the stored meters keep the keys, and
+    # setting it back to false leaves OpenMeter's API unable to start ("group
+    # by mismatch") until each meter's old groupBy is put back by hand (docs:
+    # Usage, "Meters on upgrade").
+    tagDimensions: false
 
 usage:
   enabled: false
