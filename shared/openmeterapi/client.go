@@ -20,6 +20,20 @@ import (
 // ErrNotFound is wrapped by Do when OpenMeter answers 404.
 var ErrNotFound = errors.New("openmeter: not found")
 
+// StatusError is returned by Do for a non-2xx answer other than 404. Its text
+// carries the start of the answer body; callers that must not repeat the body
+// read Status instead.
+type StatusError struct {
+	Method, Path string
+	Status       int
+	StatusText   string
+	Body         string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("openmeter: %s %s: %s: %s", e.Method, e.Path, e.StatusText, e.Body)
+}
+
 // Client calls OpenMeter's API at one base URL.
 type Client struct {
 	base  string
@@ -73,7 +87,7 @@ func (c *Client) Do(ctx context.Context, method, path string, q url.Values, body
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		msg, _ := io.ReadAll(io.LimitReader(res.Body, 512))
-		return fmt.Errorf("openmeter: %s %s: %s: %s", method, path, res.Status, strings.TrimSpace(string(msg)))
+		return &StatusError{Method: method, Path: path, Status: res.StatusCode, StatusText: res.Status, Body: strings.TrimSpace(string(msg))}
 	}
 	if out == nil {
 		return nil
