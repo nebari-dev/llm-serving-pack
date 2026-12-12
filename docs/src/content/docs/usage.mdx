@@ -430,6 +430,24 @@ minutes. Consecutive reads overlap, so it keeps up until one 5-second
 interval holds more than 5,000 requests. Past that it says how many it
 missed, on every open view whatever its filters.
 
+## Setting limits
+
+With `limits.enabled`, the key manager's web page shows each person a "My spend
+limit" card: what they have spent this month, their limit (or "No limit"),
+where it comes from (their own limit, a group's, or the default) and the date
+it resets (the first of the next month, UTC). Everyone sees the card; it is
+hidden when limits are off.
+
+People in a group listed in `limits.adminGroups` (default `llm-usage-admins`)
+also see a "Spend limits" section. It lists the default, group and personal
+limits, and sets or removes each. An amount is a plain decimal in USD (`10`,
+`10.50`, `0`); `0` refuses the first request. "Set no limit" stores an entry
+that says no limit, which beats a lower default. A person is set by their
+Keycloak user id, and the list shows their username once they have signed in
+to the key manager. The chart passes `limits.adminGroups` to the page, which
+matches them against the person's groups in either name or path form. The
+server decides who may change limits, whatever the page shows.
+
 ## Uninstall and reinstall
 
 If the chart created the pack's namespace (`createNamespace: true`, the
