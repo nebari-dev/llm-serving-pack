@@ -22,7 +22,7 @@ var now = time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 func newAPI(t *testing.T, f *fakeOpenMeter) http.Handler {
 	t.Helper()
 	om := f.server(t)
-	return (&openmeter.Server{Client: openmeter.NewClient(om.URL, ""), Tenant: "demo", Now: func() time.Time { return now }, Identity: openmeter.DevIdentity{}}).Handler()
+	return (&openmeter.Server{Client: openmeter.NewClient(om.URL, ""), Tenant: "demo", Now: func() time.Time { return now }, Identity: openmeter.DevIdentity{}, TagDimensions: true}).Handler()
 }
 
 func get[T any](t *testing.T, h http.Handler, path string) T {
@@ -506,7 +506,7 @@ func openStream(t *testing.T, ctx context.Context, url, query string) func() mod
 func streamAPI(t *testing.T, f *fakeOpenMeter) *httptest.Server {
 	t.Helper()
 	om := f.server(t)
-	srv := httptest.NewServer((&openmeter.Server{Client: openmeter.NewClient(om.URL, ""), Tenant: "demo", Now: func() time.Time { return now }, Poll: 20 * time.Millisecond, Identity: openmeter.DevIdentity{}}).Handler())
+	srv := httptest.NewServer((&openmeter.Server{Client: openmeter.NewClient(om.URL, ""), Tenant: "demo", Now: func() time.Time { return now }, Poll: 20 * time.Millisecond, Identity: openmeter.DevIdentity{}, TagDimensions: true}).Handler())
 	t.Cleanup(srv.Close)
 	return srv
 }

@@ -13,5 +13,6 @@ func (s *Server) session(r *http.Request) (any, error) {
 	out.Environment = "openmeter"
 	out.Actor, out.Auth = caller(r)
 	out.Versions.ControlPlane = buildinfo.Get()
+	out.Features.TagDimensions = s.TagDimensions
 	return out, nil
 }
