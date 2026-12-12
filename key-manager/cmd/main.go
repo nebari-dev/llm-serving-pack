@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -51,6 +54,12 @@ func main() {
 	// realm is shared, so leaving this unset accepts any client's token in the
 	// realm; set it to reject tokens minted for other clients.
 	keycloakSPAClientID := os.Getenv("LLM_KEYCLOAK_SPA_CLIENT_ID")
+	// Further clients whose tokens are accepted, by azp and aud together, on
+	// the model list and limits routes only (the chart's auth.trustedClients).
+	trustedClients, err := parseTrustedClients(os.Getenv("LLM_TRUSTED_CLIENTS"))
+	if err != nil {
+		log.Fatalf("invalid LLM_TRUSTED_CLIENTS: %v", err)
+	}
 
 	auditInterval, err := time.ParseDuration(auditIntervalStr)
 	if err != nil {
@@ -155,13 +164,14 @@ func main() {
 			KeysURL:  strings.TrimSuffix(keycloakURL, "/") + "/realms/" + keycloakRealm + "/protocol/openid-connect/certs",
 			Issuer:   strings.TrimSuffix(issuerBase, "/") + "/realms/" + keycloakRealm,
 			ClientID: keycloakSPAClientID,
+			Trusted:  trustedClients,
 			Logger:   logger,
 		})
 		authConfig.Validator = validator
 		if keycloakSPAClientID == "" {
 			logger.Warn("LLM_KEYCLOAK_SPA_CLIENT_ID not set: accepting tokens from any client in the realm (azp is not pinned)")
 		}
-		logger.Info("bearer-token auth enabled", "keycloakURL", keycloakURL, "realm", keycloakRealm, "azpPinned", keycloakSPAClientID != "")
+		logger.Info("bearer-token auth enabled", "keycloakURL", keycloakURL, "realm", keycloakRealm, "azpPinned", keycloakSPAClientID != "", "trustedClients", trustedClients)
 	}
 	authMW := api.AuthMiddleware(authConfig)
 
@@ -208,6 +218,31 @@ func getEnvOrDefault(key, defaultVal string) string {
 		return v
 	}
 	return defaultVal
+}
+
+// parseTrustedClients reads LLM_TRUSTED_CLIENTS: the JSON of the chart's
+// auth.trustedClients, a list of {clientId, audience}. Empty means none. An
+// unknown field or an entry missing either value is an error, so a typo fails
+// startup instead of silently trusting nobody (or the wrong client).
+func parseTrustedClients(s string) ([]oidc.TrustedClient, error) {
+	if strings.TrimSpace(s) == "" {
+		return nil, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.DisallowUnknownFields()
+	var out []oidc.TrustedClient
+	if err := dec.Decode(&out); err != nil {
+		return nil, fmt.Errorf("not a JSON list of {clientId, audience}: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("trailing data after the JSON list")
+	}
+	for i, tc := range out {
+		if tc.ClientID == "" || tc.Audience == "" {
+			return nil, fmt.Errorf("entry %d needs both clientId and audience", i)
+		}
+	}
+	return out, nil
 }
 
 // splitAndTrim splits a comma-separated list, trimming whitespace and dropping
