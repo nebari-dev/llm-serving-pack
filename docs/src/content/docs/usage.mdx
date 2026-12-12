@@ -228,8 +228,8 @@ tracks one).
 With `usage.enabled`, the operator adds a ClientTrafficPolicy named
 `llm-https-client-headers` (and `llm-internal-https-client-headers`) on the
 pack's listeners. It removes any `x-llm-client-id`, `x-auth-user`,
-`x-auth-subject` or `x-auth-groups` header a caller sends before
-authentication runs, and makes Envoy generate every request id.
+`x-auth-subject`, `x-auth-groups`, `x-auth-client` or `x-auth-audience`
+header a caller sends before authentication runs, and makes Envoy generate every request id.
 
 Envoy Gateway applies one ClientTrafficPolicy per listener: a policy on a
 listener replaces the Gateway-wide one there, with nothing merged. So if your
@@ -249,7 +249,8 @@ reason `UsageHeadersNotProtected`, on the Gateway (`kubectl describe
 gateway`), and logs it as an error: caller-sent identity headers are not
 removed there, so callers can choose the identity their usage is billed
 under. Add `headers.earlyRequestHeaders.remove: [x-llm-client-id,
-x-auth-user, x-auth-subject, x-auth-groups]` and `headers.requestID:
+x-auth-user, x-auth-subject, x-auth-groups, x-auth-client,
+x-auth-audience]` and `headers.requestID:
 Generate` to that policy. The collector also ignores any request the
 gateway itself rejected with 401 or 403, so keep the `response_code_details`
 field from the example.

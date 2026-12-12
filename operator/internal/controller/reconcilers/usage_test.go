@@ -168,3 +168,31 @@ func TestInternalEndpointsDoNotForwardTokenSubjectWhenMeteringIsOff(t *testing.T
 		}
 	}
 }
+
+// The limit checker and the usage collector need to know which client the
+// token was issued to (azp) and for whom (aud), so with metering on the
+// internal (JWT) endpoint forwards both; with it off nothing reads them.
+func TestInternalEndpointsForwardTokenClientAndAudience(t *testing.T) {
+	tests := []struct {
+		name     string
+		cfg      func() *config.OperatorConfig
+		header   string
+		want     string
+		wantSent bool
+	}{
+		{"client, metering on", func() *config.OperatorConfig { return meteringConfig(defaultRoutingConfig()) }, "X-Auth-Client", "azp", true},
+		{"audience, metering on", func() *config.OperatorConfig { return meteringConfig(defaultRoutingConfig()) }, "X-Auth-Audience", "aud", true},
+		{"client, metering off", defaultRoutingConfig, "X-Auth-Client", "", false},
+		{"audience, metering off", defaultRoutingConfig, "X-Auth-Audience", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for kind, policy := range internalPolicies(t, tt.cfg) {
+				got, sent := jwtClaimHeaders(t, policy)[tt.header]
+				if sent != tt.wantSent || got != tt.want {
+					t.Errorf("%s: %s carries claim %q (sent %v), want %q (sent %v)", kind, tt.header, got, sent, tt.want, tt.wantSent)
+				}
+			}
+		})
+	}
+}
