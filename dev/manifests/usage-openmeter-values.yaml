@@ -20,6 +20,10 @@ console:
   # No gateway sign-in on the kind cluster; the script reads the console
   # through a port-forward.
   devMode: true
+# Both meters also group by the agent tags and the subject, so the tag
+# dimensions can be checked on the kind cluster (integration-up.sh). One
+# way: a kind cluster that had this on needs a fresh OpenMeter to turn it off.
+meters: {tagDimensions: true}
 kafka: {persistence: {size: 2Gi}}
 clickhouse: {persistence: {size: 2Gi}}
 postgres: {storage: {size: 1Gi}}

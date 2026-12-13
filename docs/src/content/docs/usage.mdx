@@ -118,6 +118,16 @@ access log's `auth_client`, `auth_audience` and `usage_*` fields: after
 upgrading, update your access-log entry from `examples/usage-access-log.yaml`;
 until then every call is recorded with empty tags.
 
+With the bundled OpenMeter and `openmeter.meters.tagDimensions: true`, both
+meters, `llm_tokens` and `llm_requests`, also group by `surface`, `agent`,
+`instance` and `subject`, so usage and cost can be split by agent or by the
+person billed (for example a feature's cost query with
+`"group_by_dimensions": ["subject"]`). Usage recorded before that reports an
+empty value for all four; its totals are unchanged. Turning it on is one way
+and runs a Job before each upgrade: see [Meters on upgrade](#meters-on-upgrade).
+It is off by default, and then the meters group as before: the events still
+carry the four fields, and a meter ignores data fields it does not group by.
+
 The key manager also creates, for each key creator, an OpenMeter customer
 whose key is the creator's `sub` and whose subject keys are that `sub` plus
 the client ID of every key they minted. A subject key that another customer
@@ -305,8 +315,11 @@ network plugin does not enforce `NetworkPolicy`, restrict it another way.
 
 ## Set up OpenMeter
 
-The bundled OpenMeter is set up this way already. For your own, the pipeline
-expects two meters:
+The bundled OpenMeter is set up this way already (the last four `groupBy`
+keys of each meter only with `openmeter.meters.tagDimensions: true`). For
+your own, the pipeline expects two meters; the `surface`, `agent`,
+`instance` and `subject` keys are needed only to split usage by agent tag or
+by the person billed:
 
 ```yaml
 meters:
@@ -322,6 +335,10 @@ meters:
       user: $.user
       team: $.team
       api_key: $.api_key
+      surface: $.surface
+      agent: $.agent
+      instance: $.instance
+      subject: $.subject
   - slug: llm_requests
     eventType: llm.request
     aggregation: COUNT
@@ -334,6 +351,10 @@ meters:
       user: $.user
       team: $.team
       api_key: $.api_key
+      surface: $.surface
+      agent: $.agent
+      instance: $.instance
+      subject: $.subject
 ```
 
 To price tokens, run OpenMeter's LLM price sync (`openmeter-jobs llm-cost
@@ -356,6 +377,99 @@ per model and token type, and can be narrowed to one customer. Bedrock model
 IDs such as `us.anthropic.claude-haiku-4-5-20251001-v1:0` are matched to the
 price table by OpenMeter; set your own prices with
 `POST /api/v3/openmeter/llm-cost/overrides`.
+
+### Meters on upgrade
+
+This applies to the bundled OpenMeter with
+`openmeter.meters.tagDimensions: true`. With it off (the default) the meters
+keep the `groupBy` they had before it existed, and no Job runs.
+
+OpenMeter creates the meters from its config only when they are missing, and
+refuses to start when a stored meter differs from the config
+(`group by mismatch` in the API's log). So each upgrade first runs the
+`<release>-openmeter-meters` Job (a Helm pre-upgrade hook; Argo CD runs it
+before each sync). It adds the config's new `groupBy` keys to the stored
+meters through `PUT /api/v1/meters/{slug}`, which keeps every recorded
+event, and does nothing on a first install. If a stored meter differs in any
+other way (a `groupBy` key removed or changed, or another aggregation, event
+type or value property), the Job fails, naming the meter and the difference,
+and so does the upgrade; the running OpenMeter is left as it was.
+
+Under Argo CD, an install with the bundled OpenMeter needs the
+`CreateNamespace=true` sync option (or the namespace made beforehand): the
+Job runs as a PreSync hook, before the chart's own `Namespace` is applied,
+and cannot start in a namespace that does not exist yet.
+
+If OpenMeter's API is down when the Job runs (its pod restarting or
+rescheduled), the Job retries for about a minute and a half. If the API
+still does not answer, the Job succeeds anyway and logs a `WARN` line saying
+the stored meters were NOT checked, so the upgrade goes on. To see whether
+that left the API unable to start, read its log:
+
+```sh
+kubectl -n <namespace> logs job/<release>-openmeter-meters
+kubectl -n <namespace> logs deploy/<release>-openmeter-api | grep "group by mismatch"
+```
+
+If the API reports `group by mismatch`, its config no longer matches the
+stored meters. Waiting does not help: the old API pod mounts the same
+ConfigMap, whose file changes under it, so it fails the same way when it
+next restarts. A `helm upgrade` in this state does not return until the API
+is up, because the chart's other OpenMeter setup step needs it. Get an API
+running on a config that matches the stored meters, then run the upgrade
+again so the Job finds the API and adds the keys:
+
+- Roll back to the previous release (`helm rollback`, or the previous
+  revision in Argo CD).
+- Or, without a rollback, edit the meters in the ConfigMap
+  `<release>-openmeter-config` (key `config.yaml`, under `meters:`) back to
+  the stored `groupBy`, and restart the API. The API is down, so read the
+  stored meters from OpenMeter's Postgres:
+
+  ```sh
+  kubectl -n <namespace> exec \
+    "$(kubectl -n <namespace> get pod -o name \
+        -l cnpg.io/cluster=<release>-openmeter-db,cnpg.io/instanceRole=primary)" \
+    -c postgres -- psql -d openmeter \
+    -c "select key, group_by from meters where deleted_at is null"
+  kubectl -n <namespace> edit configmap <release>-openmeter-config
+  kubectl -n <namespace> rollout restart deploy/<release>-openmeter-api
+  ```
+
+  (With Helm, `helm -n <namespace> get manifest <release> --revision
+  <previous>` also shows the previous release's meters.) The next Helm
+  upgrade or Argo CD sync overwrites the edited ConfigMap, so once the API
+  is up, run the upgrade again; under Argo CD with self-heal on, the edit
+  is reverted at once, so turn self-heal off for the Application first.
+
+If the upgrade does not complete after the Job succeeded (it failed or was
+interrupted later), finish the upgrade, or put the old `groupBy` back as
+below, before OpenMeter's API next restarts: until then the stored meters
+have keys the old config lacks, and an API pod started from the old config
+refuses to start.
+
+The update is one way. Setting `openmeter.meters.tagDimensions` back to
+`false` does not take the keys out of the stored meters: OpenMeter's API then
+refuses to start (`group by mismatch`) until you put each meter's old
+`groupBy` back as below. To turn it off after it was on, or to roll back
+from a release that had it on to one without the setting, first put each
+meter's old `groupBy` back through the API, for example for `llm_tokens`, with
+`kubectl -n <namespace> port-forward svc/<release>-openmeter-api 8888:80`
+running:
+
+```sh
+curl -X PUT http://localhost:8888/api/v1/meters/llm_tokens \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "llm_tokens", "description": "LLM tokens per model and token type",
+       "groupBy": {"model": "$.model", "model_resource": "$.model_resource",
+                   "token_type": "$.token_type", "access_path": "$.access_path",
+                   "user": "$.user", "team": "$.team", "api_key": "$.api_key"}}'
+```
+
+and the same for `llm_requests` with its old keys (`model`,
+`model_resource`, `usage_reported`, `response_code`, `access_path`, `user`,
+`team`, `api_key`). Otherwise the older OpenMeter config does not match the
+stored meters and its API does not start.
 
 ## What the numbers mean
 

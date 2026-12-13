@@ -7,13 +7,21 @@
 # when it is off, so a non-empty diff means every existing install changes on
 # upgrade.
 #
-# Usage: scripts/diff-default-render.sh [BASE_REF]
+# Any VALUES_FILE given after BASE_REF is added to both renders, after
+# chart-render-values.yaml, to diff another profile the same way (for
+# example one with openmeter.enabled, to show that a flag left off changes
+# nothing there either).
+#
+# Usage: scripts/diff-default-render.sh [BASE_REF [VALUES_FILE...]]
 # Exits 0 when the renders match, 1 when they differ, 2 when a render fails.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BASE_REF="${1:-origin/main}"
+shift || true
 VALUES="$REPO_ROOT/scripts/chart-render-values.yaml"
+VALUES_ARGS=(-f "$VALUES")
+for f in "$@"; do VALUES_ARGS+=(-f "$f"); done
 RELEASE="nebari-llm-serving"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -25,7 +33,7 @@ if ! git -C "$REPO_ROOT" archive "$BASE_REF" charts/nebari-llm-serving | tar -x 
 fi
 
 render() {
-    helm template "$RELEASE" "$1" --namespace "$RELEASE-system" -f "$VALUES" > "$2"
+    helm template "$RELEASE" "$1" --namespace "$RELEASE-system" "${VALUES_ARGS[@]}" > "$2"
 }
 
 if ! render "$WORK/base/charts/nebari-llm-serving" "$WORK/base.yaml"; then
