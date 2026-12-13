@@ -70,6 +70,12 @@ export type AppConfig = {
   keycloak: { url: string; realm: string; clientId: string };
   /** Optional page-title override shown in the browser tab. */
   title?: string;
+  /**
+   * Keycloak groups that may edit limits, matching the chart's
+   * `limits.adminGroups`. Defaults to `llm-usage-admins`. The server decides
+   * for real (403); this only decides whether the admin page is shown.
+   */
+  limitsAdminGroups?: string[];
 } & Branding;
 
 // Block CSS injection vectors: rule terminators, braces, HTML chars, quotes,

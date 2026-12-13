@@ -55,6 +55,12 @@ gives the Job a new name. A Job's pod template is immutable, and a reused name
 fails the upgrade. Don't set `ttlSecondsAfterFinished`: Argo CD would recreate
 the Job every time it is cleaned up.
 
+The exception is a Job that must finish before the new render applies, such
+as one that changes stored state the new config depends on. It runs as a
+`pre-upgrade` hook with `helm.sh/hook-delete-policy: before-hook-creation`,
+which Argo CD runs as PreSync. Argo CD does not keep a hook in sync with the
+render, so such a Job may set `ttlSecondsAfterFinished`.
+
 **`fullnameOverride` and `nameOverride` name resources.** They don't choose
 the namespace.
 

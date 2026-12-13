@@ -87,6 +87,38 @@ A release that changes a behavior listed on
 its heading here, says what changed, and says what a deployment that relies on
 it must do.
 
+### Upgrading from 0.1.4 or earlier: two more caller headers removed (C2)
+
+The operator's per-listener ClientTrafficPolicy now also removes
+`x-auth-client` and `x-auth-audience` from the caller's request, then sets
+them from the verified token on the internal endpoint
+([C2](/extending-the-gateway/#c2-caller-identity-headers-can-be-trusted-after-authentication)).
+An install that keeps its own ClientTrafficPolicy on one of the pack's
+listeners (`sectionName`) is not covered: the operator removes its own policy
+there, and cannot add headers to yours. After the upgrade, callers on those
+listeners can send their own `x-auth-client` and `x-auth-audience`, and a
+filter that trusts them is trusting the caller, until you update the policy.
+
+On each such policy, add both headers to `headers.earlyRequestHeaders.remove`,
+so the list reads:
+
+```yaml
+headers:
+  earlyRequestHeaders:
+    remove:
+      - x-llm-client-id
+      - x-auth-user
+      - x-auth-subject
+      - x-auth-groups
+      - x-auth-client
+      - x-auth-audience
+```
+
+An install with no ClientTrafficPolicy of its own on those listeners, or only
+a Gateway-wide one, needs nothing: the operator's policy already removes
+them. The Warning Event `UsageHeadersNotProtected` on the Gateway marks the
+listeners that still need the change.
+
 ### Upgrading from 0.1.4 or earlier: a patched Envoy proxy image
 
 The Envoy proxy images that Envoy Gateway 1.8.1 and 1.9.1 (the version NIC

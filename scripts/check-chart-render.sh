@@ -161,6 +161,18 @@ else
   fail=1
 fi
 
+# The identity record (contract P17) is rendered only with usage.enabled or
+# limits.enabled: the default render has no LLM_IDENTITIES_CONFIGMAP.
+cat > "$WORK/values-usage.yaml" <<YAML
+usage:
+  enabled: true
+YAML
+render usage "$WORK/values-usage.yaml"
+KEY_MANAGER_DEPLOY="nebari-llm-serving-key-manager"
+check "unset: no LLM_IDENTITIES_CONFIGMAP on any Deployment" "$WORK/render-unset.yaml" LLM_IDENTITIES_CONFIGMAP ""
+check "usage.enabled: LLM_IDENTITIES_CONFIGMAP on the key manager only" "$WORK/render-usage.yaml" LLM_IDENTITIES_CONFIGMAP "$KEY_MANAGER_DEPLOY=nebari-llm-serving-identities"
+check "limits.enabled: LLM_IDENTITIES_CONFIGMAP on the key manager only" "$WORK/render-limits-api.yaml" LLM_IDENTITIES_CONFIGMAP "$KEY_MANAGER_DEPLOY=nebari-llm-serving-identities"
+
 # --- Meters (spec P5) and the pre-upgrade meters hook --------------------------
 OM_CONFIG="nebari-llm-serving-openmeter-config"
 HOOK_JOB="nebari-llm-serving-openmeter-meters"
@@ -489,17 +501,5 @@ expect "notes: limits on names catchAll passthroughs" "$(has "$WORK/notes-limits
 expect "notes: limits on, modelResources set: no empty-list warning" "$(has "$WORK/notes-limits.txt" "openmeter.modelResources is empty")" "no"
 expect "notes: limits on, modelResources empty: the empty-list warning" "$(has "$WORK/notes-empty.txt" "openmeter.modelResources is empty")" "yes"
 expect "notes: limits off: no limits warning" "$(has "$WORK/notes-off.txt" "catchAll")" "no"
-
-# The identity record (contract P17) is rendered only with usage.enabled or
-# limits.enabled: the default render has no LLM_IDENTITIES_CONFIGMAP.
-cat > "$WORK/values-usage.yaml" <<YAML
-usage:
-  enabled: true
-YAML
-render usage "$WORK/values-usage.yaml"
-KEY_MANAGER_DEPLOY="nebari-llm-serving-key-manager"
-check "unset: no LLM_IDENTITIES_CONFIGMAP on any Deployment" "$WORK/render-unset.yaml" LLM_IDENTITIES_CONFIGMAP ""
-check "usage.enabled: LLM_IDENTITIES_CONFIGMAP on the key manager only" "$WORK/render-usage.yaml" LLM_IDENTITIES_CONFIGMAP "$KEY_MANAGER_DEPLOY=nebari-llm-serving-identities"
-check "limits.enabled: LLM_IDENTITIES_CONFIGMAP on the key manager only" "$WORK/render-limits-api.yaml" LLM_IDENTITIES_CONFIGMAP "$KEY_MANAGER_DEPLOY=nebari-llm-serving-identities"
 
 exit $fail

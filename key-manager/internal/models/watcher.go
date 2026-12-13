@@ -21,6 +21,7 @@ type ModelInfo struct {
 	Groups      []string // spec.access.groups
 	Passthrough bool     // true when backed by a PassthroughModel CR
 	Provider    string   // provider hostname, set for passthrough entries
+	Models      []string // model ids this entry serves: LLMModel: [spec.model.name]; PassthroughModel: spec.models.declared
 }
 
 // Watcher watches LLMModel and PassthroughModel CRs and maintains an
@@ -87,6 +88,7 @@ func (w *Watcher) Sync(ctx context.Context) error {
 			ModelName: m.Spec.Model.Name,
 			Public:    public,
 			Groups:    groups,
+			Models:    []string{m.Spec.Model.Name},
 		}
 	}
 
@@ -117,6 +119,7 @@ func (w *Watcher) Sync(ctx context.Context) error {
 			Groups:      groups,
 			Passthrough: true,
 			Provider:    hostname,
+			Models:      append([]string(nil), pm.Spec.Models.Declared...),
 		}
 	}
 
