@@ -40,7 +40,7 @@ func (s *Server) streamTraffic(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, "retry: 2000\n\n")
 	flusher.Flush()
 
-	sub := s.streams().subscribe(filterOf(r.URL.Query()))
+	sub := s.streams().subscribe(filterOf(r.URL.Query(), s.TagDimensions))
 	defer s.streams().unsubscribe(sub)
 	ctx := r.Context()
 	heartbeat := time.NewTicker(15 * time.Second)

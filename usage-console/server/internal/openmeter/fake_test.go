@@ -45,7 +45,7 @@ func (f *fakeOpenMeter) request(id string, at time.Time, data map[string]any, to
 		d := map[string]any{"token_type": typ, "tokens": n}
 		for k, v := range data {
 			switch k {
-			case "access_path", "api_key", "model", "model_resource", "team", "user":
+			case "access_path", "api_key", "model", "model_resource", "team", "user", "surface", "agent", "instance":
 				d[k] = v
 			}
 		}

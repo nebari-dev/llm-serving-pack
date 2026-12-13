@@ -58,7 +58,11 @@ func (s *Server) scanRequests(ctx context.Context, limit int, f receiptFilter) (
 	scanned := 0
 	err = s.Client.EachEvent(ctx, q, func(e Event) bool {
 		scanned++
-		if r := receiptFrom(e); f.matchReceipt(r) {
+		r := receiptFrom(e)
+		if !s.TagDimensions {
+			r.Surface, r.Agent, r.Instance = "", "", ""
+		}
+		if f.matchReceipt(r) {
 			out = append(out, r)
 		}
 		if len(out) < limit && scanned >= receiptScanCap {
@@ -162,6 +166,9 @@ func receiptFrom(e Event) model.Receipt {
 		Backend:        str(d["model_resource"]),
 		Status:         status,
 		Verdict:        verdictOf(status, str(d["usage_reported"])),
+		Surface:        str(d["surface"]),
+		Agent:          str(d["agent"]),
+		Instance:       str(d["instance"]),
 	}
 	switch r.Verdict {
 	case "throttled":

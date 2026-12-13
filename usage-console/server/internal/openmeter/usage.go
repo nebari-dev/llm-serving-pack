@@ -9,9 +9,21 @@ import (
 	"time"
 )
 
-// dims are the event fields every usage query groups by; each view sums the
-// cells it needs.
-var dims = []string{"team", "user", "api_key", "model", "model_resource"}
+// baseDims are the event fields every usage query groups by; each view sums
+// the cells it needs. With the meters' tag dimensions (Server.TagDimensions)
+// the queries also group by tagDims.
+var (
+	baseDims = []string{"team", "user", "api_key", "model", "model_resource"}
+	tagDims  = []string{"surface", "agent", "instance"}
+)
+
+// dims are the fields this server's usage queries group by.
+func (s *Server) dims() []string {
+	if s.TagDimensions {
+		return slices.Concat(baseDims, tagDims)
+	}
+	return baseDims
+}
 
 // cell is the usage of one combination of dims in one window.
 type cell struct {
@@ -21,6 +33,11 @@ type cell struct {
 	Key      string
 	Model    string
 	Resource string
+	// Surface, Agent and Instance are the agent tags: empty for usage from
+	// before they existed, and for untagged calls.
+	Surface  string
+	Agent    string
+	Instance string
 	// Provider is the price feature's provider for Resource.
 	Provider string
 	USD      float64
@@ -43,6 +60,12 @@ func (c cell) dim(name string) string {
 		return c.Model
 	case "model_resource":
 		return c.Resource
+	case "surface":
+		return c.Surface
+	case "agent":
+		return c.Agent
+	case "instance":
+		return c.Instance
 	case "provider":
 		return c.Provider
 	}
@@ -86,7 +109,7 @@ func (c *Client) meterQuery(ctx context.Context, slug string, from, to time.Time
 	return out.Data, c.Get(ctx, "/api/v1/meters/"+slug+"/query", q, &out)
 }
 
-func (c *Client) costQuery(ctx context.Context, featureID string, from, to time.Time, w *window) ([]costRow, error) {
+func (c *Client) costQuery(ctx context.Context, featureID string, from, to time.Time, w *window, dims []string) ([]costRow, error) {
 	body := map[string]any{"from": from.UTC().Format(time.RFC3339), "to": to.UTC().Format(time.RFC3339), "group_by_dimensions": dims}
 	if w != nil {
 		body["granularity"] = w.cost
@@ -110,6 +133,7 @@ func (s *Server) usage(ctx context.Context, from, to time.Time, w *window) ([]ce
 		return nil, err
 	}
 	providers := providersOf(fs)
+	dims := s.dims()
 	by := map[string]*cell{}
 	var order []string
 	at := func(start time.Time, g map[string]*string) *cell {
@@ -122,7 +146,7 @@ func (s *Server) usage(ctx context.Context, from, to time.Time, w *window) ([]ce
 			}
 			return ""
 		}
-		c := cell{Start: start.UTC(), Team: v("team"), User: v("user"), Key: v("api_key"), Model: v("model"), Resource: v("model_resource")}
+		c := cell{Start: start.UTC(), Team: v("team"), User: v("user"), Key: v("api_key"), Model: v("model"), Resource: v("model_resource"), Surface: v("surface"), Agent: v("agent"), Instance: v("instance")}
 		c.Provider = providers[c.Resource]
 		k := c.Start.String()
 		for _, d := range dims {
@@ -149,7 +173,7 @@ func (s *Server) usage(ctx context.Context, from, to time.Time, w *window) ([]ce
 		if f.UnitCost == nil || f.UnitCost.Type != "llm" {
 			continue
 		}
-		rows, err := s.Client.costQuery(ctx, f.ID, from, to, w)
+		rows, err := s.Client.costQuery(ctx, f.ID, from, to, w, dims)
 		if err != nil {
 			return nil, err
 		}

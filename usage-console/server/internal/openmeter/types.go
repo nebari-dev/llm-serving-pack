@@ -13,6 +13,15 @@ type Session struct {
 	Versions    struct {
 		ControlPlane string `json:"controlPlane"`
 	} `json:"versions"`
+	// Features are the optional parts of the API this server answers.
+	Features SessionFeatures `json:"features"`
+}
+
+type SessionFeatures struct {
+	// TagDimensions: /spend groups by surface, agent and instance, the
+	// surface, agent, instance and user filters apply, and receipts carry
+	// their tags (Server.TagDimensions).
+	TagDimensions bool `json:"tagDimensions"`
 }
 
 type SessionTenant struct {

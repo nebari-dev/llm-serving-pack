@@ -66,6 +66,11 @@ type Receipt struct {
 	ErrorCode         string   `json:"errorCode,omitempty"`
 	ErrorDetail       string   `json:"errorDetail,omitempty"`
 	InFlight          bool     `json:"inFlight,omitempty"`
+	// Surface, Agent and Instance are the caller's agent tags, left out when
+	// the request carried none.
+	Surface  string `json:"surface,omitempty"`
+	Agent    string `json:"agent,omitempty"`
+	Instance string `json:"instance,omitempty"`
 }
 
 // SeriesPoint is one bucket of the traffic chart, by verdict.

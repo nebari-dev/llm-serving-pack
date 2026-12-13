@@ -1,0 +1,6 @@
+GET /api/v2/events?filter=%7B%22type%22%3A%7B%22%24eq%22%3A%22llm.request%22%7D%7D&limit=100
+GET /api/v2/events?filter=%7B%22id%22%3A%7B%22%24in%22%3A%5B%22b1%3Ainput%22%2C%22b1%3Acache_read%22%2C%22b1%3Acache_write%22%2C%22b1%3Aoutput%22%2C%22b1%3Areasoning%22%2C%22c1%3Ainput%22%2C%22c1%3Acache_read%22%2C%22c1%3Acache_write%22%2C%22c1%3Aoutput%22%2C%22c1%3Areasoning%22%2C%22a2%3Ainput%22%2C%22a2%3Acache_read%22%2C%22a2%3Acache_write%22%2C%22a2%3Aoutput%22%2C%22a2%3Areasoning%22%2C%22a1%3Ainput%22%2C%22a1%3Acache_read%22%2C%22a1%3Acache_write%22%2C%22a1%3Aoutput%22%2C%22a1%3Areasoning%22%5D%7D%2C%22time%22%3A%7B%22%24and%22%3A%5B%7B%22%24gte%22%3A%222026-10-20T09%3A00%3A00Z%22%7D%2C%7B%22%24lt%22%3A%222026-10-20T11%3A00%3A01Z%22%7D%5D%7D%2C%22type%22%3A%7B%22%24eq%22%3A%22llm.tokens%22%7D%7D&limit=100
+GET /api/v3/openmeter/features?page%5Bnumber%5D=1&page%5Bsize%5D=100
+GET /api/v3/openmeter/llm-cost/overrides?page%5Bnumber%5D=1&page%5Bsize%5D=100
+GET /api/v3/openmeter/llm-cost/prices?filter%5Bmodel_id%5D%5Beq%5D=mock%2Flarge&filter%5Bprovider%5D%5Beq%5D=mock&page%5Bnumber%5D=1&page%5Bsize%5D=100
+GET /api/v3/openmeter/llm-cost/prices?filter%5Bmodel_id%5D%5Beq%5D=mock%2Fsmall&filter%5Bprovider%5D%5Beq%5D=mock&page%5Bnumber%5D=1&page%5Bsize%5D=100

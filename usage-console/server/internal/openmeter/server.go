@@ -18,6 +18,14 @@ type Server struct {
 	Poll time.Duration
 	// Identity says who is calling; every API request needs one.
 	Identity Identity
+	// TagDimensions says OpenMeter's meters group by surface, agent and
+	// instance (the chart's openmeter.meters.tagDimensions). Off, the server
+	// queries OpenMeter as it did before those keys existed, which meters
+	// without them require: no query names them, /spend's by=surface, agent
+	// and instance fall back to team like any other unknown by, the
+	// surface, agent, instance and user filters are ignored, and receipts
+	// carry no tags.
+	TagDimensions bool
 
 	hubOnce sync.Once
 	hub     *hub
@@ -67,7 +75,7 @@ func (s *Server) receipts(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 1000 {
 		limit = 240
 	}
-	rs, continueBefore, err := s.listReceipts(r.Context(), limit, filterOf(r.URL.Query()))
+	rs, continueBefore, err := s.listReceipts(r.Context(), limit, filterOf(r.URL.Query(), s.TagDimensions))
 	if err != nil {
 		writeOpenMeterError(w, r, err)
 		return

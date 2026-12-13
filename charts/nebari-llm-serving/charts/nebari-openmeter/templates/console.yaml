@@ -27,6 +27,11 @@ spec:
           env:
             - {name: OPENMETER_URL, value: {{ printf "http://%s" (include "om.name" (dict "root" . "component" "api")) | quote }}}
             {{- with include "om.consoleOIDCEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- if .Values.meters.tagDimensions }}
+            # The meters group by surface, agent and instance (config.yaml):
+            # the console may query and offer them.
+            - {name: METERS_TAG_DIMENSIONS, value: "true"}
+            {{- end }}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:
