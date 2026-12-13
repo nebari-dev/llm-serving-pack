@@ -26,6 +26,9 @@ data:
       "logoUrl":     {{ .Values.frontend.branding.logoUrl | quote }},
       "logoUrlDark": {{ .Values.frontend.branding.logoUrlDark | quote }},
       "faviconUrl":  {{ .Values.frontend.branding.faviconUrl | quote }},
+      {{- if .Values.limits.enabled }}
+      "limitsAdminGroups": {{ .Values.limits.adminGroups | default (list "llm-usage-admins") | toJson }},
+      {{- end }}
       "theme":       {{ .Values.frontend.branding.theme | toJson }}
     }
 
