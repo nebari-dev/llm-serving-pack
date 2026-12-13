@@ -60,6 +60,7 @@ Pass these with `--set key=value` or in a `values.yaml` override file.
 | Key | Default | Description |
 |-----|---------|-------------|
 | `keyManager.enabled` | `true` | Deploy the key-manager service. |
+| `keyManager.extraEnv` | `[]` | More env entries (Kubernetes `EnvVar` objects) appended to the key manager's container, for example the standard `OTEL_*` variables to export its traces. |
 | `keyManager.image.repository` | `ghcr.io/nebari-dev/llm-serving-pack/key-manager` | Container image repository. |
 | `keyManager.image.tag` | `""` | Image tag. Defaults to `.Chart.AppVersion` when empty, keeping chart and image versions in sync. Override only when testing a specific build. |
 | `keyManager.image.pullPolicy` | `Always` | Image pull policy. |
@@ -127,12 +128,40 @@ See [Usage metering](/usage/) for the whole pipeline.
 
 ### Spend limits
 
-Per-person monthly spend limits in USD. Off by default: no limit is enforced and the key manager's limits API (`/api/limits/...`) answers 404. When on, admins set a default, per-group and per-person limit through that API, and anyone signed in reads their own spend and limit. The limits are kept in the ConfigMap `<fullname>-limits` in the pack's namespace, and spend comes from OpenMeter, so limits need `usage.enabled` and an OpenMeter.
+Per-person monthly spend limits in USD. Off by default: no limit is enforced and the key manager's limits API (`/api/limits/...`) answers 404. When on, admins set a default, per-group and per-person limit through that API, anyone signed in reads their own spend and limit, and the limit checker runs in front of every model route on both endpoints: a person whose spend this calendar month (UTC) has reached their limit gets 429 with the header `x-llm-limit: exceeded` and an OpenAI error body of `type: "spend_limit_exceeded"`, on every model. A checker that is down, slow or can't decide lets the call through. The limits are kept in the ConfigMap `<fullname>-limits` in the pack's namespace.
+
+The chart refuses to render `limits.enabled: true` without `usage.enabled: true` (spend comes from the usage meters, and only with usage metering on does the operator remove caller-sent identity headers, which the checker reads), without an OpenMeter (`openmeter.enabled` or `usage.openmeter.url`), with the bundled OpenMeter but without `openmeter.meters.tagDimensions: true` (spend is read per person by the meters' `subject` groupBy key, which only that value adds), or without the key manager. An external OpenMeter (`usage.openmeter.url`) can't be checked by the chart: its meters must have the `subject` groupBy key (`$.subject` of the usage events), or the checker and the limits API can't read each person's spend. Usage OpenMeter can't price costs $0 and never counts toward a limit: check that every model resource has a priced feature, and that no `PassthroughModel` with `catchAll: true` routes model IDs without a price. The install notes repeat this.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `limits.enabled` | `false` | Serve the limits API. |
+| `limits.enabled` | `false` | Enforce spend limits and serve the limits API. Needs `usage.enabled: true`, an OpenMeter, and the key manager; with the bundled OpenMeter also `openmeter.meters.tagDimensions: true`, and an external OpenMeter (`usage.openmeter.url`) must group its meters by `subject` itself. |
 | `limits.adminGroups` | `[llm-usage-admins]` | Groups whose members may read and change everyone's limits, compared in `auth.oidc.groupsClaimForm`. Empty means the default. |
+| `limits.checker.image.repository` | `ghcr.io/nebari-dev/llm-serving-pack/limit-checker` | Limit checker image. |
+| `limits.checker.image.tag` | `latest` | Floating on `main`; pinned to a build at release time. |
+| `limits.checker.image.pullPolicy` | `Always` | Image pull policy. |
+| `limits.checker.replicas` | `2` | Checker replicas; 2 or more is recommended. With more than one, a PodDisruptionBudget keeps at least one during a drain; with one there is none, and calls go through unchecked while that pod is away. |
+| `limits.checker.messageTimeout` | `200ms` | How long Envoy waits for the checker before letting the call through. The checker gets the same value and gives its key-owner lookup three quarters of it. At least `20ms`, at most `1h`. |
+| `limits.checker.spendRefresh` | `30s` | How often the checker reads the month's spend from OpenMeter, in the background. A limit takes effect up to this long after spend reaches it. |
+| `limits.checker.ownerTTL` | `5m` | How long the checker reuses an API key's owner (subject and groups). |
+| `limits.checker.ownerNegativeTTL` | `10s` | How long it reuses "unknown key" or "no owner". |
+| `limits.checker.logLevel` | `info` | `debug`, `info`, `warn` or `error`. At `debug` each check logs the route and the request's header names, never their values. |
+| `limits.checker.resources` | requests `20m`/`32Mi`, limit `128Mi` | Checker resources. |
+| `limits.checker.extraEnv` | `[]` | More env entries (Kubernetes `EnvVar` objects) appended to the checker's container, for example `OTEL_*`. |
+| `limits.checker.networkPolicy.enabled` | `true` | Admit only the gateway namespaces to the checker's gRPC port. |
+
+The checker's gRPC port is admitted only from `platform.gateway.external.namespace` and `platform.gateway.internal.namespace`, so the gateway's Envoy proxy pods must run there; if they run elsewhere, set `limits.checker.networkPolicy.enabled: false` or add your own policy, or every check fails open.
+
+The checker and the key manager export telemetry over OTLP only when told where: set the standard `OTEL_*` variables through `limits.checker.extraEnv` and `keyManager.extraEnv`, for example:
+
+```yaml
+limits:
+  checker:
+    extraEnv:
+      - name: OTEL_EXPORTER_OTLP_ENDPOINT
+        value: http://opentelemetry-collector.monitoring.svc:4318
+```
+
+With no endpoint they export nothing, and an unreachable one never blocks a check or a request. See [Extending the gateway](/extending-the-gateway/#the-shipped-limit-checker) for how it attaches to the model routes.
 
 ### Bundled OpenMeter
 

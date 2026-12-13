@@ -1,0 +1,13 @@
+# The kind-dev profile with spend limits on (`make integration-up
+# WITH_LIMITS=1`): the integration overlay plus the key manager's limits API,
+# its limits in ConfigMap llm-operator-limits (the name the chart gives
+# <fullname>-limits with fullnameOverride=llm-operator, as integration-up.sh
+# renders the limit checker). Applied instead of ../integration, so going back
+# to WITH_LIMITS=0 removes these env entries again. Render with
+#   kubectl kustomize --load-restrictor=LoadRestrictionsNone dev/manifests/limits | kubectl apply -f -
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../integration
+patches:
+  - path: key-manager-patch.yaml

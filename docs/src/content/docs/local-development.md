@@ -309,6 +309,13 @@ curl --resolve llm.local:48443:127.0.0.1 --cacert /tmp/llm-ca.crt https://llm.lo
 and the usage console (and removes them if they are installed). It exists for
 benchmarking: usage metering is not served then.
 
+`make integration-up WITH_LIMITS=1` also turns spend limits on: the key
+manager serves the limits API (limits in ConfigMap `llm-operator-limits`), and
+the chart's limit checker (`llm-operator-limit-checker`, two replicas, debug
+log level) runs in front of the model routes through its
+`EnvoyExtensionPolicy`. It needs OpenMeter. Running `make integration-up`
+again without it removes the checker and turns the limits API off.
+
 **Running the suite.** `make integration-test` (`FEATURES=F4,F8` narrows it)
 runs the integration tier on this profile and prints a report by feature. JUnit
 and `run-info.json` land in `tests/journeys/results/`. Every run also writes

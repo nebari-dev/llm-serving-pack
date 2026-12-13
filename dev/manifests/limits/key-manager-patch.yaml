@@ -1,0 +1,17 @@
+# The key manager's limits API (contract P12), reading spend from the
+# OpenMeter the integration overlay already points it at.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-key-manager
+  namespace: llm-operator-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: key-manager
+          env:
+            - name: LLM_LIMITS_ENABLED
+              value: "true"
+            - name: LLM_LIMITS_CONFIGMAP
+              value: llm-operator-limits

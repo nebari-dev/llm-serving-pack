@@ -8,3 +8,29 @@ that outlives the release: set openmeter.namespace to one you create, or set
 createNamespace=false and create the pack's namespace yourself. See "Uninstall
 and reinstall" in the usage docs.
 {{- end }}
+{{- if .Values.limits.enabled }}
+
+Spend limits are on: the limit checker ({{ include "nebari-llm-serving.limitCheckerName" . }}) answers 429 to a
+person over their monthly limit on every model route, and lets calls through
+when it cannot decide. Set limits through the key manager's limits API.
+
+WARNING: usage OpenMeter cannot price costs $0 and never counts toward a
+limit. Before relying on limits, check both of these against OpenMeter's
+features and prices (the usage console marks unpriced tokens):
+  - a model resource with no priced feature (openmeter.modelResources, and
+    openmeter.prices for models no public price list has);
+  - a PassthroughModel with catchAll: true, which routes model ids no price
+    list was written for.
+The chart sees its values, not the cluster's models, so it cannot name them.
+{{- if and .Values.openmeter.enabled (empty .Values.openmeter.modelResources) }}
+
+WARNING: openmeter.modelResources is empty, so OpenMeter has no priced
+feature for any model: no usage counts toward a limit.
+{{- end }}
+
+Not checked here: the checker trusts the identity headers the gateway sets,
+so caller-sent copies must be removed. The operator does that on the shared
+listeners with usage metering on, unless a ClientTrafficPolicy it does not
+own targets the listener; then it reports a Warning Event on the Gateway:
+  kubectl get events -A --field-selector reason=UsageHeadersNotProtected
+{{- end }}

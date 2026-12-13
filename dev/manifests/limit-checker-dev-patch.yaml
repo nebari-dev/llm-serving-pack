@@ -1,0 +1,17 @@
+# Applied by integration-up.sh (WITH_LIMITS=1) over the chart's limit checker
+# (rendered with `helm template -s templates/limit-checker-*.yaml`): the dev
+# key-manager comes from manifests, not the chart, so its key-owner lookup is
+# the llm-key-manager-owners Service (usage-key-owners-service.yaml).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: llm-operator-limit-checker
+  namespace: llm-operator-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: limit-checker
+          env:
+            - name: LLM_KEY_OWNERS_URL
+              value: http://llm-key-manager-owners.llm-operator-system.svc:8081

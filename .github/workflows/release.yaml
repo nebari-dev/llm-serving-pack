@@ -27,5 +27,6 @@ jobs:
         modelDownloader.image.tag
         openmeter.setup.image.tag
         openmeter.console.image.tag
+        limits.checker.image.tag
     secrets:
       NEBARI_HELM_REPO_TOKEN: ${{ secrets.NEBARI_HELM_REPO_TOKEN }}

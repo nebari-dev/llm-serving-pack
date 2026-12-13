@@ -24,6 +24,12 @@ spec:
         - podSelector:
             matchLabels:
               app: {{ $collector }}
+        {{- if .Values.limits.enabled }}
+        # The limit checker looks up the owner of each API key it checks.
+        - podSelector:
+            matchLabels:
+              app: {{ include "nebari-llm-serving.limitCheckerName" . }}
+        {{- end }}
       ports:
         - port: key-owners
           protocol: TCP
