@@ -23,3 +23,17 @@ export function userInitials(name?: string, email?: string): string {
   }
   return "U";
 }
+
+/**
+ * An amount string (a plain decimal such as "4.2" or "10.505") with exactly two
+ * decimals, by string handling only so no amount ever passes through a float:
+ * short fractions are padded, extra digits are cut (not rounded). Anything that
+ * is not a plain non-negative decimal is returned unchanged.
+ */
+export function formatAmount(amount: string): string {
+  const m = /^(\d+)(?:\.(\d*))?$/.exec(amount);
+  if (!m) {
+    return amount;
+  }
+  return `${m[1]}.${(m[2] ?? "").padEnd(2, "0").slice(0, 2)}`;
+}
