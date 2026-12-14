@@ -93,14 +93,18 @@ This applies to installs with `openmeter.enabled`. The usage console's pages
 (Overview, Traffic, Spend and Keys) are now part of the pack's web app, at
 the key manager's address (`keyManager.nebariApp.hostname`), under **Admin**
 in the left nav. The console's own address (`openmeter.nebariapp.hostname`)
-no longer serves pages: opening it answers `404`. It still serves the usage
-API.
+no longer serves pages: opening one redirects to the same page in the web
+app. It still serves the usage API.
 
 After the upgrade:
 
-- Replace bookmarks and links to the console's address with the key
-  manager's address. The pages keep their names; their paths are now under
-  `/usage` (`/usage/traffic`, `/usage/spend`, `/usage/keys`).
+- Old bookmarks and links to the console's address keep working through
+  the redirect. Replace them with the key manager's address when you can.
+  The pages keep their names; their paths are now under `/usage`
+  (`/usage/traffic`, `/usage/spend`, `/usage/keys`).
+- The console's tile on the Nebari landing page ("LLM usage") now opens the
+  app's usage pages. To leave one tile for the app, set
+  `openmeter.nebariapp.landingPage.enabled: false`.
 - Nothing changes in who may see usage: the members of
   `openmeter.nebariapp.auth.groups` (default `llm-usage-admins`). The app
   shows the pages only to them.

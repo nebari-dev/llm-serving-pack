@@ -450,7 +450,7 @@ The pack has one UI, the React app in `frontend/`, at the key manager's address.
 
 - **Sign-in (Model B, above):** JavaScript in the page (`keycloak-js`) sends the browser to Keycloak, keeps the token, and sends it on every API call; the gateway does not enforce sign-in. Moving the app to gateway sign-in is tracked in #222.
 - **The usage pages' data:** the app calls the usage API under `/api/v1/` at its own address. The key-manager checks the token and passes the request on to the usage API (`usage-console/server`, the chart's console) inside the cluster, which checks the token and the admin group itself. See [Usage](/usage/#the-usage-pages).
-- **The console's own address:** with `openmeter.nebariapp.enabled` the usage API is also reachable at its own `NebariApp`, behind Nebari's gateway sign-in (`forwardAccessToken: true`). It serves the API only, with no pages.
+- **The console's own address:** with `openmeter.nebariapp.enabled` the usage API is also reachable at its own `NebariApp`, behind Nebari's gateway sign-in (`forwardAccessToken: true`). It has no pages of its own: a page request there is redirected to the same page in the web app, under `/usage`.
 
 ## Envoy AI Gateway
 

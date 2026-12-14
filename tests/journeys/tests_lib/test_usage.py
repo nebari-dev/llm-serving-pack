@@ -496,7 +496,7 @@ def browser():
 def test_console_source(usage_source, target):
     assert isinstance(usage_source, usage.ConsoleUsage)
     [context] = BROWSER.contexts
-    assert context.session and context.visited == ["https://usage.nebari.test"]
+    assert context.session and context.visited == ["https://usage.nebari.test/api/v1/demo/session"]
     assert list(GROUPS.values()) == [["llm-usage-admins"]]
     assert IDP.logins == list(GROUPS)
     assert not context.closed

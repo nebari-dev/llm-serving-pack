@@ -3,8 +3,10 @@
 # The web app's usage pages call the usage API (the bundled OpenMeter's
 # console) through the key-manager, with the signed-in person's token. That
 # token is issued to the web app's Keycloak client, not the console's, so the
-# console is told to accept that client too. The console reads this ConfigMap
-# by name (charts/nebari-openmeter/templates/console.yaml).
+# console is told to accept that client too. It is also told where the web
+# app is, so a page request at the console's own address (where the usage
+# pages were before they moved into the app) is redirected there. The console
+# reads this ConfigMap by name (charts/nebari-openmeter/templates/console.yaml).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -14,6 +16,9 @@ metadata:
     {{- include "nebari-llm-serving.labels" . | nindent 4 }}
 data:
   client-ids: {{ include "nebari-llm-serving.webAppClientID" . | quote }}
+  {{- if and .Values.keyManager.nebariApp.enabled .Values.keyManager.nebariApp.hostname }}
+  web-app-url: {{ printf "https://%s" .Values.keyManager.nebariApp.hostname | quote }}
+  {{- end }}
 {{- if .Values.openmeter.networkPolicy.enabled }}
 ---
 # The console takes connections from the gateway's proxies only (the

@@ -38,6 +38,15 @@ spec:
                   name: {{ include "om.consoleClientsConfigMap" . }}
                   key: client-ids
                   optional: true
+            # Where the pack's web app is: a page request at the console's
+            # own address is redirected to the app's usage pages. Without
+            # the key, such a request gets a 404.
+            - name: WEB_APP_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "om.consoleClientsConfigMap" . }}
+                  key: web-app-url
+                  optional: true
             {{- end }}
             {{- if .Values.meters.tagDimensions }}
             # The meters group by surface, agent and instance (config.yaml):

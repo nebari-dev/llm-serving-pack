@@ -41,7 +41,9 @@ The chart (`nebari-openmeter`) deploys:
   which answers the usage pages' read API from OpenMeter. It keeps no data of
   its own and serves no pages: those are in the LLM serving pack's web app
   (`frontend/src/usage`), which calls this API through the key-manager.
-  Optionally it runs behind a NebariApp with Keycloak sign-in.
+  Optionally it runs behind a NebariApp with Keycloak sign-in. In the pack,
+  a page request at that address is redirected to the app's usage pages
+  (`WEB_APP_URL`, which the pack's chart sets).
 
 ## Install
 
