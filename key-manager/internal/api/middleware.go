@@ -116,10 +116,12 @@ type AuthConfig struct {
 	Logger *slog.Logger
 }
 
-// AuthMiddleware returns HTTP middleware that authenticates requests using a
-// Keycloak bearer token (Model B: SPA-managed Keycloak). It extracts the token
-// from the Authorization header, verifies it against the realm's JWKS via
-// cfg.Validator, and injects the resulting identity into the request context.
+// AuthMiddleware returns HTTP middleware that authenticates requests by their
+// bearer token: the access token the gateway forwards after signing a person
+// in, or a trusted client's token on the in-cluster Service. It extracts the
+// token from the Authorization header, verifies it against the realm's JWKS
+// via cfg.Validator, and injects the resulting identity into the request
+// context.
 func AuthMiddleware(cfg AuthConfig) func(http.Handler) http.Handler {
 	if cfg.GroupsClaim == "" {
 		cfg.GroupsClaim = "groups"

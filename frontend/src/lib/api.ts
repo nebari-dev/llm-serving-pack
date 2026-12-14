@@ -1,4 +1,4 @@
-import { getToken } from "@/auth/keycloak";
+import { sessionExpired } from "@/auth/session";
 
 /** Error thrown for any non-2xx response, carrying the HTTP status. */
 export class ApiError extends Error {
@@ -14,29 +14,26 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  // Auth is SPA-managed Keycloak: attach the current access token as a bearer
-  // on every call. getToken() refreshes it first if it is near expiry.
-  const exec = async (forceRefresh = false) => {
-    const token = await getToken(forceRefresh);
-    const opts: RequestInit = {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-    };
-    if (body !== undefined) {
-      opts.body = JSON.stringify(body);
-    }
-    return fetch(path, opts);
-  };
+// The header the NebariApp's denyRedirect matches: with it, a request whose
+// session has ended gets 401 from the gateway instead of a redirect to
+// Keycloak, which fetch could not follow.
+const AJAX_HEADER = { "X-Requested-With": "XMLHttpRequest" } as const;
 
-  // The token can expire between getToken() and the server receiving it; on a
-  // 401, force a refresh and retry once.
-  let resp = await exec();
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  // Auth is the gateway's: the browser sends the session cookie with every
+  // same-origin call, and the gateway forwards the person's token to the API.
+  const opts: RequestInit = {
+    method,
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...AJAX_HEADER },
+  };
+  if (body !== undefined) {
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+
   if (resp.status === 401) {
-    resp = await exec(true);
+    sessionExpired();
   }
 
   if (!resp.ok) {

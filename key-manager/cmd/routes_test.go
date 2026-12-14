@@ -61,3 +61,19 @@ func TestLimitsRoutesOnlyWhenEnabled(t *testing.T) {
 		t.Errorf("/healthz: %d", rec.Code)
 	}
 }
+
+// TestUnknownAPIPathIsNotTheApp: with the web app served at "/", an /api/
+// path no route serves still answers 404, not the app's index.html.
+func TestUnknownAPIPathIsNotTheApp(t *testing.T) {
+	mux := newMux(api.NewHandler(nil, nil, discardLogger()), nil)
+	mux.Handle("/", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("app"))
+	}))
+	for path, want := range map[string]int{"/api/nope": http.StatusNotFound, "/api/limits/me": http.StatusNotFound, "/models": http.StatusOK} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != want {
+			t.Errorf("%s: status %d, want %d", path, rec.Code, want)
+		}
+	}
+}

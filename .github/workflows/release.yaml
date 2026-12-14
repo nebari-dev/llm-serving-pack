@@ -23,7 +23,6 @@ jobs:
       tag-paths: |
         operator.image.tag
         keyManager.image.tag
-        frontend.image.tag
         modelDownloader.image.tag
         openmeter.setup.image.tag
         openmeter.console.image.tag

@@ -5,6 +5,10 @@
 # renders the chart with this file and nothing else, so its output is the
 # "default render". Set only what the chart requires here: anything more
 # hides a change to a default.
+# frontend.keycloak.url is required only by the chart before the key manager
+# moved to gateway sign-in (#222), which the base render of
+# diff-default-render.sh may still be; this chart ignores it. Drop it once the
+# base no longer needs it.
 frontend:
   keycloak:
     url: "https://keycloak.example.com"

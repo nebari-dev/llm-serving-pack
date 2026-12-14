@@ -2,8 +2,7 @@ import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 import { ChevronDown, LogOut, Monitor, Moon, Sun } from "lucide-react";
 import type { ReactNode } from "react";
 import { getAppConfig } from "@/app/config";
-import { signOut } from "@/auth/keycloak";
-import { useUser } from "@/auth/user";
+import { signOut } from "@/auth/session";
 import { Avatar, AvatarFallback } from "@/components/Avatar";
 import {
   DropdownMenu,
@@ -16,14 +15,16 @@ import {
 import { MenuBarActions, MenuBarBrand, NavigationMenu } from "@/components/ui/navigation-menu";
 import { useTheme } from "@/hooks/theme-provider";
 import { isThemeMode, type ThemeMode } from "@/hooks/use-theme-preference";
+import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { userInitials } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export function Topbar() {
-  const { user } = useUser();
+  // The signed-in person, as the API sees them (GET /api/me).
+  const { data: user } = useCurrentUser();
   const { themeMode, isDarkMode, setThemeMode } = useTheme();
 
-  const displayName = user?.name || user?.email || "Account";
+  const displayName = user?.name || user?.username || user?.email || "Account";
 
   // Branded logos from /config.json (frontend.branding.logoUrl / logoUrlDark),
   // falling back to the built-in Nebari logos. Dark mode prefers the dark logo,

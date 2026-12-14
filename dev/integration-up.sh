@@ -252,7 +252,7 @@ mkdir -p "$WORK/collector"
 # tags (x-llm-usage-*) and the meters' tag dimensions can be checked here.
 $HELM template dev ../charts/nebari-llm-serving -n "$NS" -s templates/usage-collector.yaml \
   --set fullnameOverride=llm-operator --set global.namespace="$NS" --set platform.baseDomain=local \
-  --set auth.oidc.issuerURL=unused --set keyManager.nebariApp.enabled=false --set frontend.enabled=false \
+  --set auth.oidc.issuerURL=unused --set keyManager.nebariApp.enabled=false --set keyManager.oidc.clientID=unused \
   --set usage.enabled=true --set usage.openmeter.url="$OPENMETER_URL" \
   --set-json 'auth.trustedClients=[{"clientId":"nebari-frontend-spa","audience":"account"}]' \
   --set usage.collector.networkPolicy.enabled=false > "$WORK/collector/collector.yaml"
@@ -276,7 +276,7 @@ if [[ "$WITH_OPENMETER" == 1 ]]; then
   # collector and key-manager in the operator namespace, from the chart's template.
   $HELM template "$OM_RELEASE" ../charts/nebari-llm-serving -n "$OM_NS" -s templates/openmeter-networkpolicy.yaml \
     --set fullnameOverride=llm-operator --set global.namespace="$NS" --set platform.baseDomain=local \
-    --set auth.oidc.issuerURL=unused --set keyManager.nebariApp.enabled=false --set frontend.enabled=false \
+    --set auth.oidc.issuerURL=unused --set keyManager.nebariApp.enabled=false --set keyManager.oidc.clientID=unused \
     --set usage.enabled=true --set openmeter.enabled=true --set openmeter.namespace="$OM_NS" \
     --set openmeter.setup.image.tag=dev --set openmeter.console.image.tag=dev --set openmeter.console.enabled=false \
     | $KUBECTL apply -f - >/dev/null
@@ -309,7 +309,7 @@ for t in deployment service pdb serviceaccount role rolebinding networkpolicy ex
 done
 $HELM template dev ../charts/nebari-llm-serving -n "$NS" "${CHECKER_TEMPLATES[@]}" \
   --set fullnameOverride=llm-operator --set global.namespace="$NS" --set platform.baseDomain=local \
-  --set auth.oidc.issuerURL=unused --set keyManager.nebariApp.enabled=false --set frontend.enabled=false \
+  --set auth.oidc.issuerURL=unused --set keyManager.nebariApp.enabled=false --set keyManager.oidc.clientID=unused \
   --set usage.enabled=true --set usage.openmeter.url="$OPENMETER_URL" --set limits.enabled=true \
   --set limits.checker.image.repository=limit-checker --set limits.checker.image.tag=dev \
   --set limits.checker.image.pullPolicy=IfNotPresent --set limits.checker.logLevel=debug \

@@ -4,7 +4,6 @@ import { type AppConfig, applyAppConfig, safeCssValue } from "./config";
 
 function baseConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
-    keycloak: { url: "http://localhost:8180", realm: "nebari", clientId: "spa" },
     ...overrides,
   };
 }
@@ -130,7 +129,6 @@ describe("loadAppConfig URL sanitisation", () => {
 
   it("keeps http(s) and root-relative logo/favicon URLs", async () => {
     const cfg = await loadWith({
-      keycloak: { url: "u", realm: "r", clientId: "c" },
       logoUrl: "https://cdn.example.com/logo.svg",
       logoUrlDark: "/nebari-logo_dark.svg",
       faviconUrl: "http://example.com/favicon.ico",
@@ -142,7 +140,6 @@ describe("loadAppConfig URL sanitisation", () => {
 
   it("drops javascript:, data:text/html, non-base64 data:image, and malformed URLs", async () => {
     const cfg = await loadWith({
-      keycloak: { url: "u", realm: "r", clientId: "c" },
       logoUrl: "javascript:alert(1)",
       logoUrlDark: "not a url",
       faviconUrl: "data:image/svg+xml,<svg/>",
@@ -152,7 +149,6 @@ describe("loadAppConfig URL sanitisation", () => {
     expect(cfg.faviconUrl).toBeUndefined();
 
     const cfg2 = await loadWith({
-      keycloak: { url: "u", realm: "r", clientId: "c" },
       logoUrl: "data:text/html;base64,PGgxPmhpPC9oMT4=",
       logoUrlDark: "data:application/octet-stream;base64,AAAA",
     });
@@ -162,7 +158,6 @@ describe("loadAppConfig URL sanitisation", () => {
 
   it("keeps base64-encoded data: image URIs from the allow-list", async () => {
     const cfg = await loadWith({
-      keycloak: { url: "u", realm: "r", clientId: "c" },
       logoUrl: "data:image/png;base64,iVBORw0KGgo=",
       faviconUrl: "data:image/svg+xml;base64,PHN2Zy8+",
     });

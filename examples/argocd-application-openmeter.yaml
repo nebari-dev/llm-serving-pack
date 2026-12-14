@@ -64,11 +64,6 @@ spec:
             issuerURL: "https://keycloak.your-cluster.example.com/realms/nebari"
             groupsClaim: groups
 
-        frontend:
-          keycloak:
-            url: "https://keycloak.your-cluster.example.com"
-            realm: nebari
-
         keyManager:
           nebariApp:
             enabled: true

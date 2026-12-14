@@ -43,7 +43,6 @@ function calls(fn: ReturnType<typeof stub>, method: string) {
 
 function configure(groups: string[] | undefined) {
   vi.spyOn(appConfig, "getAppConfig").mockReturnValue({
-    keycloak: { url: "", realm: "", clientId: "" },
     limitsAdminGroups: groups,
   });
 }
@@ -72,7 +71,6 @@ describe("LimitsAdmin", () => {
     ["a longer group is not a match", ["/org/limits-admins-x"], ["/org/limits-admins"], false],
   ])("matches admin groups across forms: %s", async (_name, groups, config, shown) => {
     vi.spyOn(appConfig, "getAppConfig").mockReturnValue({
-      keycloak: { url: "", realm: "", clientId: "" },
       limitsAdminGroups: config,
     });
     stub({

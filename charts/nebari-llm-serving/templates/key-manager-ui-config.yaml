@@ -1,0 +1,28 @@
+{{- if .Values.keyManager.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nebari-llm-serving.fullname" . }}-key-manager-ui
+  namespace: {{ include "nebari-llm-serving.operatorNamespace" . }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+    app.kubernetes.io/component: key-manager
+data:
+  # Served by the key manager at /config.json (LLM_UI_CONFIG_FILE). The web
+  # app fetches it at startup, so branding changes without rebuilding the
+  # image. Branding fields are rendered as-is (empty strings and maps by
+  # default) and the app falls back to the built-in Nebari defaults per field,
+  # so an unbranded install is unchanged. There are no sign-in settings here:
+  # the gateway signs people in before the app loads.
+  config.json: |
+    {
+      "title":       {{ .Values.frontend.title | quote }},
+      "logoUrl":     {{ .Values.frontend.branding.logoUrl | quote }},
+      "logoUrlDark": {{ .Values.frontend.branding.logoUrlDark | quote }},
+      "faviconUrl":  {{ .Values.frontend.branding.faviconUrl | quote }},
+      {{- if .Values.limits.enabled }}
+      "limitsAdminGroups": {{ .Values.limits.adminGroups | default (list "llm-usage-admins") | toJson }},
+      {{- end }}
+      "theme":       {{ .Values.frontend.branding.theme | toJson }}
+    }
+{{- end }}

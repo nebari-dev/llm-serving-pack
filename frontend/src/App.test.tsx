@@ -70,7 +70,6 @@ describe("App", () => {
 
     function configure(limitsAdminGroups: string[] | undefined) {
       vi.spyOn(appConfig, "getAppConfig").mockReturnValue({
-        keycloak: { url: "", realm: "", clientId: "" },
         limitsAdminGroups,
       });
     }

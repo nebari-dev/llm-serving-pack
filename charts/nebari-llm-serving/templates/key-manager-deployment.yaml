@@ -13,6 +13,11 @@ spec:
       app: {{ include "nebari-llm-serving.fullname" . }}-key-manager
   template:
     metadata:
+      annotations:
+        # Roll the pod when the rendered config.json changes: the file in a
+        # mounted ConfigMap updates in place, but this keeps a branding change
+        # visible at once and in step with the rest of the rollout.
+        checksum/ui-config: {{ include (print $.Template.BasePath "/key-manager-ui-config.yaml") . | sha256sum }}
       labels:
         app: {{ include "nebari-llm-serving.fullname" . }}-key-manager
         {{- include "nebari-llm-serving.selectorLabels" . | nindent 8 }}
@@ -49,6 +54,10 @@ spec:
               value: {{ .Values.auth.oidc.groupsClaimForm | quote }}
             - name: LLM_LISTEN_ADDR
               value: ":8080"
+            # The chart's config.json (branding), served at /config.json. The
+            # image sets LLM_UI_DIR to the built web app.
+            - name: LLM_UI_CONFIG_FILE
+              value: /etc/key-manager-ui/config.json
             {{- if or .Values.usage.enabled .Values.limits.enabled }}
             # Each person's current groups and username, recorded from the
             # tokens the key manager sees (contract P17), in its own namespace.
@@ -68,28 +77,44 @@ spec:
               value: {{ printf "%s-limits" (include "nebari-llm-serving.fullname" .) | quote }}
             {{- end }}
             {{- if not .Values.keyManager.devMode.enabled }}
-            # Model B: the key-manager validates the SPA's bearer token against
-            # Keycloak's JWKS. LLM_KEYCLOAK_URL is the URL used to fetch JWKS
-            # (defaults to the SPA's external Keycloak URL; override with an
-            # in-cluster URL to skip the round-trip through the gateway).
-            # LLM_KEYCLOAK_ISSUER_URL is the URL embedded in tokens as `iss`.
-            - name: LLM_KEYCLOAK_URL
-              value: {{ .Values.keyManager.keycloak.url | default .Values.frontend.keycloak.url | quote }}
-            - name: LLM_KEYCLOAK_REALM
-              value: {{ .Values.keyManager.keycloak.realm | default .Values.frontend.keycloak.realm | quote }}
-            - name: LLM_KEYCLOAK_ISSUER_URL
-              value: {{ .Values.keyManager.keycloak.issuerURL | default .Values.frontend.keycloak.url | quote }}
-            {{- if .Values.keyManager.keycloak.pinClientAudience }}
-            # Opt-in hardening: pin the token's `azp` to the SPA client ID so a
-            # token minted for another client in the (shared) nebari realm is
-            # rejected. Derived from the same client ID the SPA logs in with, so
-            # the two always agree.
-            - name: LLM_KEYCLOAK_SPA_CLIENT_ID
-              value: {{ .Values.frontend.keycloak.clientId | default (printf "%s-%s-key-manager-spa" (include "nebari-llm-serving.operatorNamespace" .) (include "nebari-llm-serving.fullname" .)) | quote }}
+            # Gateway sign-in: the gateway signs people in with the
+            # NebariApp's client and forwards their access token, which the
+            # key manager checks. The issuer is the one the operator reads
+            # (auth.oidc); the client is the one the Nebari operator
+            # provisions for the NebariApp, from the Secret it writes.
+            {{- if .Values.auth.oidc.issuerURL }}
+            - name: LLM_OIDC_ISSUER_URL
+              value: {{ .Values.auth.oidc.issuerURL | quote }}
+            {{- else }}
+            - name: LLM_OIDC_ISSUER_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.oidc.existingSecret | default (printf "%s-oidc-client" (include "nebari-llm-serving.keyManagerNebariAppName" .)) }}
+                  key: issuer-url
+            {{- end }}
+            {{- if .Values.keyManager.oidc.clientID }}
+            - name: LLM_OIDC_CLIENT_ID
+              value: {{ .Values.keyManager.oidc.clientID | quote }}
+            {{- else if .Values.keyManager.nebariApp.enabled }}
+            - name: LLM_OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ printf "%s-oidc-client" (include "nebari-llm-serving.keyManagerNebariAppName" .) }}
+                  key: client-id
+            {{- else }}
+            {{- fail "the key manager shows each person their own keys, so it needs sign-in: keep keyManager.nebariApp.enabled (its gateway sign-in provides the client), or set keyManager.oidc.clientID to the client callers' tokens are issued to; on a dev cluster, keyManager.devMode.enabled" }}
+            {{- end }}
+            {{- with .Values.auth.oidc.jwksURL }}
+            # The issuer's signing keys from here instead of the discovery
+            # document, such as an in-cluster Keycloak behind a private CA.
+            - name: LLM_OIDC_KEYS_URL
+              value: {{ . | quote }}
             {{- end }}
             {{- with .Values.auth.trustedClients }}
             # Further clients (auth.trustedClients) whose tokens are accepted, by
             # azp and aud together, on the model list and limits routes only.
+            # They call the in-cluster Service with their own token: the
+            # gateway's sign-in is for people in a browser.
             - name: LLM_TRUSTED_CLIENTS
               value: {{ . | toJson | quote }}
             {{- end }}
@@ -132,7 +157,8 @@ spec:
             {{- if .Values.keyManager.devMode.enabled }}
             # Dev mode: bypasses auth and injects a fixed identity so the UI
             # works on a local cluster with no Keycloak. Never enable in a real
-            # deployment. See nebari-dev/llm-serving-pack#114.
+            # deployment. See nebari-dev/llm-serving-pack#114. The key manager
+            # refuses it beside an issuer, so no LLM_OIDC_* is set here.
             - name: LLM_DEV_MODE
               value: "true"
             - name: LLM_DEV_USER
@@ -171,4 +197,12 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
+          volumeMounts:
+            - name: ui-config
+              mountPath: /etc/key-manager-ui
+              readOnly: true
+      volumes:
+        - name: ui-config
+          configMap:
+            name: {{ include "nebari-llm-serving.fullname" . }}-key-manager-ui
 {{- end }}

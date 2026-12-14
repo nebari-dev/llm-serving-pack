@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { sessionExpired } from "@/auth/session";
+
 import { ApiError, api } from "./api";
+
+vi.mock("@/auth/session", () => ({ sessionExpired: vi.fn() }));
 
 function mockFetch(response: Partial<Response> & { jsonBody?: unknown; textBody?: string }) {
   const resp = {
@@ -14,6 +18,7 @@ function mockFetch(response: Partial<Response> & { jsonBody?: unknown; textBody?
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.clearAllMocks();
 });
 
 describe("api", () => {
@@ -35,7 +40,7 @@ describe("api", () => {
     });
   });
 
-  it("serializes the request body as JSON and attaches a bearer token", async () => {
+  it("serializes the body as JSON and sends the session cookie, not a token", async () => {
     const fetchMock = mockFetch({ jsonBody: {} });
     vi.stubGlobal("fetch", fetchMock);
     await api.post("/api/x", { a: 1 });
@@ -44,30 +49,24 @@ describe("api", () => {
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({ a: 1 }),
-        headers: expect.objectContaining({ Authorization: "Bearer test-token" }),
+        credentials: "same-origin",
+        headers: expect.objectContaining({ "X-Requested-With": "XMLHttpRequest" }),
       }),
     );
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.headers).not.toHaveProperty("Authorization");
   });
 
-  it("retries once on a 401", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 401,
-        json: async () => ({}),
-        text: async () => "",
-      } as unknown as Response)
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        json: async () => ({ ok: true }),
-        text: async () => "",
-      } as unknown as Response);
-    vi.stubGlobal("fetch", fetchMock);
+  it("hands a 401 back to the gateway's sign-in and still throws", async () => {
+    vi.stubGlobal("fetch", mockFetch({ ok: false, status: 401, textBody: "unauthorized" }));
+    await expect(api.get("/api/x")).rejects.toMatchObject({ status: 401 });
+    expect(sessionExpired).toHaveBeenCalledOnce();
+  });
 
-    await expect(api.get("/api/x")).resolves.toEqual({ ok: true });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+  it("does not treat a 403 as an ended session", async () => {
+    vi.stubGlobal("fetch", mockFetch({ ok: false, status: 403, textBody: "forbidden" }));
+    await expect(api.get("/api/x")).rejects.toMatchObject({ status: 403 });
+    expect(sessionExpired).not.toHaveBeenCalled();
   });
 
   it("exposes ApiError as an Error subclass", () => {

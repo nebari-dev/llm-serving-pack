@@ -83,17 +83,11 @@ spec:
               issuerURL: "https://keycloak.your-cluster.example.com/realms/nebari"
               groupsClaim: groups
 
-          frontend:
-            keycloak:
-              # The Keycloak the key-manager UI signs in with, as the
-              # browser reaches it.
-              url: "https://keycloak.your-cluster.example.com"
-              realm: nebari
-
           keyManager:
             enabled: true
             # nebariApp exposes the key-manager UI through the nebari-operator
-            # (HTTPRoute + TLS + Keycloak client + landing-page tile).
+            # (HTTPRoute + TLS + Keycloak client + gateway sign-in +
+            # landing-page tile).
             nebariApp:
               enabled: true
               hostname: "llm-keys.your-cluster.example.com"

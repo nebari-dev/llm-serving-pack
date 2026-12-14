@@ -58,16 +58,16 @@ var ErrNotReady = errors.New("jwt validator: initial JWKS fetch not yet complete
 var ErrKeysUnavailable = errors.New("jwt validator: signing keys cannot be fetched")
 
 // clockLeeway is the tolerance applied when validating the "exp" claim. A few
-// seconds may elapse between the SPA minting the token and the request reaching
-// the key-manager through nginx; without leeway, small clock drift causes
+// seconds may elapse between Keycloak minting the token and the request reaching
+// the service through the gateway; without leeway, small clock drift causes
 // spurious "token expired" errors. 30s is generous but still provides real
 // expiry protection (Keycloak's default access-token lifetime is 5 minutes).
 const clockLeeway = 30 * time.Second
 
 // unknownKIDCooldown is the minimum interval between JWKS refreshes triggered by
 // a token bearing an unrecognized `kid`. It exists purely to cap outbound load
-// on Keycloak: because the gateway runs enforceAtGateway:false and nginx
-// forwards Authorization as-is, an unauthenticated caller can send forged tokens
+// on Keycloak: a caller that reaches a service's in-cluster Service directly,
+// past the gateway's sign-in, can send forged tokens
 // with arbitrary `kid`s (this code runs *before* signature verification), and
 // each cache miss would otherwise fan out into a 10s HTTP GET to Keycloak's
 // /certs. singleflight collapses concurrent misses into one in-flight fetch, and

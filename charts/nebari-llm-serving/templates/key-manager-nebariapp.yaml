@@ -1,7 +1,4 @@
 {{- if and .Values.keyManager.enabled .Values.keyManager.nebariApp.enabled }}
-{{- if not .Values.frontend.enabled }}
-{{- fail "keyManager.nebariApp.enabled=true requires frontend.enabled=true: the NebariApp (and its landing-page healthcheck on /) targets the -frontend Service, which is only rendered when frontend.enabled=true. For an API-only install, set keyManager.nebariApp.enabled=false." }}
-{{- end }}
 apiVersion: reconcilers.nebari.dev/v1
 kind: NebariApp
 metadata:
@@ -12,12 +9,11 @@ metadata:
 spec:
   hostname: {{ required "keyManager.nebariApp.hostname is required when keyManager.nebariApp.enabled=true" .Values.keyManager.nebariApp.hostname | quote }}
   gateway: {{ .Values.keyManager.nebariApp.gateway | quote }}
-  # The NebariApp targets the frontend nginx Service, which serves the React SPA
-  # and reverse-proxies /api/* to the key-manager over cluster DNS. The
-  # key-manager Service is never exposed through the gateway.
+  # The key manager serves the web app and its API on one port, behind the
+  # gateway's sign-in.
   service:
-    name: {{ include "nebari-llm-serving.fullname" . }}-frontend
-    port: {{ .Values.frontend.service.port }}
+    name: {{ include "nebari-llm-serving.fullname" . }}-key-manager
+    port: 8080
   {{- with .Values.keyManager.nebariApp.routing }}
   # routing is passed through verbatim from values so consumers can set
   # routes / publicRoutes / tls / annotations without further chart edits.
@@ -27,16 +23,24 @@ spec:
   routing:
     {{- toYaml . | nindent 4 }}
   {{- end }}
-  # Model B (SPA-managed Keycloak): auth is performed client-side by keycloak-js
-  # (PKCE/S256) in the browser and validated in-process by the key-manager
-  # against Keycloak's JWKS. enforceAtGateway stays false, so the operator
-  # provisions the public SPA client but emits no gateway SecurityPolicy.
+  # Gateway sign-in, the same pattern as every Nebari UI: the gateway sends
+  # the browser to Keycloak, holds the session in a cookie, and forwards the
+  # person's access token to the key manager, which checks it (issuer and the
+  # client the operator provisions here) and reads the groups from it.
   auth:
     enabled: true
     # Hardcoded to keycloak: the key-manager only validates Keycloak-minted
     # tokens today. generic-oidc support is tracked in nebari-dev/#61.
     provider: keycloak
-    enforceAtGateway: false
+    provisionClient: true
+    enforceAtGateway: true
+    forwardAccessToken: true
+    # The web app sends this header on its API calls. A call whose session
+    # has ended then gets 401 instead of a redirect to Keycloak, which fetch
+    # cannot follow, and the app reloads the page to sign in again.
+    denyRedirect:
+      - name: X-Requested-With
+        value: XMLHttpRequest
     scopes:
       {{- toYaml .Values.keyManager.nebariApp.auth.scopes | nindent 6 }}
     # The groups mapper ensures access tokens carry group claims so the
@@ -57,19 +61,6 @@ spec:
             id.token.claim: "true"
             access.token.claim: "true"
             userinfo.token.claim: "true"
-    # Public Keycloak client for the React SPA (PKCE, no secret). The client the
-    # operator provisions here must match the client the SPA presents
-    # (frontend.keycloak.clientId, rendered into config.json) and the one the
-    # key-manager pins `azp` to. To keep those from drifting, the client ID
-    # defaults to frontend.keycloak.clientId; spaClientId is only an explicit
-    # override on top of that. When both are empty no clientId is emitted and the
-    # operator generates the <namespace>-<nebariapp-name>-spa convention - which is
-    # also what config.json and the azp default fall back to, so they still agree.
-    spaClient:
-      enabled: true
-      {{- with (.Values.keyManager.nebariApp.auth.spaClientId | default .Values.frontend.keycloak.clientId) }}
-      clientId: {{ . | quote }}
-      {{- end }}
   {{- with .Values.keyManager.nebariApp.landingPage }}
   landingPage:
     enabled: {{ .enabled }}

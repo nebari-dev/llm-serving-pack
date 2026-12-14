@@ -1,9 +1,4 @@
 {
-  "keycloak": {
-    "url": "http://localhost:8180",
-    "realm": "nebari",
-    "clientId": "nebari-frontend-spa"
-  },
   "title": "",
   "logoUrl": "",
   "logoUrlDark": "",

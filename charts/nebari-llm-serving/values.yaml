@@ -72,7 +72,8 @@ auth:
     existingSecret: ""
     # jwksURL - the complete URI the gateway fetches the issuer's signing keys
     # (JWKS) from to validate tokens on the internal endpoint and on the PassthroughModel
-    # routes that use the internal gateway's JWT policy. Empty (default)
+    # routes that use the internal gateway's JWT policy, and the key manager
+    # fetches them from to check the tokens it is sent. Empty (default)
     # derives it from the issuer: "<issuer>/protocol/openid-connect/certs".
     # Set it when the Keycloak certificate is signed by a private CA that pods
     # do not trust, to the in-cluster Keycloak's certs URL, for example
@@ -99,10 +100,10 @@ auth:
   # tags for every other call; the usage is billed the same either way
   # (needs usage.enabled). The key manager accepts such a token on the model
   # list (GET /api/models) and limits routes only, never on /api/keys or
-  # /api/me, but only with keyManager.keycloak.pinClientAudience: true, which
-  # is off by default. With it off the key manager accepts any valid token in
-  # the realm, so the same client can get a token with another aud and call
-  # every route, /api/keys included. Empty (default): no trusted clients, and
+  # /api/me. A trusted client calls the key manager's in-cluster Service
+  # (http://<release>-key-manager.<namespace>:8080) with the person's token;
+  # the gateway's sign-in on the key manager's hostname is for people in a
+  # browser. Empty (default): no trusted clients, and
   # LLM_TRUSTED_CLIENTS is not set on the key manager or the collector.
   # Example:
   #   trustedClients:
@@ -120,7 +121,8 @@ keyManager:
   # UI can run on a local cluster with no Keycloak / gateway OIDC layer. Off by
   # default; never enable it in a real deployment. See
   # nebari-dev/llm-serving-pack#114. Pair it with a direct port-forward to the
-  # key-manager Service so the gateway OIDC enforcement is bypassed too.
+  # key-manager Service so the gateway's sign-in is bypassed too. The key
+  # manager refuses to start with dev mode and an issuer both set.
   # extraEnv - more env entries (Kubernetes EnvVar objects) appended to the
   # key manager's container, for example the standard OTEL_* variables to
   # export its traces over OTLP (it exports nothing without an endpoint).
@@ -141,32 +143,17 @@ keyManager:
     pullPolicy: Always
   auditInterval: 5m
   oidcUserinfoURL: ""
-  # keycloak - how the key-manager validates the SPA's bearer token (Model B).
-  # All three default to frontend.keycloak.* when left empty, so a typical
-  # install only sets frontend.keycloak.{url,realm}. Override here only to point
-  # JWKS fetching at an in-cluster Keycloak URL (faster, avoids the gateway
-  # round-trip) while still validating the external issuer.
-  keycloak:
-    # url - base URL used to fetch JWKS (<url>/realms/<realm>/protocol/openid-connect/certs).
-    url: ""
-    # realm - Keycloak realm the tokens are issued from.
-    realm: ""
-    # issuerURL - the URL embedded in tokens as `iss`; validated exactly.
-    # Defaults to frontend.keycloak.url (the URL the browser talks to).
-    issuerURL: ""
-    # pinClientAudience - when true, the key-manager additionally checks the
-    # token's `azp` (authorized party) claim against the SPA client ID, rejecting
-    # tokens minted for other clients in the realm. The nebari realm is shared
-    # across all Nebari apps, so leaving this false accepts any valid token in the
-    # realm (issuer-only validation). The client ID is derived from
-    # frontend.keycloak.clientId (or the operator convention), so it always
-    # matches the token the SPA actually presents.
-    #
-    # Only meaningful with frontend.enabled=true: the pinned client is the SPA
-    # client the NebariApp provisions, so enabling this on an API-only install
-    # (frontend.enabled=false) pins an `azp` that no token in the realm carries
-    # and every request 401s.
-    pinClientAudience: false
+  # oidc - how the key manager checks who is calling. The gateway signs
+  # people in with the NebariApp's client and forwards their access token;
+  # the key manager checks its issuer (auth.oidc.issuerURL, or the Secret the
+  # Nebari operator writes) and that it was issued to that client. The signing
+  # keys come from the issuer's discovery document, or auth.oidc.jwksURL.
+  oidc:
+    # clientID - the client callers' tokens must be issued to. Leave empty
+    # (the default) with keyManager.nebariApp.enabled: the client is the one
+    # the Nebari operator provisions for the NebariApp. Required when the
+    # NebariApp is off, unless devMode is on.
+    clientID: ""
   # nebariApp - the NebariApp CR that exposes the key-manager UI via the
   # nebari-operator (HTTPRoute, TLS cert, Keycloak client, landing-page tile).
   # Set enabled=false when installing standalone without a Nebari cluster.
@@ -190,23 +177,14 @@ keyManager:
         - pathPrefix: /
           pathType: PathPrefix
     auth:
-      # Model B (SPA-managed Keycloak). The operator provisions a public PKCE
-      # SPA client and (because enforceAtGateway is false in the template) emits
-      # no gateway SecurityPolicy - keycloak-js logs in from the browser and the
-      # key-manager validates the bearer token against Keycloak's JWKS.
+      # Gateway sign-in: the operator provisions a Keycloak client and a
+      # gateway SecurityPolicy that signs people in and forwards their access
+      # token to the key manager (see templates/key-manager-nebariapp.yaml).
       scopes:
         - openid
         - profile
         - email
         - groups
-      # spaClientId - explicit override for the provisioned SPA client ID. Leave
-      # empty (the default) to derive it from frontend.keycloak.clientId so the
-      # provisioned client, the client the SPA presents, and the key-manager's azp
-      # pin can't be set apart; if that is also empty, the operator convention
-      # <namespace>-<nebariapp-name>-spa is used, which config.json and the azp
-      # default also fall back to. Only set this to decouple the provisioned client
-      # from frontend.keycloak.clientId (unusual).
-      spaClientId: ""
     # landingPage controls how the UI appears on the Nebari landing page.
     landingPage:
       enabled: true
@@ -219,13 +197,13 @@ keyManager:
       priority: 100
       # healthCheck - lets the Nebari landing page actively probe the UI so its
       # tile shows Healthy/Unhealthy instead of "Unknown". The landing webapi
-      # probes http://<service>.<namespace>:<port><path>; the NebariApp now
-      # targets the frontend nginx Service, which serves the SPA at "/" (HTTP
-      # 200, unauthenticated), so "/" is the correct probe path. port defaults
-      # to the service port (frontend.service.port) when omitted.
+      # probes http://<service>.<namespace>:<port><path> in the cluster, past
+      # the gateway's sign-in; the NebariApp targets the key-manager Service,
+      # whose /healthz answers 200 without sign-in. port defaults to the
+      # Service port (8080) when omitted.
       healthCheck:
         enabled: true
-        path: /
+        path: /healthz
         intervalSeconds: 30
         timeoutSeconds: 5
 
@@ -401,30 +379,17 @@ limits:
       # network plugin does not enforce NetworkPolicy.
       enabled: true
 
-# frontend - the React SPA served by its own nginx image. nginx serves the
-# static assets, renders /config.json (Keycloak settings) from the values below,
-# and reverse-proxies /api/* to the key-manager Service. This is the Service the
-# NebariApp targets; the key-manager Service is never exposed publicly.
+# frontend - the key manager's web app, which the key manager serves itself
+# behind the gateway's sign-in. These values are rendered into the
+# /config.json it serves (templates/key-manager-ui-config.yaml).
 frontend:
-  # Set enabled=false to skip the frontend (e.g. an API-only test install).
-  enabled: true
-  image:
-    repository: ghcr.io/nebari-dev/llm-serving-pack/frontend
-    # Floating on main; pinned to a build sha at release time (see cicd-and-releasing).
-    tag: "latest"
-    pullPolicy: Always
-  # port nginx listens on. Must be > 1024 - the container runs as non-root
-  # (UID 101) with all capabilities dropped and cannot bind privileged ports.
-  port: 8080
-  service:
-    port: 8080
   # title - optional browser-tab title override rendered into config.json.
   title: ""
-  # branding - rendered into /config.json at deploy time and applied by the SPA
-  # before it mounts. Leave everything empty to use the built-in Nebari defaults
-  # (no visual change from an unbranded install). Outside Kubernetes the same
-  # fields resolve from a local config.json or BRANDING_* env vars - see the
-  # Configuration docs and frontend/docker-entrypoint.sh.
+  # branding - rendered into /config.json at deploy time and applied by the
+  # web app before it mounts. Leave everything empty to use the built-in
+  # Nebari defaults (no visual change from an unbranded install). Outside
+  # Kubernetes, point the key manager's LLM_UI_CONFIG_FILE at a config.json
+  # with the same fields - see the Configuration docs.
   branding:
     # URL to a custom logo shown in the header. Leave empty for the built-in
     # Nebari logo. May be an absolute http(s) URL or a root-relative path.
@@ -458,17 +423,6 @@ frontend:
     theme:
       light: {}
       dark: {}
-  # keycloak - connection settings rendered into /config.json at deploy time and
-  # fetched by the SPA at startup, so the image needs no build-time config.
-  keycloak:
-    # url - full external Keycloak base URL the browser talks to (Keycloak 17+
-    # does not use /auth as a context root). Required when frontend.enabled=true.
-    # e.g. https://keycloak.your-cluster.example.com
-    url: ""
-    realm: nebari
-    # clientId - the public PKCE SPA client ID. Leave empty to use the operator
-    # convention <namespace>-<nebariapp-name>-spa (matches the provisioned client).
-    clientId: ""
 
 operator:
   image:

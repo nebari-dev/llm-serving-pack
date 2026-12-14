@@ -1,15 +1,12 @@
 // Runtime configuration loaded from /config.json at startup. The file is
-// rendered by the Helm chart (values.yaml → frontend.keycloak.* and
-// frontend.branding.*) and mounted into the nginx container, so realm/clientId
-// and branding change without a rebuild.
+// rendered by the Helm chart (values.yaml → frontend.title, frontend.branding.*
+// and limits.adminGroups) and mounted into the key manager, which serves it at
+// /config.json, so branding changes without a rebuild.
 //
-// Outside Kubernetes the same /config.json is served statically (the copy baked
-// into the image, a file mounted over it, or one generated at container start
-// from BRANDING_* env vars — see frontend/docker-entrypoint.sh). Branding
-// resolves per field with this precedence:
-//   chart-rendered config.json → local config.json file → BRANDING_* env vars
-//   → built-in Nebari defaults (index.html title/favicon, bundled logos,
-//   index.css theme tokens).
+// Outside Kubernetes the key manager serves the file LLM_UI_CONFIG_FILE names,
+// or, unset, the copy built into the app (public/config.json). Branding
+// resolves per field: config.json, then the built-in Nebari defaults
+// (index.html title/favicon, bundled logos, index.css theme tokens).
 //
 // Call loadAppConfig() once before the app renders (see main.tsx), then
 // applyAppConfig() to apply branding ahead of the first paint; afterwards use
@@ -67,7 +64,6 @@ export type Branding = {
 };
 
 export type AppConfig = {
-  keycloak: { url: string; realm: string; clientId: string };
   /** Optional page-title override shown in the browser tab. */
   title?: string;
   /**

@@ -1,22 +1,36 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { THEME_STORAGE_KEY } from "@/app/theme";
-import { signOut } from "@/auth/keycloak";
+import { signOut } from "@/auth/session";
 import { renderWithProviders } from "@/test/render";
 
 import { Topbar } from "./Topbar";
 
-// Keep the real initKeycloak/getKeycloakInstance (the test setup's fake
-// session drives useUser), but stub signOut so clicking the menu item does not
-// try a real logout redirect.
-vi.mock("@/auth/keycloak", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/auth/keycloak")>();
-  return { ...actual, signOut: vi.fn() };
+// Stub signOut so clicking the menu item does not navigate to the gateway's
+// /logout.
+vi.mock("@/auth/session", () => ({ signOut: vi.fn(), sessionExpired: vi.fn() }));
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        username: "test",
+        name: "Test User",
+        email: "test@example.com",
+        groups: [],
+      }),
+      text: async () => "",
+    })),
+  );
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
   localStorage.clear();
   document.documentElement.classList.remove("dark");
@@ -30,10 +44,10 @@ describe("Topbar", () => {
     expect(brand).toHaveAttribute("href", "/");
   });
 
-  it("shows the signed-in user's name", () => {
+  it("shows the signed-in user's name from /api/me", async () => {
     renderWithProviders(<Topbar />);
 
-    expect(screen.getByText("Test User")).toBeInTheDocument();
+    expect(await screen.findByText("Test User")).toBeInTheDocument();
   });
 
   it("selects a theme mode from the profile menu", async () => {

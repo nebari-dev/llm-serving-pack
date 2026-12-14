@@ -28,6 +28,7 @@ import (
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/limits"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/ui"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
 	"github.com/nebari-dev/llm-serving-pack/shared/spend"
@@ -44,26 +45,18 @@ func main() {
 	auditIntervalStr := getEnvOrDefault("LLM_AUDIT_INTERVAL", "5m")
 	oidcUserinfoURL := os.Getenv("LLM_OIDC_USERINFO_URL") // optional
 	listenAddr := getEnvOrDefault("LLM_LISTEN_ADDR", ":8080")
-	devMode := strings.EqualFold(os.Getenv("LLM_DEV_MODE"), "true")
 	devUser := getEnvOrDefault("LLM_DEV_USER", "dev")
 	devGroups := splitAndTrim(getEnvOrDefault("LLM_DEV_GROUPS", "llm"))
-	// Model B (SPA-managed Keycloak): the key-manager verifies bearer tokens
-	// against the realm's JWKS. keycloakURL is the internal cluster URL used to
-	// fetch JWKS; keycloakIssuerURL (optional) is the external URL embedded in
-	// tokens as `iss` and defaults to keycloakURL when unset.
-	keycloakURL := os.Getenv("LLM_KEYCLOAK_URL")
-	keycloakRealm := getEnvOrDefault("LLM_KEYCLOAK_REALM", "nebari")
-	keycloakIssuerURL := os.Getenv("LLM_KEYCLOAK_ISSUER_URL")
-	// Optional: pin the accepted token's `azp` to the SPA client ID. The nebari
-	// realm is shared, so leaving this unset accepts any client's token in the
-	// realm; set it to reject tokens minted for other clients.
-	keycloakSPAClientID := os.Getenv("LLM_KEYCLOAK_SPA_CLIENT_ID")
-	// Further clients whose tokens are accepted, by azp and aud together, on
-	// the model list and limits routes only (the chart's auth.trustedClients).
-	trustedClients, err := parseTrustedClients(os.Getenv("LLM_TRUSTED_CLIENTS"))
+	// Gateway sign-in: the gateway signs people in and forwards their access
+	// token, which the key manager checks (authFromEnv). Fails closed.
+	auth, err := authFromEnv(os.Getenv)
 	if err != nil {
-		log.Fatalf("invalid LLM_TRUSTED_CLIENTS: %v", err)
+		log.Fatal(err)
 	}
+	// The built web app (frontend/dist) and the chart's runtime config.json.
+	// Empty LLM_UI_DIR serves the API only.
+	uiDir := os.Getenv("LLM_UI_DIR")
+	uiConfigFile := os.Getenv("LLM_UI_CONFIG_FILE")
 	// The ConfigMap, in the key manager's own namespace, where each person's
 	// current groups and username are recorded (the chart's
 	// <fullname>-identities). Unset: nothing is recorded.
@@ -177,19 +170,24 @@ func main() {
 		logger.Info("audit loop disabled: LLM_OIDC_USERINFO_URL not set")
 	}
 
-	// 8. Set up HTTP mux and routes. The key-manager is API-only; the React UI
-	// is served by a separate nginx image that reverse-proxies /api here.
+	// 8. Set up HTTP mux and routes: the API, and the web app when built in.
 	mux := newMux(handler, limitsHandler)
+	if uiDir != "" {
+		mux.Handle("/", ui.Handler(uiDir, uiConfigFile))
+		logger.Info("serving the web app", "dir", uiDir, "configFile", uiConfigFile)
+	} else {
+		logger.Info("web app not served: LLM_UI_DIR is not set")
+	}
 
 	// Apply auth middleware only to /api/ routes.
 	authConfig := api.AuthConfig{
 		GroupsClaim: groupsClaim,
-		DevMode:     devMode,
+		DevMode:     auth.dev,
 		Logger:      logger,
 		Recorder:    names,
 	}
 	var validator *oidc.Validator
-	if devMode {
+	if auth.dev {
 		authConfig.DevIdentity = api.UserInfo{
 			Username: devUser,
 			Name:     devUser,
@@ -199,33 +197,17 @@ func main() {
 		logger.Warn("LLM_DEV_MODE is enabled: auth is bypassed and a fixed identity is injected; never enable this in a real deployment",
 			"username", devUser, "groups", devGroups)
 	} else {
-		if keycloakURL == "" {
-			log.Fatal("LLM_KEYCLOAK_URL is required unless LLM_DEV_MODE=true")
-		}
-		// Keys come from the in-cluster Keycloak URL; tokens carry the external
-		// one (LLM_KEYCLOAK_ISSUER_URL) as their issuer when the two differ.
-		issuerBase := keycloakIssuerURL
-		if issuerBase == "" {
-			issuerBase = keycloakURL
-		}
-		validator = oidc.New(oidc.Config{
-			KeysURL:  strings.TrimSuffix(keycloakURL, "/") + "/realms/" + keycloakRealm + "/protocol/openid-connect/certs",
-			Issuer:   strings.TrimSuffix(issuerBase, "/") + "/realms/" + keycloakRealm,
-			ClientID: keycloakSPAClientID,
-			Trusted:  trustedClients,
-			Logger:   logger,
-		})
+		cfg := auth.validator
+		cfg.Logger = logger
+		validator = oidc.New(cfg)
 		authConfig.Validator = validator
-		if keycloakSPAClientID == "" {
-			logger.Warn("LLM_KEYCLOAK_SPA_CLIENT_ID not set: accepting tokens from any client in the realm (azp is not pinned)")
-		}
-		logger.Info("bearer-token auth enabled", "keycloakURL", keycloakURL, "realm", keycloakRealm, "azpPinned", keycloakSPAClientID != "", "trustedClients", trustedClients)
+		logger.Info("sign-in: tokens the gateway forwards", "issuer", cfg.Issuer, "clientID", cfg.ClientID, "keysURL", cfg.KeysURL, "trustedClients", cfg.Trusted)
 	}
-	authMW := api.AuthMiddleware(authConfig)
+	apiHandler := api.SameOriginWrites(api.AuthMiddleware(authConfig)(mux))
 
 	finalHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			authMW(mux).ServeHTTP(w, r)
+			apiHandler.ServeHTTP(w, r)
 		} else {
 			mux.ServeHTTP(w, r)
 		}
@@ -269,14 +251,16 @@ func main() {
 }
 
 // newMux registers the key API and, when limitsHandler is not nil (limits
-// enabled), the limits API. With limits off the limits routes answer 404.
-// main serves every /api/ route of it behind api.AuthMiddleware.
+// enabled), the limits API. With limits off the limits routes answer 404, as
+// does any other /api/ path, even when the web app is served at "/". main
+// serves every /api/ route of it behind api.AuthMiddleware.
 func newMux(handler *api.Handler, limitsHandler *limits.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
 	if limitsHandler != nil {
 		limitsHandler.RegisterRoutes(mux)
 	}
+	mux.Handle("/api/", http.NotFoundHandler())
 	return mux
 }
 
