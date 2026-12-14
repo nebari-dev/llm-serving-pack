@@ -431,3 +431,49 @@ func TestWatcher_ModelsListsServedIDs(t *testing.T) {
 		})
 	}
 }
+
+// Readiness is the operator's status copied as is: the phase for both kinds,
+// and the replica counts for an LLMModel.
+func TestWatcher_SyncCopiesReadiness(t *testing.T) {
+	scheme := buildScheme(t)
+
+	ready := makeLLMModel("ready", "default", "org/ready", boolPtr(true), nil)
+	ready.Status.Phase = llmv1alpha1.PhaseReady
+	ready.Status.Replicas = llmv1alpha1.ReplicaStatus{Ready: 2, Desired: 2}
+
+	downloading := makeLLMModel("downloading", "default", "org/downloading", boolPtr(true), nil)
+	downloading.Status.Phase = llmv1alpha1.PhaseDownloading
+	downloading.Status.Replicas = llmv1alpha1.ReplicaStatus{Ready: 0, Desired: 1}
+
+	// Not reconciled yet: no status at all.
+	fresh := makeLLMModel("fresh", "default", "org/fresh", boolPtr(true), nil)
+
+	provider := makePassthroughModel("openrouter", "default", "openrouter.ai", boolPtr(true), nil)
+	provider.Status.Phase = llmv1alpha1.PassthroughPhaseError
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(ready, downloading, fresh, provider).Build()
+
+	w := models.NewWatcher(fakeClient)
+	if err := w.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync error: %v", err)
+	}
+
+	type readiness struct {
+		phase          string
+		ready, desired int32
+	}
+	got := map[string]readiness{}
+	for _, m := range w.ListModels() {
+		got[m.Name] = readiness{m.Phase, m.ReadyReplicas, m.DesiredReplicas}
+	}
+	want := map[string]readiness{
+		"ready":       {"Ready", 2, 2},
+		"downloading": {"Downloading", 0, 1},
+		"fresh":       {"", 0, 0},
+		"openrouter":  {"Error", 0, 0},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("readiness = %+v, want %+v", got, want)
+	}
+}

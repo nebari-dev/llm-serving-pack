@@ -22,6 +22,12 @@ type ModelInfo struct {
 	Passthrough bool     // true when backed by a PassthroughModel CR
 	Provider    string   // provider hostname, set for passthrough entries
 	Models      []string // model ids this entry serves: LLMModel: [spec.model.name]; PassthroughModel: spec.models.declared
+
+	// Readiness, copied from the CR's status as the operator last wrote it.
+	// The key manager does not judge readiness itself.
+	Phase           string // status.phase; "" until the operator's first reconcile
+	ReadyReplicas   int32  // LLMModel: status.replicas.ready; always 0 for a PassthroughModel
+	DesiredReplicas int32  // LLMModel: status.replicas.desired; always 0 for a PassthroughModel
 }
 
 // Watcher watches LLMModel and PassthroughModel CRs and maintains an
@@ -89,6 +95,10 @@ func (w *Watcher) Sync(ctx context.Context) error {
 			Public:    public,
 			Groups:    groups,
 			Models:    []string{m.Spec.Model.Name},
+
+			Phase:           string(m.Status.Phase),
+			ReadyReplicas:   m.Status.Replicas.Ready,
+			DesiredReplicas: m.Status.Replicas.Desired,
 		}
 	}
 
@@ -120,6 +130,7 @@ func (w *Watcher) Sync(ctx context.Context) error {
 			Passthrough: true,
 			Provider:    hostname,
 			Models:      append([]string(nil), pm.Spec.Models.Declared...),
+			Phase:       string(pm.Status.Phase),
 		}
 	}
 

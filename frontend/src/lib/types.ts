@@ -23,13 +23,45 @@ export interface RawModelInfo {
   Provider: string;
   /** Model ids this entry serves: an LLMModel's name, or a PassthroughModel's declared ids. */
   Models?: string[] | null;
+  /** Absent from a key manager older than the readiness fields. */
+  Phase?: string;
+  ReadyReplicas?: number;
+  DesiredReplicas?: number;
 }
+
+/**
+ * The operator's phase for a model. An LLMModel goes through all of them; a
+ * provider (PassthroughModel) is only "Ready" or "Error". "" means the
+ * operator has not reported a status yet.
+ */
+export type ModelPhase =
+  | "Pending"
+  | "Downloading"
+  | "Starting"
+  | "Ready"
+  | "Degraded"
+  | "Error"
+  | "";
 
 /** Normalized model the UI works with. */
 export interface Model {
-  /** LLMModel name — the value POSTed as `modelName` when creating a key. */
+  /** The resource's name: the value POSTed as `modelName` when creating a key. */
   name: string;
   namespace: string;
+  /** Model ids callers put in a request's `model` field. */
+  modelIds: string[];
+  /** True for an external provider (PassthroughModel), false for a model the pack serves. */
+  passthrough: boolean;
+  /** The provider's hostname. Empty for a model the pack serves. */
+  provider: string;
+  /** True when anyone who is signed in may use the model. */
+  public: boolean;
+  /** Groups that may use the model when it is not public. */
+  groups: string[];
+  phase: ModelPhase;
+  /** Replica counts for a model the pack serves. Both are 0 for a provider. */
+  readyReplicas: number;
+  desiredReplicas: number;
 }
 
 /** GET /api/keys */

@@ -108,7 +108,7 @@ All under `/api`, all gated by auth (bypassed in dev mode):
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/me` | Current user identity (username, groups). |
-| GET | `/api/models` | Models the user may mint keys for. |
+| GET | `/api/models` | Models the user may mint keys for, each with its access, the model IDs it serves and its readiness (`Phase`, `ReadyReplicas`, `DesiredReplicas`). |
 | GET | `/api/keys` | The user's existing keys. |
 | POST | `/api/keys` | Mint a key. Body: `{"modelName": "<model>"}`. |
 | DELETE | `/api/keys/{namespace}/{model}/{clientID}` | Revoke a key. |
