@@ -67,6 +67,12 @@ spec:
             - name: LLM_LIMITS_CONFIGMAP
               value: {{ printf "%s-limits" (include "nebari-llm-serving.fullname" .) | quote }}
             {{- end }}
+            {{- with .Values.keyManager.adminGroups }}
+            # Who may call the admin routes, such as GET /api/admin/models.
+            # Unset, the key manager uses llm-usage-admins.
+            - name: LLM_ADMIN_GROUPS
+              value: {{ join "," . | quote }}
+            {{- end }}
             {{- if not .Values.keyManager.devMode.enabled }}
             # Model B: the key-manager validates the SPA's bearer token against
             # Keycloak's JWKS. LLM_KEYCLOAK_URL is the URL used to fetch JWKS

@@ -4,6 +4,7 @@ import {
   ChartNoAxesColumn,
   CircleDollarSign,
   Gauge,
+  HeartPulse,
   KeyRound,
   type LucideIcon,
   SlidersHorizontal,
@@ -27,7 +28,7 @@ type Group = { label?: string; items: Item[] };
 
 /**
  * The left nav. Everyone gets their own pages; the Admin group holds the pages
- * about everyone (usage and limits) and lists only those this person is
+ * about everyone (model health, usage and limits) and lists only those this person is
  * offered, so it is absent for someone offered none.
  */
 export function AppSidebar() {
@@ -35,6 +36,9 @@ export function AppSidebar() {
   const access = useAccess();
 
   const admin: Item[] = [];
+  if (access.modelsAdmin) {
+    admin.push({ to: "/admin/models", label: "Model health", icon: HeartPulse });
+  }
   if (access.usage) {
     admin.push(
       { to: "/usage", label: "Overview", icon: Gauge },

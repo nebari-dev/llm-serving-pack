@@ -6,6 +6,8 @@ export interface CurrentUser {
   name: string;
   email: string;
   groups: string[];
+  /** True when the key manager's admin routes answer this person. Absent from an older key manager. */
+  admin?: boolean;
 }
 
 /**
@@ -128,4 +130,45 @@ export interface LimitsList {
   default: DefaultLimit | null;
   groups: GroupLimit[] | null;
   people: PersonLimit[] | null;
+}
+
+/** One entry of a model's status.conditions, from GET /api/admin/models. */
+export interface ModelCondition {
+  type: string;
+  status: "True" | "False" | "Unknown" | string;
+  reason: string;
+  message: string;
+  /** ISO time of the last change, or null when the operator left it unset. */
+  lastTransitionTime: string | null;
+}
+
+/** Raw entry from GET /api/admin/models (camelCase JSON). */
+export interface RawModelHealth {
+  kind: "LLMModel" | "PassthroughModel" | string;
+  namespace: string;
+  name: string;
+  modelIds: string[] | null;
+  provider: string;
+  public: boolean;
+  groups: string[] | null;
+  phase: string;
+  readyReplicas: number;
+  desiredReplicas: number;
+  modelSize: string;
+  generation: number;
+  observedGeneration: number;
+  createdAt: string | null;
+  /** Newest change first. */
+  conditions: ModelCondition[] | null;
+}
+
+/** A model with its health, for admins. It is a {@link Model}, so the status helpers apply. */
+export interface ModelHealth extends Model {
+  kind: "LLMModel" | "PassthroughModel";
+  modelSize: string;
+  generation: number;
+  observedGeneration: number;
+  createdAt: string | null;
+  /** Newest change first. */
+  conditions: ModelCondition[];
 }

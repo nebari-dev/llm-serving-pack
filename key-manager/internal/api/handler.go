@@ -8,11 +8,15 @@ import (
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
+	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
 // ModelLister provides model listing for the handler.
 type ModelLister interface {
 	FilterModelsForUser(groups []string) []models.ModelInfo
+	// ListModels returns every model, whoever may use it. Only the admin
+	// routes call it.
+	ListModels() []models.ModelInfo
 }
 
 // KeyManager provides key CRUD for the handler.
@@ -28,6 +32,11 @@ type Handler struct {
 	lister  ModelLister
 	secrets KeyManager
 	logger  *slog.Logger
+
+	// admins holds the admin groups in form's normal form. Empty means
+	// nobody is an admin.
+	admins map[string]struct{}
+	form   oidc.GroupForm
 }
 
 // NewHandler creates a Handler with the given model lister and key manager.
@@ -43,6 +52,30 @@ func NewHandler(w ModelLister, s KeyManager, logger *slog.Logger) *Handler {
 	}
 }
 
+// WithAdminGroups sets who may call the admin routes: a person in any of
+// groups, compared in form's normal form, the rule model access uses. With
+// none, every admin route answers 403. It returns h.
+func (h *Handler) WithAdminGroups(groups []string, form oidc.GroupForm) *Handler {
+	h.form = form
+	h.admins = make(map[string]struct{}, len(groups))
+	for _, g := range groups {
+		if n := form.Normalize(g); n != "" {
+			h.admins[n] = struct{}{}
+		}
+	}
+	return h
+}
+
+// isAdmin reports whether user is in one of the admin groups.
+func (h *Handler) isAdmin(user *UserInfo) bool {
+	for _, g := range user.Groups {
+		if _, ok := h.admins[h.form.Normalize(g)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
 // RegisterRoutes registers all API routes on the given mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// /healthz is intentionally outside /api/ so the auth middleware (which only
@@ -53,6 +86,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/keys", h.getKeys)
 	mux.HandleFunc("POST /api/keys", h.createKey)
 	mux.HandleFunc("DELETE /api/keys/{namespace}/{model}/{clientID}", h.deleteKey)
+	mux.HandleFunc("GET /api/admin/models", h.admin(h.getAdminModels))
 }
 
 // healthz is an unauthenticated liveness/readiness probe. It reports only that
@@ -91,6 +125,9 @@ func (h *Handler) getMe(w http.ResponseWriter, r *http.Request) {
 		"name":     user.Name,
 		"email":    user.Email,
 		"groups":   groups,
+		// admin says whether the admin routes answer this person, so the
+		// app offers its admin pages; those routes still check for themselves.
+		"admin": h.isAdmin(user),
 	})
 }
 

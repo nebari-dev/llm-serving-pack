@@ -141,6 +141,11 @@ keyManager:
     pullPolicy: Always
   auditInterval: 5m
   oidcUserinfoURL: ""
+  # adminGroups - who sees the web app's Admin > Models page and may call the
+  # key manager's admin routes (GET /api/admin/models). Compared with the
+  # groups claim the way model access is. Empty means the default,
+  # llm-usage-admins, the group the usage console and limits use.
+  adminGroups: []
   # keycloak - how the key-manager validates the SPA's bearer token (Model B).
   # All three default to frontend.keycloak.* when left empty, so a typical
   # install only sets frontend.keycloak.{url,realm}. Override here only to point

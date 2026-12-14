@@ -31,6 +31,10 @@ func (m *mockModelLister) FilterModelsForUser(groups []string) []models.ModelInf
 	return m.models
 }
 
+func (m *mockModelLister) ListModels() []models.ModelInfo {
+	return m.models
+}
+
 type mockKeyManager struct {
 	keys         []secrets.KeyInfo
 	createResult *secrets.CreateKeyResult

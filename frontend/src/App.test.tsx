@@ -123,7 +123,7 @@ describe("App", () => {
   });
 
   describe("nav and routes", () => {
-    function setup(config: Partial<appConfig.AppConfig>, groups: string[]) {
+    function setup(config: Partial<appConfig.AppConfig>, groups: string[], admin = false) {
       vi.spyOn(appConfig, "getAppConfig").mockReturnValue({
         keycloak: { url: "", realm: "", clientId: "" },
         ...config,
@@ -131,8 +131,11 @@ describe("App", () => {
       const fn = vi.fn((input: string) => {
         if (input.startsWith("/api/me")) {
           return Promise.resolve(
-            jsonResponse({ username: "jane", name: "Jane Doe", email: "jane@x.io", groups }),
+            jsonResponse({ username: "jane", name: "Jane Doe", email: "jane@x.io", groups, admin }),
           );
+        }
+        if (input.startsWith("/api/admin/models")) {
+          return Promise.resolve(jsonResponse({ models: [] }));
         }
         if (input.startsWith("/api/models")) {
           return Promise.resolve(jsonResponse({ models: [] }));
@@ -191,6 +194,27 @@ describe("App", () => {
       const { findByRole } = renderWithProviders(<App />);
       expect(await findByRole("heading", { level: 1, name: "Limits" })).toBeInTheDocument();
       expect(await findByRole("link", { name: "Limits" })).toHaveAttribute("href", "/admin/limits");
+    });
+
+    it("shows Admin > Model health when the key manager says the person is an admin", async () => {
+      setup({}, [], true);
+      window.history.pushState({}, "", "/admin/models");
+      const { findByRole } = renderWithProviders(<App />);
+      expect(await findByRole("heading", { level: 1, name: "Model health" })).toBeInTheDocument();
+      expect(await findByRole("link", { name: "Model health" })).toHaveAttribute(
+        "href",
+        "/admin/models",
+      );
+    });
+
+    it("sends anyone else from Admin > Model health to the home page", async () => {
+      const fn = setup({}, ["/llm-usage-admins"]);
+      window.history.pushState({}, "", "/admin/models");
+      const { findByRole, queryByRole } = renderWithProviders(<App />);
+      await findByRole("heading", { level: 1, name: "Models" });
+      expect(window.location.pathname).toBe("/");
+      expect(queryByRole("link", { name: "Model health" })).not.toBeInTheDocument();
+      expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/admin/"))).toBe(false);
     });
 
     it("sends anyone else from Admin > Limits to the home page", async () => {
