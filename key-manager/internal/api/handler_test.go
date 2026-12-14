@@ -272,6 +272,49 @@ func TestGetModels(t *testing.T) {
 	}
 }
 
+// The model list's field names are a contract (docs/architecture/contracts.md):
+// the web app and other clients read them by name.
+func TestGetModelsFieldNames(t *testing.T) {
+	h := newHandlerWithMocks(
+		&mockModelLister{models: []models.ModelInfo{{
+			Name:            "llama",
+			Namespace:       "llm-serving",
+			ModelName:       "meta/llama",
+			Models:          []string{"meta/llama"},
+			Phase:           "Starting",
+			ReadyReplicas:   1,
+			DesiredReplicas: 2,
+		}}},
+		&mockKeyManager{},
+	)
+	rr := callHandler(t, h, http.MethodGet, "/api/models", nil, testUser)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+
+	var resp struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if len(resp.Models) != 1 {
+		t.Fatalf("model count = %d, want 1", len(resp.Models))
+	}
+	got := resp.Models[0]
+	for _, field := range []string{
+		"Name", "Namespace", "ModelName", "Public", "Groups", "Passthrough",
+		"Provider", "Models", "Phase", "ReadyReplicas", "DesiredReplicas",
+	} {
+		if _, ok := got[field]; !ok {
+			t.Errorf("field %q is missing from the model list", field)
+		}
+	}
+	if got["Phase"] != "Starting" || got["ReadyReplicas"] != float64(1) || got["DesiredReplicas"] != float64(2) {
+		t.Errorf("readiness = %v %v/%v, want Starting 1/2", got["Phase"], got["ReadyReplicas"], got["DesiredReplicas"])
+	}
+}
+
 // --- GET /api/keys tests ---
 
 func TestGetKeys(t *testing.T) {

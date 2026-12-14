@@ -6,6 +6,7 @@ Envoy Gateway's Secret sync, so its 401 is waited for (bounded), as is the
 200 of a fresh key on a fresh model.
 """
 
+import time
 from collections.abc import Callable
 from urllib.parse import urlsplit
 
@@ -20,6 +21,8 @@ from llm_journeys.tokens import token_claims
 
 CONVERGE_TIMEOUT = 240  # see test_models.CONVERGE_TIMEOUT
 MODELS_PATH = "/api/models"
+MODEL_RESYNC_TIMEOUT = 90  # the key manager lists models again every 30 s
+POLL_INTERVAL = 5
 REQUEST_TIMEOUT = 30
 UI_TIMEOUT_MS = 60_000  # the SPA's first render after the login redirect, and the key's creation
 
@@ -89,6 +92,26 @@ def test_valid_bearer_lists_models(target, scratch_user, user_token):
     response = _get_models(target, {"Authorization": f"Bearer {user_token(username, password)}"})
     assert response.status_code == 200
     assert isinstance(response.json()["models"], list)
+
+
+@pytest.mark.feature("F4")
+@pytest.mark.integration
+@pytest.mark.journey
+def test_model_list_reports_readiness(target, scratch_model, scratch_user, user_token):
+    """A model the operator calls Ready is listed as Ready with its replica counts (#383)."""
+    name = scratch_model()["metadata"]["name"]  # the fixture returns once status.phase is Ready
+    keys = _client(target, user_token, scratch_user(groups=[target.llm_group]))
+
+    def readiness() -> tuple | None:
+        for entry in keys.models():
+            if entry["Name"] == name:
+                return entry.get("Phase"), entry.get("ReadyReplicas"), entry.get("DesiredReplicas")
+        return None  # not in the key manager's list yet
+
+    deadline = time.monotonic() + MODEL_RESYNC_TIMEOUT
+    while (seen := readiness()) != ("Ready", 1, 1) and time.monotonic() < deadline:
+        time.sleep(POLL_INTERVAL)
+    assert seen == ("Ready", 1, 1), f"{MODELS_PATH} lists {name} as {seen}, not Ready with 1 of 1 replicas"
 
 
 @pytest.mark.feature("F4")
