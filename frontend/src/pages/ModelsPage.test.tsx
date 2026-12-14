@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 describe("ModelsPage", () => {
-  it("shows a card per model with its ID, status and key count", async () => {
+  it("shows a row per model with its ID, status and key count", async () => {
     stubApi(
       [
         rawModel(),
@@ -37,8 +37,8 @@ describe("ModelsPage", () => {
     );
     renderPage();
 
-    const list = await screen.findByRole("list", { name: "Models" });
-    const [llama, qwen] = within(list).getAllByRole("listitem");
+    const table = await screen.findByRole("table", { name: "Models" });
+    const [, llama, qwen] = within(table).getAllByRole("row");
 
     expect(within(llama).getByRole("link", { name: "llama" })).toHaveAttribute(
       "href",
@@ -70,7 +70,7 @@ describe("ModelsPage", () => {
     );
     renderPage();
 
-    expect(await screen.findByText("External provider: openrouter.ai")).toBeInTheDocument();
+    expect(await screen.findByRole("cell", { name: "openrouter.ai" })).toBeInTheDocument();
     expect(screen.getByText("Any the provider serves")).toBeInTheDocument();
   });
 

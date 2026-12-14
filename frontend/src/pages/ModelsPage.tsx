@@ -1,8 +1,15 @@
 import { Link } from "react-router-dom";
 
 import { ModelStatusBadge } from "@/components/ModelStatusBadge";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { useApiKeys } from "@/hooks/useApiKeys";
 import { useModels } from "@/hooks/useModels";
 import { modelStatus } from "@/lib/modelStatus";
@@ -24,13 +31,11 @@ export function ModelsPage() {
       </header>
 
       {models.isLoading ? (
-        <ul aria-label="Loading models" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div role="status" aria-label="Loading models" className="flex flex-col gap-2">
           {[0, 1, 2].map((i) => (
-            <li key={i}>
-              <Skeleton className="h-36 w-full" />
-            </li>
+            <Skeleton key={i} className="h-10 w-full" />
           ))}
-        </ul>
+        </div>
       ) : models.isError ? (
         <p className="py-6 text-destructive-foreground text-sm">
           Failed to load models:{" "}
@@ -45,13 +50,26 @@ export function ModelsPage() {
           </p>
         </div>
       ) : (
-        <ul aria-label="Models" className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {models.data.map((model) => (
-            <li key={`${model.namespace}/${model.name}`}>
-              <ModelCard model={model} keyCount={keys.data ? countKeys(keys.data, model) : null} />
-            </li>
-          ))}
-        </ul>
+        <Table aria-label="Models">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Model</TableHead>
+              <TableHead>Model ID</TableHead>
+              <TableHead>Served by</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead className="text-right">Your keys</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {models.data.map((model) => (
+              <ModelRow
+                key={`${model.namespace}/${model.name}`}
+                model={model}
+                keyCount={keys.data ? countKeys(keys.data, model) : null}
+              />
+            ))}
+          </TableBody>
+        </Table>
       )}
     </div>
   );
@@ -61,46 +79,38 @@ function countKeys(keys: ApiKey[], model: Model): number {
   return keys.filter((k) => k.namespace === model.namespace && k.modelName === model.name).length;
 }
 
-function ModelCard({ model, keyCount }: { model: Model; keyCount: number | null }) {
+function ModelRow({ model, keyCount }: { model: Model; keyCount: number | null }) {
   const status = modelStatus(model);
   const ids = model.modelIds;
 
-  // The title's link covers the whole card; the card shows its focus ring.
   return (
-    <Card className="relative h-full transition-colors hover:border-border-strong has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-ring">
-      <CardHeader>
-        <CardTitle>
-          <Link
-            to={modelPath(model)}
-            className="underline-offset-2 after:absolute after:inset-0 hover:underline focus-visible:outline-none"
-          >
-            {model.name}
-          </Link>
-        </CardTitle>
-        <CardDescription>
-          {model.passthrough ? `External provider: ${model.provider}` : "Served on this cluster"}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-3">
-        <dl className="flex flex-col gap-1 text-sm">
-          <div className="flex gap-2">
-            <dt className="text-muted-foreground">{ids.length > 1 ? "Model IDs" : "Model ID"}</dt>
-            <dd className="min-w-0 truncate font-mono text-xs leading-5">
-              {ids.length === 0 ? "Any the provider serves" : ids.join(", ")}
-            </dd>
-          </div>
-          <div className="flex gap-2">
-            <dt className="text-muted-foreground">Your keys</dt>
-            <dd>{keyCount === null ? "…" : keyCount === 0 ? "None yet" : keyCount}</dd>
-          </div>
-        </dl>
+    <TableRow>
+      <TableCell className="font-medium">
+        <Link to={modelPath(model)} className="text-primary underline-offset-2 hover:underline">
+          {model.name}
+        </Link>
+      </TableCell>
+      <TableCell className="font-mono text-xs">
+        {ids.length === 0 ? (
+          <span className="font-sans text-muted-foreground text-sm">Any the provider serves</span>
+        ) : (
+          ids.join(", ")
+        )}
+      </TableCell>
+      <TableCell className="text-muted-foreground">
+        {model.passthrough ? model.provider : "This cluster"}
+      </TableCell>
+      <TableCell>
         <div className="flex items-center gap-2">
           <ModelStatusBadge model={model} status={status} />
           {status.detail ? (
             <span className="text-muted-foreground text-xs">{status.detail}</span>
           ) : null}
         </div>
-      </CardContent>
-    </Card>
+      </TableCell>
+      <TableCell className="text-right">
+        {keyCount === null ? "…" : keyCount === 0 ? "None yet" : keyCount}
+      </TableCell>
+    </TableRow>
   );
 }
