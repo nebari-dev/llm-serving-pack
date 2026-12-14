@@ -6,6 +6,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { useAccess } from "@/hooks/useAccess";
 import { KeysPage } from "@/pages/KeysPage";
 import { LimitsPage } from "@/pages/LimitsPage";
+import { ModelDetailPage } from "@/pages/ModelDetailPage";
+import { ModelsPage } from "@/pages/ModelsPage";
 import { UsageBoundary } from "@/pages/UsageUnavailable";
 
 // The usage pages load on first visit, after their catalog: some of their
@@ -33,7 +35,9 @@ export function AppRoutes() {
   return (
     <Routes>
       <Route element={<AppShell />}>
-        <Route index element={<KeysPage />} />
+        <Route index element={<ModelsPage />} />
+        <Route path="models/:namespace/:name" element={<ModelDetailPage />} />
+        <Route path="keys" element={<KeysPage />} />
         {access.limitsAdmin && <Route path="admin/limits" element={<LimitsPage />} />}
         {access.usage && (
           <Route

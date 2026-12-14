@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  Boxes,
   ChartNoAxesColumn,
   CircleDollarSign,
   Gauge,
@@ -46,14 +47,26 @@ export function AppSidebar() {
     admin.push({ to: "/admin/limits", label: "Limits", icon: SlidersHorizontal });
   }
 
-  const groups: Group[] = [{ items: [{ to: "/", label: "API keys", icon: KeyRound }] }];
+  const groups: Group[] = [
+    {
+      items: [
+        { to: "/", label: "Models", icon: Boxes },
+        { to: "/keys", label: "API keys", icon: KeyRound },
+      ],
+    },
+  ];
   if (admin.length > 0) {
     groups.push({ label: "Admin", items: admin });
   }
 
   // "/" and "/usage" are also prefixes of other pages, so they match exactly.
+  // Model detail pages belong to Models.
   const isActive = (to: string) =>
-    to === "/" || to === "/usage" ? pathname === to : pathname.startsWith(to);
+    to === "/"
+      ? pathname === "/" || pathname.startsWith("/models/")
+      : to === "/usage"
+        ? pathname === to
+        : pathname.startsWith(to);
 
   return (
     <Sidebar

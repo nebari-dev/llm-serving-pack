@@ -1,5 +1,5 @@
 import { waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as appConfig from "@/app/config";
 import { renderWithProviders } from "@/test/render";
@@ -31,9 +31,29 @@ describe("App", () => {
       }),
     );
 
-    const { findByRole, getByText } = renderWithProviders(<App />);
-    expect(getByText("LLM API Key Manager", { selector: "h1" })).toBeInTheDocument();
+    const { findByText, getByRole } = renderWithProviders(<App />);
+    expect(getByRole("heading", { level: 1, name: "Models" })).toBeInTheDocument();
+    expect(await findByText("No models are available to you yet.")).toBeInTheDocument();
+  });
+
+  it("serves the keys page at /keys", async () => {
+    window.history.pushState({}, "", "/keys");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        if (input.startsWith("/api/me")) {
+          return Promise.resolve(
+            jsonResponse({ username: "jane", name: "Jane Doe", email: "jane@x.io", groups: [] }),
+          );
+        }
+        return Promise.resolve(jsonResponse({ keys: [] }));
+      }),
+    );
+
+    const { findByRole, getByRole } = renderWithProviders(<App />);
+    expect(getByRole("heading", { level: 1, name: "API keys" })).toBeInTheDocument();
     expect(await findByRole("button", { name: /create new key/i })).toBeInTheDocument();
+    window.history.pushState({}, "", "/");
   });
 
   describe("limit card", () => {
@@ -67,6 +87,15 @@ describe("App", () => {
       vi.stubGlobal("fetch", fn);
       return fn;
     }
+
+    // The limit card is on the keys page.
+    beforeEach(() => {
+      window.history.pushState({}, "", "/keys");
+    });
+
+    afterEach(() => {
+      window.history.pushState({}, "", "/");
+    });
 
     function configure(limitsAdminGroups: string[] | undefined) {
       vi.spyOn(appConfig, "getAppConfig").mockReturnValue({
@@ -144,7 +173,7 @@ describe("App", () => {
       window.history.pushState({}, "", "/usage/spend");
       const { findByRole, queryByRole } = renderWithProviders(<App />);
       // The page is not theirs: they land on the home page.
-      await findByRole("button", { name: /create new key/i });
+      await findByRole("heading", { level: 1, name: "Models" });
       expect(window.location.pathname).toBe("/");
       expect(queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
       expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/v1/"))).toBe(false);
@@ -168,7 +197,7 @@ describe("App", () => {
       setup({ limitsAdminGroups: ["llm-usage-admins"] }, []);
       window.history.pushState({}, "", "/admin/limits");
       const { findByRole, queryByRole } = renderWithProviders(<App />);
-      await findByRole("button", { name: /create new key/i });
+      await findByRole("heading", { level: 1, name: "Models" });
       expect(window.location.pathname).toBe("/");
       expect(queryByRole("link", { name: "Limits" })).not.toBeInTheDocument();
     });

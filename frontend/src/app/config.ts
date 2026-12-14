@@ -90,6 +90,12 @@ export type AppConfig = {
      */
     groups?: string[];
   };
+  /**
+   * The shared external endpoint models are called at with an API key, such
+   * as `https://llm.example.com`. The chart writes it from
+   * `platform.baseDomain`. Absent: Model detail shows a placeholder.
+   */
+  gatewayUrl?: string;
 } & Branding;
 
 // Block CSS injection vectors: rule terminators, braces, HTML chars, quotes,
@@ -153,6 +159,25 @@ function sanitizeUrl(value: string | undefined): string | undefined {
   }
 }
 
+/**
+ * The gateway URL as an http(s) origin with no trailing slash, or undefined.
+ * It is pasted into commands the person copies, so anything else is dropped.
+ */
+export function sanitizeGatewayUrl(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  try {
+    const url = new URL(value);
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.host) {
+      return undefined;
+    }
+    return url.origin;
+  } catch {
+    return undefined;
+  }
+}
+
 let _config: AppConfig | null = null;
 
 /** Fetch and cache /config.json. The network request happens at most once. */
@@ -170,6 +195,7 @@ export async function loadAppConfig(): Promise<AppConfig> {
   config.logoUrl = sanitizeUrl(config.logoUrl);
   config.logoUrlDark = sanitizeUrl(config.logoUrlDark);
   config.faviconUrl = sanitizeUrl(config.faviconUrl);
+  config.gatewayUrl = sanitizeGatewayUrl(config.gatewayUrl);
   _config = config;
   return _config;
 }

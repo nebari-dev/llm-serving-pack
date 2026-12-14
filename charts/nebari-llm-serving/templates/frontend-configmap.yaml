@@ -36,6 +36,13 @@ data:
              signed-in person. The usage API checks the same groups itself. */}}
       "usage":       {{ dict "groups" ((((.Values.openmeter).nebariapp).auth).groups | default list) | toJson }},
       {{- end }}
+      {{- with .Values.platform.baseDomain }}
+      {{- /* The shared external endpoint every model is called at with an API
+             key: the hostname the operator gives the external route
+             (reconcilers.SharedExternalHostname). The app shows it on Model
+             detail; without it the app shows a placeholder. */}}
+      "gatewayUrl":  {{ printf "https://llm.%s" . | quote }},
+      {{- end }}
       "theme":       {{ .Values.frontend.branding.theme | toJson }}
     }
 

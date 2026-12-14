@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type AppConfig, applyAppConfig, safeCssValue } from "./config";
+import { type AppConfig, applyAppConfig, safeCssValue, sanitizeGatewayUrl } from "./config";
 
 function baseConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -169,4 +169,21 @@ describe("loadAppConfig URL sanitisation", () => {
     expect(cfg.logoUrl).toBe("data:image/png;base64,iVBORw0KGgo=");
     expect(cfg.faviconUrl).toBe("data:image/svg+xml;base64,PHN2Zy8+");
   });
+});
+
+describe("sanitizeGatewayUrl", () => {
+  it("keeps an https origin", () => {
+    expect(sanitizeGatewayUrl("https://llm.example.com")).toBe("https://llm.example.com");
+  });
+
+  it("drops a trailing slash", () => {
+    expect(sanitizeGatewayUrl("https://llm.example.com/")).toBe("https://llm.example.com");
+  });
+
+  it.each([undefined, "", "llm.example.com", "javascript:alert(1)", "ftp://llm.example.com"])(
+    "drops %s",
+    (value) => {
+      expect(sanitizeGatewayUrl(value)).toBeUndefined();
+    },
+  );
 });

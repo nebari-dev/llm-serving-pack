@@ -45,7 +45,7 @@ title = "An LLMModel (mock vLLM) reaches Ready with both endpoint conditions Tru
 tiers = ["integration", "journey"]
 
 [F3]
-title = "A user logs in through Keycloak in a browser and mints an API key in the UI"
+title = "A user logs in through Keycloak in a browser, opens a model from the Models page, and mints an API key on its page"
 tiers = ["journey"]
 
 [F4]
