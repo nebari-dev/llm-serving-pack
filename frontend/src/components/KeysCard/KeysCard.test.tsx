@@ -1,4 +1,5 @@
 import { screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "@/test/render";
@@ -24,8 +25,14 @@ afterEach(() => {
 describe("KeysCard", () => {
   it("shows the empty state when there are no keys", async () => {
     stubKeys({ keys: [] });
-    renderWithProviders(<KeysCard />);
-    expect(await screen.findByText("No API keys yet.")).toBeInTheDocument();
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard />
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByText("No API keys yet. Create one to call a model."),
+    ).toBeInTheDocument();
   });
 
   it("renders a row per key", async () => {
@@ -41,15 +48,68 @@ describe("KeysCard", () => {
         },
       ],
     });
-    renderWithProviders(<KeysCard />);
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard />
+      </MemoryRouter>,
+    );
     expect(await screen.findByText("Research notebook")).toBeInTheDocument();
     expect(screen.getByText("user-jane-1")).toBeInTheDocument();
-    expect(screen.getByText("llama-3")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "llama-3" })).toHaveAttribute(
+      "href",
+      "/models/ns/llama-3",
+    );
+  });
+
+  it("lists only one model's keys when given a model", async () => {
+    stubKeys({
+      keys: [
+        {
+          clientId: "a",
+          creator: "jane",
+          description: "For llama",
+          createdAt: "2026-01-02T00:00:00Z",
+          modelName: "llama-3",
+          namespace: "ns",
+        },
+        {
+          clientId: "b",
+          creator: "jane",
+          description: "For qwen",
+          createdAt: "2026-01-02T00:00:00Z",
+          modelName: "qwen",
+          namespace: "ns",
+        },
+      ],
+    });
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard model={{ namespace: "ns", name: "qwen" }} title="Your keys" />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("For qwen")).toBeInTheDocument();
+    expect(screen.queryByText("For llama")).not.toBeInTheDocument();
+  });
+
+  it("says when there are no keys for the model", async () => {
+    stubKeys({ keys: [] });
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard model={{ namespace: "ns", name: "qwen" }} />
+      </MemoryRouter>,
+    );
+    expect(
+      await screen.findByText("You have no keys for this model yet. Create one to call it."),
+    ).toBeInTheDocument();
   });
 
   it("shows an error state when the request fails", async () => {
     stubKeys({}, false, 500);
-    renderWithProviders(<KeysCard />);
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard />
+      </MemoryRouter>,
+    );
     await waitFor(() => expect(screen.getByText(/Failed to load keys/i)).toBeInTheDocument());
   });
 });

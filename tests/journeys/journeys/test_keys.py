@@ -134,7 +134,11 @@ def test_invalid_bearer_rejected(target):
 @pytest.mark.feature("F3")
 @pytest.mark.journey
 def test_ui_login_and_mint_key(target, scratch_model, scratch_user, user_token, page):
-    """Log in through Keycloak in Chromium, mint a key in the key-manager UI, find it in GET /api/keys.
+    """Log in through Keycloak in Chromium, open a model from the Models page, mint a key on it, find it in GET /api/keys.
+
+    The path is a first-time user's: the Models page lists the model, its page
+    shows the gateway's base URL and a curl call with the model's ID, and its
+    Create key dialog has the model already chosen.
 
     The bearer the SPA sends on its first /api/ request is the token checked
     for the issuer (R6-F7: preflight cannot mint one on nebari without a
@@ -155,8 +159,8 @@ def test_ui_login_and_mint_key(target, scratch_model, scratch_user, user_token, 
 
     page.on("request", on_request)
     login_via_keycloak(page, f"{target.ui.base_url}/", username, password)
-    create = page.get_by_role("button", name="Create new key")
-    expect(create).to_be_visible(timeout=UI_TIMEOUT_MS)
+    card = page.get_by_role("link", name=name, exact=True)
+    expect(card).to_be_visible(timeout=UI_TIMEOUT_MS)
 
     assert api_requests, "the SPA made no /api/ request on its own host after the login"
     scheme, _, token = (api_requests[0].header_value("authorization") or "").partition(" ")
@@ -165,10 +169,18 @@ def test_ui_login_and_mint_key(target, scratch_model, scratch_user, user_token, 
     assert has_bearer, f"the SPA's first API request ({urlsplit(api_requests[0].url).path}) carried no bearer"
     _assert_issuer(lambda: token, target.issuer_url)
 
+    card.click()
+    expect(page.get_by_role("heading", level=1, name=name, exact=True)).to_be_visible(timeout=UI_TIMEOUT_MS)
+    # The chart writes https://llm.<domain> with no port, whatever port the run reaches it on.
+    base_url = f"https://{urlsplit(target.external.base_url).hostname}/v1"
+    expect(page.get_by_role("figure", name="Base URL")).to_contain_text(base_url)
+    curl = page.get_by_role("figure", name="curl example")
+    expect(curl).to_contain_text(f"curl {base_url}/chat/completions")
+    expect(curl).to_contain_text(f'"model":"{_served(model)}"')
+
     description = f"journey F3 {name}"
-    create.click()
-    page.locator("#model-select").click()
-    page.get_by_role("option", name=f"{namespace}/{name}", exact=True).click()
+    page.get_by_role("button", name="Create new key").click()
+    expect(page.locator("#model-select")).to_contain_text(f"{namespace}/{name}")
     page.fill("#description-input", description)
     page.get_by_role("button", name="Create", exact=True).click()
     created = page.locator("#created-client-id")

@@ -1,6 +1,6 @@
 import { atom } from "jotai";
 
-import type { ApiKey } from "@/lib/types";
+import type { ApiKey, ModelRef } from "@/lib/types";
 
 /**
  * Which modal dialog is currently open, plus the data it needs. Modeled as a
@@ -8,8 +8,10 @@ import type { ApiKey } from "@/lib/types";
  */
 export type DialogState =
   | { type: "none" }
-  | { type: "create" }
-  | { type: "created"; clientId: string; apiKey: string }
+  /** `model` picks the model up front, as Model detail does. */
+  | { type: "create"; model?: ModelRef }
+  /** `model` is the key's model, when the app knows its namespace. */
+  | { type: "created"; clientId: string; apiKey: string; model?: ModelRef }
   | { type: "revoke"; key: ApiKey };
 
 export const dialogAtom = atom<DialogState>({ type: "none" });

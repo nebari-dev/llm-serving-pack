@@ -1,5 +1,5 @@
 import { useAtom } from "jotai";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -32,6 +32,14 @@ export function CreateKeyDialog() {
   const [fieldError, setFieldError] = useState<string | null>(null);
 
   const open = dialog.type === "create";
+  const preset = dialog.type === "create" ? dialog.model?.name : undefined;
+
+  // Opened from a model's page: that model is already chosen.
+  useEffect(() => {
+    if (open && preset) {
+      setModelName(preset);
+    }
+  }, [open, preset]);
 
   // Base UI's Select renders the raw value unless given a label mapping, so we
   // derive {label, value} items once and reuse them for both the options and
@@ -59,7 +67,13 @@ export function CreateKeyDialog() {
 
     try {
       const result = await createKey.mutateAsync({ modelName, description: description.trim() });
-      setDialog({ type: "created", clientId: result.clientId, apiKey: result.apiKey });
+      const model = models?.find((m) => m.name === modelName);
+      setDialog({
+        type: "created",
+        clientId: result.clientId,
+        apiKey: result.apiKey,
+        model: model ? { namespace: model.namespace, name: model.name } : undefined,
+      });
       setModelName("");
       setDescription("");
     } catch (err) {

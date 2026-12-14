@@ -64,6 +64,12 @@ export interface Model {
   desiredReplicas: number;
 }
 
+/** A model by its resource name and namespace, as Model detail's path names it. */
+export interface ModelRef {
+  namespace: string;
+  name: string;
+}
+
 /** GET /api/keys */
 export interface ApiKey {
   clientId: string;
