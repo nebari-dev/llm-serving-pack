@@ -32,7 +32,7 @@ func TestNewIdentityFailsClosed(t *testing.T) {
 		{name: "issuer and client ID", issuer: "https://kc/realms/nebari", clientID: "console", want: "gateway"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			id, stop, err := newIdentity(tc.issuer, "", "", tc.clientID, "", tc.dev)
+			id, stop, err := newIdentity(tc.issuer, "", "", tc.clientID, "", "", tc.dev)
 			if tc.want == "" {
 				if err == nil {
 					t.Fatalf("got %T, want an error", id)
@@ -110,7 +110,7 @@ func TestNewIdentityKeysURL(t *testing.T) {
 			if tc.keysPath != "" {
 				keys = srv.URL + tc.keysPath
 			}
-			id, stop, err := newIdentity(issuer, srv.URL+"/realms/nebari", keys, clientID, "", false)
+			id, stop, err := newIdentity(issuer, srv.URL+"/realms/nebari", keys, clientID, "", "", false)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}

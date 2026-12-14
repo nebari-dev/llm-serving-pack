@@ -85,7 +85,7 @@ spec:
             # rejected. Derived from the same client ID the SPA logs in with, so
             # the two always agree.
             - name: LLM_KEYCLOAK_SPA_CLIENT_ID
-              value: {{ .Values.frontend.keycloak.clientId | default (printf "%s-%s-key-manager-spa" (include "nebari-llm-serving.operatorNamespace" .) (include "nebari-llm-serving.fullname" .)) | quote }}
+              value: {{ include "nebari-llm-serving.webAppClientID" . | quote }}
             {{- end }}
             {{- with .Values.auth.trustedClients }}
             # Further clients (auth.trustedClients) whose tokens are accepted, by
@@ -128,6 +128,12 @@ spec:
                   name: {{ .Values.usage.openmeter.existingSecret }}
                   key: token
             {{- end }}
+            {{- end }}
+            {{- if include "nebari-llm-serving.usageAPIEnabled" . }}
+            # The web app's usage pages call the usage API (the bundled
+            # OpenMeter's console) through the key-manager, under /api/v1/.
+            - name: LLM_USAGE_API_URL
+              value: {{ include "nebari-llm-serving.usageAPIURL" . | quote }}
             {{- end }}
             {{- if .Values.keyManager.devMode.enabled }}
             # Dev mode: bypasses auth and injects a fixed identity so the UI

@@ -15,23 +15,8 @@ import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { type LimitTarget, useLimits, useRemoveLimit, useSaveLimit } from "@/hooks/useLimits";
 import { ApiError } from "@/lib/api";
 import { formatAmount } from "@/lib/format";
+import { inAnyGroup } from "@/lib/groups";
 import { cn } from "@/lib/utils";
-
-// The server compares groups after normalising both sides in the install's
-// group form. The page does not know the form, so it matches if the names are
-// equal as written or equal in path form (/org/team: empty segments dropped,
-// one leading slash), which covers both forms; the server still decides.
-function asPath(group: string): string {
-  const segs = group
-    .trim()
-    .split("/")
-    .filter((s) => s !== "");
-  return segs.length === 0 ? "" : `/${segs.join("/")}`;
-}
-
-export function sameGroup(a: string, b: string): boolean {
-  return a.trim() === b.trim() || (asPath(a) !== "" && asPath(a) === asPath(b));
-}
 
 const GENERIC_ERROR = "Something went wrong. Try again shortly.";
 
@@ -172,7 +157,7 @@ export function LimitsAdmin({ className }: { className?: string }) {
   // The chart writes limitsAdminGroups only with limits on, so without it there
   // is nothing to ask the server for.
   const adminGroups = getAppConfig()?.limitsAdminGroups ?? [];
-  const isAdmin = (me?.groups ?? []).some((g) => adminGroups.some((a) => sameGroup(g, a)));
+  const isAdmin = inAnyGroup(me?.groups ?? [], adminGroups);
   const { data, isLoading, isError, error } = useLimits(isAdmin);
   const [groupEdit, setGroupEdit] = useState<Edit | null>(null);
   const [personEdit, setPersonEdit] = useState<Edit | null>(null);

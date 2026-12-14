@@ -92,4 +92,85 @@ describe("App", () => {
       expect(await findByText("My spend limit")).toBeInTheDocument();
     });
   });
+
+  describe("nav and routes", () => {
+    function setup(config: Partial<appConfig.AppConfig>, groups: string[]) {
+      vi.spyOn(appConfig, "getAppConfig").mockReturnValue({
+        keycloak: { url: "", realm: "", clientId: "" },
+        ...config,
+      });
+      const fn = vi.fn((input: string) => {
+        if (input.startsWith("/api/me")) {
+          return Promise.resolve(
+            jsonResponse({ username: "jane", name: "Jane Doe", email: "jane@x.io", groups }),
+          );
+        }
+        if (input.startsWith("/api/models")) {
+          return Promise.resolve(jsonResponse({ models: [] }));
+        }
+        if (input.startsWith("/api/limits")) {
+          return Promise.resolve(jsonResponse({ default: null, groups: [], people: [] }));
+        }
+        return Promise.resolve(jsonResponse({ keys: [] }));
+      });
+      vi.stubGlobal("fetch", fn);
+      return fn;
+    }
+
+    afterEach(() => {
+      window.history.pushState({}, "", "/");
+    });
+
+    it("offers no Admin group without the usage API or limits", async () => {
+      const fn = setup({}, ["/llm-usage-admins"]);
+      const { findByRole, queryByText, queryByRole } = renderWithProviders(<App />);
+      await findByRole("link", { name: "API keys" });
+      await waitFor(() => expect(fn).toHaveBeenCalled());
+      expect(queryByText("Admin")).not.toBeInTheDocument();
+      expect(queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
+      expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/v1/"))).toBe(false);
+    });
+
+    it("offers the usage pages when the install has the usage API", async () => {
+      setup({ usage: {} }, []);
+      const { findByRole, queryByRole } = renderWithProviders(<App />);
+      expect(await findByRole("link", { name: "Overview" })).toHaveAttribute("href", "/usage");
+      expect(await findByRole("link", { name: "Spend" })).toHaveAttribute("href", "/usage/spend");
+      expect(queryByRole("link", { name: "Limits" })).not.toBeInTheDocument();
+    });
+
+    it("keeps the usage pages from someone outside the usage groups", async () => {
+      const fn = setup({ usage: { groups: ["/llm-usage-admins"] } }, ["/other"]);
+      window.history.pushState({}, "", "/usage/spend");
+      const { findByRole, queryByRole } = renderWithProviders(<App />);
+      // The page is not theirs: they land on the home page.
+      await findByRole("button", { name: /create new key/i });
+      expect(window.location.pathname).toBe("/");
+      expect(queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
+      expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/v1/"))).toBe(false);
+    });
+
+    it("offers them to a member of a usage group, in either group form", async () => {
+      setup({ usage: { groups: ["llm-usage-admins"] } }, ["/llm-usage-admins"]);
+      const { findByRole } = renderWithProviders(<App />);
+      expect(await findByRole("link", { name: "Traffic" })).toBeInTheDocument();
+    });
+
+    it("shows Admin > Limits to a limits admin only", async () => {
+      setup({ limitsAdminGroups: ["llm-usage-admins"] }, ["/llm-usage-admins"]);
+      window.history.pushState({}, "", "/admin/limits");
+      const { findByRole } = renderWithProviders(<App />);
+      expect(await findByRole("heading", { level: 1, name: "Limits" })).toBeInTheDocument();
+      expect(await findByRole("link", { name: "Limits" })).toHaveAttribute("href", "/admin/limits");
+    });
+
+    it("sends anyone else from Admin > Limits to the home page", async () => {
+      setup({ limitsAdminGroups: ["llm-usage-admins"] }, []);
+      window.history.pushState({}, "", "/admin/limits");
+      const { findByRole, queryByRole } = renderWithProviders(<App />);
+      await findByRole("button", { name: /create new key/i });
+      expect(window.location.pathname).toBe("/");
+      expect(queryByRole("link", { name: "Limits" })).not.toBeInTheDocument();
+    });
+  });
 });

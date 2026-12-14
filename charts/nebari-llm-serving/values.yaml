@@ -240,9 +240,9 @@ keyManager:
 # gateway also has to send its access log to the collector: see
 # examples/usage-access-log.yaml and the Usage metering docs.
 
-# OpenMeter, the usage store, and the read-only usage console (Stargate's
-# console on OpenMeter), bundled as the nebari-openmeter subchart. Off by
-# default. With it on, usage.openmeter.url can stay empty: the collector and
+# OpenMeter, the usage store, and the read-only usage API (the console) that
+# the web app's usage pages read, bundled as the nebari-openmeter subchart.
+# Off by default. With it on, usage.openmeter.url can stay empty: the collector and
 # the key-manager use the bundled OpenMeter. It runs in the pack's namespace,
 # or openmeter.namespace when set; with usage.enabled the collector and the
 # key-manager (operator namespace) may call its API, and no other pod. Every

@@ -101,8 +101,10 @@ prices: []
 priceSync:
   schedule: "17 3 * * *"
 
-# The read-only usage console (Stargate's console on openmeter-api,
-# usage-console/ in this repository). It shows everyone's usage, so the chart
+# The read-only usage API (openmeter-api, usage-console/ in this repository),
+# which the chart calls the console. As part of the LLM serving pack, the
+# pack's web app shows its data on the usage pages and calls it through the
+# key-manager; it serves no pages itself. It shows everyone's usage, so the chart
 # refuses to render it without sign-in: turn on nebariapp (with its gateway
 # sign-in), set console.oidc, or, on a dev cluster only, set devMode. Set
 # enabled to false to install OpenMeter without the console.

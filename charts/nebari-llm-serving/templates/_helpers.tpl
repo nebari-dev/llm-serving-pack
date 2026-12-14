@@ -110,6 +110,44 @@ operator Deployment reads issuer-url from that Secret by default.
 {{- end }}
 
 {{/*
+The Keycloak client the web app signs people in with: frontend.keycloak.clientId,
+else the Nebari operator's name for the NebariApp's SPA client. The app's
+config.json, the key-manager's azp pin and the usage API's accepted clients
+all take it from here, so they agree.
+*/}}
+{{- define "nebari-llm-serving.webAppClientID" -}}
+{{- .Values.frontend.keycloak.clientId | default (printf "%s-%s-key-manager-spa" (include "nebari-llm-serving.operatorNamespace" .) (include "nebari-llm-serving.fullname" .)) -}}
+{{- end }}
+
+{{/*
+"true" when the install has the usage API for the web app's usage pages: the
+bundled OpenMeter with its console API on, beside the key-manager and the
+app. Empty otherwise.
+*/}}
+{{- define "nebari-llm-serving.usageAPIEnabled" -}}
+{{- if and .Values.keyManager.enabled .Values.frontend.enabled .Values.openmeter.enabled ((.Values.openmeter).console).enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+The usage API's base URL inside the cluster: the bundled OpenMeter's console
+Service.
+*/}}
+{{- define "nebari-llm-serving.usageAPIURL" -}}
+{{ printf "http://%s.%s.svc" (include "om.name" (dict "root" . "component" "console")) (include "nebari-llm-serving.openmeterNamespace" .) }}
+{{- end }}
+
+{{/*
+The ConfigMap that tells the usage API which clients' tokens to accept
+beside its own (key client-ids). The parent chart writes it; the openmeter
+subchart's console reads it by this name, which both can work out.
+*/}}
+{{- define "om.consoleClientsConfigMap" -}}
+{{ include "om.name" (dict "root" . "component" "console") }}-clients
+{{- end }}
+
+{{/*
 The limit checker's name: its Deployment, Service, ServiceAccount, Role,
 RoleBinding, PodDisruptionBudget, NetworkPolicy and EnvoyExtensionPolicy,
 and its pods' app label.

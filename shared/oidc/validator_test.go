@@ -362,6 +362,32 @@ func TestClientInAudience(t *testing.T) {
 	}
 }
 
+// OtherClientIDs are accepted by azp as ClientID is, and are not trusted
+// clients; a client outside both is refused.
+func TestOtherClientIDs(t *testing.T) {
+	priv := genKey(t)
+	v := newTestValidator(t, &priv.PublicKey)
+	v.clientID = "usage-console"
+	v.otherClientIDs = []string{"", "key-manager-spa"}
+	v.trusted = []TrustedClient{{ClientID: "key-manager-spa", Audience: "x"}}
+
+	for azp, ok := range map[string]bool{"usage-console": true, "key-manager-spa": true, "other-app": false, "": false} {
+		claims := jwt.MapClaims{"aud": []string{"x"}}
+		if azp != "" {
+			claims["azp"] = azp
+		}
+		got, err := v.ValidateToken(context.Background(), signToken(t, priv, claims))
+		if (err == nil) != ok {
+			t.Errorf("azp %q: err %v, want accepted=%v", azp, err, ok)
+		}
+		if err == nil {
+			if _, trusted := v.AcceptedAsTrusted(got); trusted {
+				t.Errorf("azp %q: accepted as a trusted client, want as a pinned one", azp)
+			}
+		}
+	}
+}
+
 // Without a keys URL, the keys come from the provider's discovery document.
 func TestKeysFromDiscovery(t *testing.T) {
 	priv := genKey(t)

@@ -1,44 +1,64 @@
-import { getAppConfig } from "@/app/config";
-import { CreateKeyDialog } from "@/components/CreateKeyDialog";
-import { ErrorBanner } from "@/components/ErrorBanner";
-import { KeyCreatedDialog } from "@/components/KeyCreatedDialog";
-import { KeysCard } from "@/components/KeysCard";
-import { LimitCard } from "@/components/LimitCard";
-import { LimitsAdmin } from "@/components/LimitsAdmin";
-import { RevokeKeyDialog } from "@/components/RevokeKeyDialog";
-import { Topbar } from "@/components/Topbar";
+import { lazy, Suspense } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+
+import { AppShell } from "@/components/AppShell";
+import { Spinner } from "@/components/ui/spinner";
+import { useAccess } from "@/hooks/useAccess";
+import { KeysPage } from "@/pages/KeysPage";
+import { LimitsPage } from "@/pages/LimitsPage";
+import { UsageBoundary } from "@/pages/UsageUnavailable";
+
+// The usage pages load on first visit, after their catalog: some of their
+// modules derive data from it as they are imported. Nothing outside src/usage
+// imports from it except here, so an install without the usage API never
+// loads the pages or calls that API.
+const UsageArea = lazy(async () => {
+  const { hydrate } = await import("@/usage/data/catalog");
+  await hydrate();
+  return import("@/usage/UsageArea");
+});
 
 export default function App() {
-  // The chart writes limitsAdminGroups only with limits on. Without it the
-  // limits API answers 404, so do not mount the card (it would still request
-  // /api/limits/me and show an error on any non-404 failure).
-  const limitsOn = getAppConfig()?.limitsAdminGroups !== undefined;
+  return (
+    <BrowserRouter>
+      <AppRoutes />
+    </BrowserRouter>
+  );
+}
+
+/** The routes, apart from the router, so a test can render them at a path. */
+export function AppRoutes() {
+  const access = useAccess();
 
   return (
-    <div className="min-h-screen bg-canvas text-foreground">
-      <Topbar />
+    <Routes>
+      <Route element={<AppShell />}>
+        <Route index element={<KeysPage />} />
+        {access.limitsAdmin && <Route path="admin/limits" element={<LimitsPage />} />}
+        {access.usage && (
+          <Route
+            path="usage/*"
+            element={
+              <UsageBoundary>
+                <Suspense fallback={<PageLoading />}>
+                  <UsageArea />
+                </Suspense>
+              </UsageBoundary>
+            }
+          />
+        )}
+        {/* Any other path, such as a page this person is not offered, goes home:
+            once their groups are known, so a reload of an admin page stays on it. */}
+        <Route path="*" element={access.ready ? <Navigate to="/" replace /> : <PageLoading />} />
+      </Route>
+    </Routes>
+  );
+}
 
-      <main className="flex w-full flex-col gap-6 px-10 py-8">
-        <header className="flex flex-col gap-1">
-          <h1 className="font-semibold text-2xl tracking-tight">LLM API Key Manager</h1>
-          <p className="text-muted-foreground text-sm">
-            View and manage your API keys. Do not share your API keys with others or expose them in
-            the browser or shared repositories.
-          </p>
-        </header>
-
-        <ErrorBanner />
-
-        {limitsOn && <LimitCard className="pt-4" />}
-
-        <KeysCard className="pt-4" />
-
-        <LimitsAdmin className="pt-4" />
-      </main>
-
-      <CreateKeyDialog />
-      <KeyCreatedDialog />
-      <RevokeKeyDialog />
+function PageLoading() {
+  return (
+    <div className="flex flex-1 items-center justify-center py-16">
+      <Spinner />
     </div>
   );
 }

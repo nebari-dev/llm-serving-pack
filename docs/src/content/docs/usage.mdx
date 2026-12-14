@@ -494,56 +494,74 @@ stored meters and its API does not start.
 
 Read the totals from OpenMeter's API: its meter queries
 (`GET /api/v1/meters/llm_requests/query?groupBy=user`, `groupBy=team`, ...)
-and the features' cost queries above, or in the usage console.
+and the features' cost queries above, or on the app's usage pages.
 
-## The usage console
+## The usage pages
 
-With `openmeter.enabled`, the usage console shows the usage read live from
-OpenMeter: an overview, every request (Traffic), spend by team, person,
-project (model resource), key, model or provider with a month-end projection,
-and each API key's owner and last day. It keeps no data of its own and is
-read-only: everyone who reaches it is a viewer. It is the Stargate gateway
-console (`usage-console/console`) on `openmeter-api`
-(`usage-console/server/cmd/openmeter-api`), cut down to the pages above. A
+With `openmeter.enabled`, the pack's web app (the key manager's address,
+`keyManager.nebariApp.hostname`) shows the usage read live from OpenMeter,
+under **Admin** in its left nav: an overview, every request (Traffic), spend
+by team, person, project (model resource), key, model or provider with a
+month-end projection, and each API key's owner and last day (Key usage). The
+pages keep no data of their own and are read-only. They read the usage API,
+`openmeter-api` (`usage-console/server/cmd/openmeter-api`), which the chart
+calls the console. Without `openmeter.enabled`, or with
+`openmeter.console.enabled: false`, the app shows no usage pages and never
+calls that API. A
 receipt shows its request at today's price, so receipts add up to the spend
 totals. With `openmeter.meters.tagDimensions: true`, Spend can also be grouped
 by surface, agent or instance, both Spend and Traffic filter by surface,
 agent, instance and user, and a receipt shows its tags (or "Source:
-untagged"); with it off the console shows none of these. Filters in the same
+untagged"); with it off the pages show none of these. Filters in the same
 box match any of their values, and different boxes must all match. Usage with
 no tag, including usage from before tags existed, shows as "untagged". The
 month to date and the projection always cover the whole tenant, so they do not
 change when a filter is on. Requests and tokens are counted for every model resource. A resource
 never added to `openmeter.modelResources` has no priced feature, so the
-console marks its requests that report tokens as having no price and leaves
+pages mark its requests that report tokens as having no price and leave
 them out of spend rather than counting them as free. Removing a resource from
 the list later keeps its feature, so its usage stays priced.
 
-### Signing in
+### Who may see usage
 
-With `openmeter.nebariapp.enabled`, the console runs behind a NebariApp at
-`openmeter.nebariapp.hostname`, and the gateway signs people in with Keycloak
-before they reach it (`auth.enforceAtGateway`). The Nebari operator makes a
-Keycloak client for the console and keeps its issuer URL and client ID in the
-Secret `<release>-openmeter-console-oidc-client`, which the console reads.
+The usage pages show everyone's usage, so the usage API decides who may read
+it, and the app offers the pages to the same people.
+
+- The app calls the usage API at its own address, under `/api/v1/`, with the
+  signed-in person's Keycloak access token. The key-manager checks the token
+  as it does for its own API and passes the request on to the console's
+  Service inside the cluster. The usage API is read-only, and only `GET`
+  requests are passed on.
+- The console checks the token itself: its signature against Keycloak's
+  published keys, the issuer, the client it was issued to, and its expiry. It
+  accepts tokens issued to its own Keycloak client and to the web app's
+  client. The chart tells it the web app's client in the ConfigMap
+  `<release>-openmeter-console-clients`.
+- A request without a valid token gets `401`; `503` means the console could
+  not read Keycloak's keys. If Keycloak is down when the keys are due a
+  refresh, the keys already read keep working. If the console cannot be
+  reached, the key-manager answers `502` and the app says usage is
+  unavailable; the rest of the app keeps working.
+- Only members of the Keycloak groups in `openmeter.nebariapp.auth.groups`
+  may read usage. The default is `llm-usage-admins`, which the Nebari
+  operator creates; add the people who may see usage to it. The console
+  checks the groups from the token's `groups` claim: anyone else signed in
+  gets `403`, and the app does not show them the pages. An empty list lets
+  everyone in the realm in.
+
+### The console's own address
+
+With `openmeter.nebariapp.enabled`, the console also has a NebariApp of its
+own at `openmeter.nebariapp.hostname`, and the gateway signs people in with
+Keycloak before they reach it (`auth.enforceAtGateway`). That address serves
+the usage API only: it has no pages, so opening it in a browser answers
+`404`. The Nebari operator makes a Keycloak client for the console and keeps
+its issuer URL and client ID in the Secret
+`<release>-openmeter-console-oidc-client`, which the console reads.
 
 - The gateway forwards each signed-in person's access token to the console
-  (`openmeter.nebariapp.auth.forwardAccessToken`, on by default).
-- The console checks the token itself: its signature against Keycloak's
-  published keys, the issuer, the client it was issued to, and its expiry.
-  The header shows that person's name and email; they are still a viewer.
-- A request without a valid token gets `401`, so the console's data can't be
-  read by going around the gateway; `503` means it could not read Keycloak's
-  keys. If Keycloak is down when the keys are due a refresh, the keys already
-  read keep working.
-- Sign out goes to the gateway's `/logout`, which ends the gateway session
-  and the Keycloak one.
-- Only members of the Keycloak groups in `openmeter.nebariapp.auth.groups`
-  may open the console, since it shows everyone's usage. The default is
-  `llm-usage-admins`, which the Nebari operator creates; add the people who
-  may see usage to it. The gateway checks the groups, and so does the
-  console, from the token's `groups` claim: anyone else signed in gets `403`.
-  An empty list lets everyone in the realm in.
+  (`openmeter.nebariapp.auth.forwardAccessToken`, on by default), and checks
+  the groups in `openmeter.nebariapp.auth.groups` before the console does.
 - `openmeter.console.oidc.issuerURL` and `clientID` set the issuer and client
   by hand instead of the Secret; `discoveryURL` reads Keycloak's discovery
   document, and so its keys, from another address, such as an in-cluster one.
@@ -557,8 +575,9 @@ Secret `<release>-openmeter-console-oidc-client`, which the console reads.
 
 With `openmeter.networkPolicy.enabled` (the default), the console's Service
 takes connections only from the gateway's Envoy proxies in
-`openmeter.networkPolicy.gatewayNamespace` (`envoy-gateway-system`), so other
-pods in the cluster can't call it. `kubectl port-forward` still reaches it.
+`openmeter.networkPolicy.gatewayNamespace` (`envoy-gateway-system`) and from
+the key-manager, so other pods in the cluster can't call it.
+`kubectl port-forward` still reaches it.
 
 The chart refuses to render a NebariApp for the console without sign-in:
 with `openmeter.nebariapp.enabled`, keep `auth.enabled`, `enforceAtGateway`,
@@ -567,7 +586,8 @@ with `openmeter.nebariapp.enabled`, keep `auth.enabled`, `enforceAtGateway`,
 the console with neither: set `openmeter.console.enabled: false` to install
 OpenMeter without it. On a dev cluster, `openmeter.console.devMode: true` runs
 the console with no sign-in, and everyone who reaches it (through
-`kubectl port-forward`) is the same viewer. The console itself refuses to
+`kubectl port-forward`, or the app when the key-manager runs in its own dev
+mode) is the same viewer. The console itself refuses to
 start without an issuer and client ID unless it runs in dev mode.
 
 ### Traffic
