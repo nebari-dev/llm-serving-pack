@@ -19,7 +19,7 @@ Runs eight parallel jobs:
 | `test-operator` | `operator/` | `make test` |
 | `test-key-manager` | `key-manager/` | `go test ./...` |
 | `test-shared` | `shared/` | `go test -race ./...` |
-| `test-usage-console` | `usage-console/` | `go test ./...` in `server/`; `npm run build`, `npm test` and `npm run lint` in `console/` |
+| `test-usage-console` | `usage-console/` | `go test ./...` in `server/` (the usage pages are tested with `frontend/`) |
 | `test-openmeter-setup` | `openmeter-setup/` | `go test ./...` |
 | `test-usage-collector` | `dev/` | `make test-usage-collector` (the collector pipeline's tests, run in the pinned collector image) |
 | `test-frontend` | `frontend/` | `npm test` (vitest) |
@@ -181,7 +181,7 @@ The six images built by `build-images.yaml` and their roles in the pack:
 | `ghcr.io/nebari-dev/llm-serving-pack/model-downloader` | Init container that downloads model weights into a PVC before the serving pod starts |
 | `ghcr.io/nebari-dev/llm-serving-pack/key-manager` | Key manager REST API for managing per-user API keys |
 | `ghcr.io/nebari-dev/llm-serving-pack/frontend` | LLM serving pack React UI (nginx) - serves the SPA and proxies `/api` to the key-manager |
-| `ghcr.io/nebari-dev/llm-serving-pack/usage-console` | Read-only usage console and its OpenMeter API server, deployed by the bundled OpenMeter subchart |
+| `ghcr.io/nebari-dev/llm-serving-pack/usage-console` | The read-only usage API over OpenMeter, deployed by the bundled OpenMeter subchart; the web app's usage pages read it |
 | `ghcr.io/nebari-dev/llm-serving-pack/openmeter-setup` | The OpenMeter subchart's setup Jobs: the ClickHouse password Secret, and the bootstrap that creates a priced feature per model and the manual price overrides |
 
 A seventh image, `ghcr.io/llm-d/llm-d-cuda`, is the upstream llm-d GPU serving image. Its version is set in `values.yaml` under `defaults.serving.image` and is not built by this repository. See the [llm-d project](https://github.com/llm-d/llm-d) for its release history.

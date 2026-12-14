@@ -9,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/limits"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/usageproxy"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
 	"github.com/nebari-dev/llm-serving-pack/shared/spend"
@@ -177,9 +179,22 @@ func main() {
 		logger.Info("audit loop disabled: LLM_OIDC_USERINFO_URL not set")
 	}
 
+	// The web app's usage pages call the usage API under /api/v1/ here.
+	var usageAPI http.Handler
+	if raw := os.Getenv("LLM_USAGE_API_URL"); raw != "" {
+		target, err := url.Parse(raw)
+		if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
+			log.Fatalf("LLM_USAGE_API_URL %q is not an http(s) URL", raw)
+		}
+		usageAPI = usageproxy.New(target, logger)
+		logger.Info("usage API passed on", "prefix", usageproxy.Prefix, "target", raw)
+	} else {
+		logger.Info("no usage API: LLM_USAGE_API_URL not set")
+	}
+
 	// 8. Set up HTTP mux and routes. The key-manager is API-only; the React UI
 	// is served by a separate nginx image that reverse-proxies /api here.
-	mux := newMux(handler, limitsHandler)
+	mux := newMux(handler, limitsHandler, usageAPI)
 
 	// Apply auth middleware only to /api/ routes.
 	authConfig := api.AuthConfig{
@@ -270,12 +285,18 @@ func main() {
 
 // newMux registers the key API and, when limitsHandler is not nil (limits
 // enabled), the limits API. With limits off the limits routes answer 404.
+// When usageAPI is not nil (the install has the usage API) it answers every
+// GET under usageproxy.Prefix; without it those are 404.
 // main serves every /api/ route of it behind api.AuthMiddleware.
-func newMux(handler *api.Handler, limitsHandler *limits.Handler) *http.ServeMux {
+func newMux(handler *api.Handler, limitsHandler *limits.Handler, usageAPI http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
 	if limitsHandler != nil {
 		limitsHandler.RegisterRoutes(mux)
+	}
+	if usageAPI != nil {
+		// The usage API is read-only.
+		mux.Handle("GET "+usageproxy.Prefix, usageAPI)
 	}
 	return mux
 }

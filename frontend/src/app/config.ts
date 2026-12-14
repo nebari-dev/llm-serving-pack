@@ -76,6 +76,20 @@ export type AppConfig = {
    * for real (403); this only decides whether the admin page is shown.
    */
   limitsAdminGroups?: string[];
+  /**
+   * Set when the install has the usage API (the chart's bundled OpenMeter with
+   * its console API on): the app shows the usage pages. Absent: no usage
+   * pages, and the app never calls that API.
+   */
+  usage?: {
+    /**
+     * Keycloak groups whose members may see everyone's usage, matching the
+     * chart's `openmeter.nebariapp.auth.groups`. Empty or absent: every
+     * signed-in person. The usage API decides for real (403); this only
+     * decides whether the pages are offered.
+     */
+    groups?: string[];
+  };
 } & Branding;
 
 // Block CSS injection vectors: rule terminators, braces, HTML chars, quotes,

@@ -26,6 +26,12 @@ export default defineConfig(({ mode }) => {
 
     server: {
       proxy: {
+        // The usage pages' API. In a cluster the key-manager passes /api/v1/
+        // on to it; set USAGE_API_URL to reach a usage API directly instead,
+        // such as a locally running openmeter-api (usage-console/server).
+        ...(env.USAGE_API_URL
+          ? { "/api/v1": { target: env.USAGE_API_URL, changeOrigin: true } }
+          : {}),
         "/api": { target: apiTarget, changeOrigin: true },
       },
     },
@@ -36,6 +42,8 @@ export default defineConfig(({ mode }) => {
       setupFiles: "./src/test/setup.ts",
       css: true,
       include: ["src/**/*.{test,spec}.{ts,tsx}"],
+      // The usage pages' tests run on their seeded fixtures, not the usage API.
+      env: { VITE_DATA: "mock" },
     },
   };
 });

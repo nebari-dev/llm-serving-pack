@@ -191,31 +191,9 @@ jobs:
         working-directory: usage-console/server
         run: go vet ./...
 
-      - name: Run console API tests
+      - name: Run usage API tests
         working-directory: usage-console/server
         run: go test ./...
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: usage-console/console/.node-version
-          cache: npm
-          cache-dependency-path: usage-console/console/package-lock.json
-
-      - name: Install console deps
-        working-directory: usage-console/console
-        run: npm ci --ignore-scripts
-
-      - name: Type-check and build the console
-        working-directory: usage-console/console
-        run: VITE_DATA=api npm run build
-
-      - name: Run console tests
-        working-directory: usage-console/console
-        run: npm test
-
-      - name: Lint the console
-        working-directory: usage-console/console
-        run: npm run lint
 
   test-frontend:
     name: Test frontend

@@ -87,6 +87,33 @@ A release that changes a behavior listed on
 its heading here, says what changed, and says what a deployment that relies on
 it must do.
 
+### Upgrading from 0.1.4 or earlier: the usage console's pages move into the web app
+
+This applies to installs with `openmeter.enabled`. The usage console's pages
+(Overview, Traffic, Spend and Keys) are now part of the pack's web app, at
+the key manager's address (`keyManager.nebariApp.hostname`), under **Admin**
+in the left nav. The console's own address (`openmeter.nebariapp.hostname`)
+no longer serves pages: opening it answers `404`. It still serves the usage
+API.
+
+After the upgrade:
+
+- Replace bookmarks and links to the console's address with the key
+  manager's address. The pages keep their names; their paths are now under
+  `/usage` (`/usage/traffic`, `/usage/spend`, `/usage/keys`).
+- Nothing changes in who may see usage: the members of
+  `openmeter.nebariapp.auth.groups` (default `llm-usage-admins`). The app
+  shows the pages only to them.
+- The chart adds a ConfigMap, `<release>-openmeter-console-clients`, and a
+  NetworkPolicy, `<release>-openmeter-console-key-manager`, in OpenMeter's
+  namespace. With `openmeter.namespace` set and Argo CD, the Application
+  already creates resources there, so nothing needs doing.
+- The `usage-console` image no longer contains the pages. An install that
+  pins `openmeter.console.image.tag` to an older tag keeps serving the old
+  pages at the console's address, and the app's usage pages still work with
+  it only if that tag has the `OIDC_OTHER_CLIENT_IDS` setting (this release
+  or later): pin the tag this release ships.
+
 ### Upgrading from 0.1.4 or earlier: two more caller headers removed (C2)
 
 The operator's per-listener ClientTrafficPolicy now also removes

@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { MenuBarActions, MenuBarBrand, NavigationMenu } from "@/components/ui/navigation-menu";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useTheme } from "@/hooks/theme-provider";
 import { isThemeMode, type ThemeMode } from "@/hooks/use-theme-preference";
 import { userInitials } from "@/lib/format";
@@ -37,9 +38,12 @@ export function Topbar() {
 
   return (
     <NavigationMenu className="h-14 justify-between border-border bg-header pl-4 text-header-foreground">
-      <MenuBarBrand href="/" aria-label="Go to homepage">
-        <img src={logoSrc} alt={logoAlt} className="h-8 w-auto" />
-      </MenuBarBrand>
+      <div className="flex min-w-0 items-center gap-3">
+        <SidebarTrigger className="hover:bg-header-action-hover" />
+        <MenuBarBrand href="/" aria-label="Go to homepage">
+          <img src={logoSrc} alt={logoAlt} className="h-8 w-auto" />
+        </MenuBarBrand>
+      </div>
 
       <MenuBarActions className="gap-2">
         <DropdownMenu modal={false}>

@@ -40,7 +40,7 @@ func TestLimitsRoutesOnlyWhenEnabled(t *testing.T) {
 				if tc.enabled {
 					lh = limits.NewHandler(emptyStore{}, noCosts{}, nil, []string{"llm-usage-admins"}, oidc.GroupFormPath, time.Now)
 				}
-				mux := newMux(api.NewHandler(nil, nil, discardLogger()), lh)
+				mux := newMux(api.NewHandler(nil, nil, discardLogger()), lh, nil)
 				srv := api.AuthMiddleware(api.AuthConfig{DevMode: true, DevIdentity: admin})(mux)
 				rec := httptest.NewRecorder()
 				srv.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.target, strings.NewReader(rt.body)))
@@ -54,10 +54,54 @@ func TestLimitsRoutesOnlyWhenEnabled(t *testing.T) {
 		}
 	}
 	// The key routes are there either way.
-	mux := newMux(api.NewHandler(nil, nil, discardLogger()), nil)
+	mux := newMux(api.NewHandler(nil, nil, discardLogger()), nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
 	if rec.Code != http.StatusOK {
 		t.Errorf("/healthz: %d", rec.Code)
 	}
+}
+
+// TestUsageRoutesOnlyWithUsageAPI: without a usage API every path under
+// /api/v1/ is 404 and nothing is passed on; with one, GETs reach it with
+// their path and nothing else does (the usage API is read-only).
+func TestUsageRoutesOnlyWithUsageAPI(t *testing.T) {
+	var seen []string
+	usage := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusOK)
+	})
+	do := func(mux *http.ServeMux, method, target string) int {
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(method, target, nil))
+		return rr.Code
+	}
+
+	off := newMux(api.NewHandler(nil, nil, discardLogger()), nil, nil)
+	if code := do(off, "GET", "/api/v1/demo/session"); code != http.StatusNotFound {
+		t.Errorf("no usage API: GET /api/v1/demo/session = %d, want 404", code)
+	}
+
+	on := newMux(api.NewHandler(nil, nil, discardLogger()), nil, usage)
+	if code := do(on, "GET", "/api/v1/demo/spend?range=24h"); code != http.StatusOK {
+		t.Errorf("usage API: GET /api/v1/demo/spend = %d, want 200", code)
+	}
+	if code := do(on, "POST", "/api/v1/demo/spend"); code != http.StatusMethodNotAllowed {
+		t.Errorf("usage API: POST /api/v1/demo/spend = %d, want 405", code)
+	}
+	if want := []string{"GET /api/v1/demo/spend"}; !slicesEqual(seen, want) {
+		t.Errorf("usage API saw %v, want %v", seen, want)
+	}
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
