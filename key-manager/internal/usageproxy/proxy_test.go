@@ -34,7 +34,7 @@ func TestPassesRequestOn(t *testing.T) {
 		got = r.Clone(r.Context())
 		w.Header().Set("X-Receipts-Continue-Before", "42")
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, `{"error":"no"}`)
+		_, _ = fmt.Fprint(w, `{"error":"no"}`)
 	}))
 
 	req, _ := http.NewRequest("GET", srv.URL+"/api/v1/demo/spend?range=24h&by=team", nil)
@@ -44,7 +44,7 @@ func TestPassesRequestOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 
 	if got == nil {
@@ -72,7 +72,7 @@ func TestStreamsEventsAsTheyArrive(t *testing.T) {
 	release := make(chan struct{})
 	srv := newProxy(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "event: receipt\ndata: {}\n\n")
+		_, _ = fmt.Fprint(w, "event: receipt\ndata: {}\n\n")
 		w.(http.Flusher).Flush()
 		<-release
 	}))
@@ -84,7 +84,7 @@ func TestStreamsEventsAsTheyArrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	line := make(chan string, 1)
 	go func() {
@@ -113,7 +113,7 @@ func TestUnreachableIsBadGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "usage_api_unreachable") {
 		t.Errorf("answer = %d %s, want 502 usage_api_unreachable", resp.StatusCode, body)
