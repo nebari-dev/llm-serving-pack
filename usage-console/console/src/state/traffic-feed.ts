@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { apiReceipts, dataMode, keys, type Receipt } from '@/data/catalog'
 import { useLive } from './live'
+import type { TagDim } from '@/lib/tags'
 import { receiptStream, type StreamSampling } from './app-state'
 
 // The Traffic list. In api mode the filters are the server query:
@@ -9,7 +10,7 @@ import { receiptStream, type StreamSampling } from './app-state'
 // when it can be counted exactly. In mock mode it filters the
 // simulated stream in the browser, as before.
 
-export type Dim = 'key' | 'team' | 'project' | 'model' | 'verdict'
+export type Dim = 'key' | 'team' | 'project' | 'model' | 'verdict' | TagDim
 export type Filters = Record<Dim, string[]>
 
 export interface TrafficWindow {
@@ -43,7 +44,7 @@ const PAGE = 200
 // Rows kept in memory. Past this the oldest go, and scrolling fetches them again.
 const MAX_ROWS = 10_000
 
-function matches(r: Receipt, f: Filters, w: TrafficWindow) {
+export function matches(r: Receipt, f: Filters, w: TrafficWindow) {
   if (r.ts < w.since) return false
   if (w.before !== null && r.ts >= w.before) return false
   // Projects filter by id: two teams' "helpdesk" are two projects.
@@ -52,11 +53,16 @@ function matches(r: Receipt, f: Filters, w: TrafficWindow) {
   if (f.team.length && !f.team.includes(r.team)) return false
   if (f.model.length && !f.model.includes(r.resolvedModel) && !f.model.includes(r.requestedModel)) return false
   if (f.verdict.length && !f.verdict.includes(r.verdict)) return false
+  // Untagged receipts carry no tag, which is the "" group.
+  if (f.surface.length && !f.surface.includes(r.surface ?? '')) return false
+  if (f.agent.length && !f.agent.includes(r.agent ?? '')) return false
+  if (f.instance.length && !f.instance.includes(r.instance ?? '')) return false
+  if (f.user.length && !f.user.includes(r.actor ?? '')) return false
   return true
 }
 
 /** The query string for /receipts, /receipts/count and /stream/traffic. The URL names keys; the server wants ids. */
-function queryString(f: Filters, w: TrafficWindow | null) {
+export function queryString(f: Filters, w: TrafficWindow | null) {
   const q = new URLSearchParams()
   if (w) {
     q.set('since', String(w.since))

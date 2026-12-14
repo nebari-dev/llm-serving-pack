@@ -3,6 +3,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { useSearchParams } from 'react-router-dom'
 import { Duration, TokenCount } from '@/components/gw/numbers'
 import { EmptyState } from '@/components/gw/page'
+import { TagFilterControls } from '@/components/gw/tag-filters'
 import { failedAfterAllowed, ReceiptCost, toneBar, toneText, verdictMeta } from '@/components/gw/verdict'
 import { Button } from '@/components/ui/button'
 import {
@@ -17,8 +18,9 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toast'
-import { keys, models, projects, type Receipt, teams, type Verdict } from '@/data/catalog'
+import { keys, models, projects, type Receipt, tagDimensionsOn, teams, type Verdict } from '@/data/catalog'
 import { clock } from '@/lib/format'
+import { tagDims } from '@/lib/tags'
 import { cn } from '@/lib/utils'
 import { type Density, rangeLabel, rangeMs, useApp } from '@/state/app-state'
 import { type Dim, type Filters, type TrafficWindow, useTrafficFeed } from '@/state/traffic-feed'
@@ -108,10 +110,14 @@ export function TrafficPage() {
   const mountedAt = useRef(Date.now())
   const [announce, setAnnounce] = useState('')
 
-  const filterKey = dims.map((d) => d.dim + '=' + params.getAll(d.dim).join(',')).join('&')
+  // The tag and user filters need the meters' tag dimensions; without them they stay empty whatever the URL says.
+  const tags = tagDimensionsOn()
+  const allDims: Dim[] = [...dims.map((d) => d.dim), ...tagDims]
+  const filterKey = JSON.stringify([tags, allDims.map((d) => params.getAll(d))])
   const filters = useMemo(() => {
     const f = {} as Filters
-    for (const d of dims) f[d.dim] = params.getAll(d.dim)
+    for (const d of allDims) f[d] = params.getAll(d)
+    if (!tags) for (const d of tagDims) f[d] = []
     return f
     // filterKey is the filters' identity; params also changes for ?receipt=.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -246,6 +252,7 @@ export function TrafficPage() {
           {activeDims.map((d) => (
             <FilterMenu key={d.dim} label={d.label} values={d.values} selected={filters[d.dim]} onChange={(v) => setFilter(d.dim, v)} />
           ))}
+          {tags && <TagFilterControls values={filters} onChange={(d, v) => setFilter(d, v)} />}
           {extraDims.length > 0 && (
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger variant="ghost" className="h-7 px-2 text-xs">
