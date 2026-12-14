@@ -62,6 +62,9 @@ CONSOLE_RANGES = (
     ("7d", timedelta(days=7)),
     ("30d", timedelta(days=30)),
 )
+# Where a browser signs in at the console's address: an API path. A page
+# request there (such as /) is redirected to the web app, on another host.
+CONSOLE_SIGN_IN_PATH = f"{CONSOLE_API}/session"
 CONSOLE_CLOCK_MARGIN = timedelta(minutes=1)  # the console's clock may lag ours
 CONSOLE_BY = {"user": "person", "team": "team"}  # spend.go:30-37: person groups by the event's user field
 

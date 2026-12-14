@@ -175,3 +175,59 @@ func signRS256(t *testing.T, key *rsa.PrivateKey, kid string, claims map[string]
 	}
 	return signing + "." + base64.RawURLEncoding.EncodeToString(sig)
 }
+
+// With a web app URL, a page request at the console's own address goes to the
+// same page under the app's /usage, keeping its query. The API and the health
+// check are not redirected, and the target's host is always the app's.
+func TestPagesRedirect(t *testing.T) {
+	api := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	mux, err := newMux(api, "https://llm-keys.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		method, path string
+		status       int
+		location     string
+	}{
+		{"GET", "/", http.StatusFound, "https://llm-keys.example.com/usage/"},
+		{"GET", "/traffic?range=7d&receipt=r1", http.StatusFound, "https://llm-keys.example.com/usage/traffic?range=7d&receipt=r1"},
+		{"HEAD", "/spend", http.StatusFound, "https://llm-keys.example.com/usage/spend"},
+		// The mux cleans a doubled slash first, on this host; the page
+		// redirect then sees /evil.example.com/x.
+		{"GET", "//evil.example.com/x", http.StatusTemporaryRedirect, "/evil.example.com/x"},
+		{"GET", "/evil.example.com/x", http.StatusFound, "https://llm-keys.example.com/usage/evil.example.com/x"},
+		{"POST", "/traffic", http.StatusMethodNotAllowed, ""},
+		{"GET", "/api/v1/demo/session", http.StatusTeapot, ""},
+		{"POST", "/api/v1/demo/session", http.StatusTeapot, ""},
+		{"GET", "/healthz", http.StatusOK, ""},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(c.method, "http://usage.example.com"+c.path, nil))
+		if rec.Code != c.status || rec.Header().Get("Location") != c.location {
+			t.Errorf("%s %s: got %d to %q, want %d to %q", c.method, c.path, rec.Code, rec.Header().Get("Location"), c.status, c.location)
+		}
+	}
+}
+
+// Without a web app URL the console's address serves the API only.
+func TestNoPagesWithoutWebAppURL(t *testing.T) {
+	mux, err := newMux(http.NotFoundHandler(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/traffic", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET /traffic: got %d, want 404", rec.Code)
+	}
+}
+
+// A web app URL that is not an absolute http(s) URL fails at startup.
+func TestPagesRedirectRejectsBadURL(t *testing.T) {
+	for _, u := range []string{"llm-keys.example.com", "/usage", "javascript:alert(1)", "https://", "https://a.example.com/?x=1"} {
+		if _, err := pagesRedirect(u); err == nil {
+			t.Errorf("pagesRedirect(%q): no error", u)
+		}
+	}
+}

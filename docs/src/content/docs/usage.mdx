@@ -554,8 +554,11 @@ it, and the app offers the pages to the same people.
 With `openmeter.nebariapp.enabled`, the console also has a NebariApp of its
 own at `openmeter.nebariapp.hostname`, and the gateway signs people in with
 Keycloak before they reach it (`auth.enforceAtGateway`). That address serves
-the usage API only: it has no pages, so opening it in a browser answers
-`404`. The Nebari operator makes a Keycloak client for the console and keeps
+the usage API only. It has no pages of its own: opening it in a browser
+redirects to the same page in the web app, so `/traffic` there goes to
+`/usage/traffic` at the key manager's address. Without the key manager's
+NebariApp (`keyManager.nebariApp.enabled`) there is no app to send people
+to, and a page request answers `404`. The Nebari operator makes a Keycloak client for the console and keeps
 its issuer URL and client ID in the Secret
 `<release>-openmeter-console-oidc-client`, which the console reads.
 
