@@ -23,10 +23,11 @@
 #     OTEL_METRIC_EXPORT_INTERVAL=5000
 #   - OpenMeter and the usage console (the openmeter subchart), unless
 #     WITH_OPENMETER=0, which removes them and records them as skipped
-#   - with WITH_LIMITS=1 (needs OpenMeter): spend limits, the key manager's
+#   - with WITH_LIMITS=1 (needs OpenMeter; `make integration-up` sets it
+#     whenever OpenMeter is on): spend limits, the key manager's
 #     limits API (manifests/limits) and the chart's limit checker with its
 #     EnvoyExtensionPolicy on the model routes, at debug log level;
-#     WITH_LIMITS=0 (the default) removes the checker again
+#     WITH_LIMITS=0 (this script's own default) removes the checker again
 #
 # The provisioning record is written right after the images are loaded, before
 # anything is deployed, so it exists whatever happens later. Any failure before

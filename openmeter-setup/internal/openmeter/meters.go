@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"syscall"
@@ -85,6 +86,8 @@ type meterUpdate struct {
 //
 // When the API's name does not resolve (no Service), the result is
 // APIAbsent at once and no error: a first install has no meters to update.
+// That holds when the lookup fails with another DNS error too, if the
+// cluster's DNS says the Service's fully qualified name does not exist.
 // When its connection is refused (a Service with no endpoints: not
 // installed yet, or the API pod restarting), the first request is retried
 // every retry.Every for retry.For; if it is still refused then, the result
@@ -170,16 +173,17 @@ func compareMeter(m Meter, s storedMeter) (bool, error) {
 
 // waitForAPI GETs the meter slug until the connection is not refused, for
 // at most retry.For. It reports refused when that time ran out, and absent
-// at once when the API's host name does not resolve (no Service). Any other
-// answer or error (a 404 or a 5xx too) is left for UpdateMeters to read
-// again and judge.
+// at once when the API's host name does not resolve (no Service), whether
+// the lookup says so itself or, for any other DNS error, the cluster name
+// says so (see notInCluster). Any other answer or error (a 404 or a 5xx
+// too) is left for UpdateMeters to read again and judge.
 func waitForAPI(ctx context.Context, c *Client, slug string, retry Retry) (refused, absent bool, err error) {
 	deadline := time.Now().Add(retry.For)
 	for {
 		getErr := c.Get(ctx, "/api/v1/meters/"+url.PathEscape(slug), nil, nil)
 		var dns *net.DNSError
 		switch {
-		case errors.As(getErr, &dns) && dns.IsNotFound:
+		case errors.As(getErr, &dns) && (dns.IsNotFound || notInCluster(ctx, dns.Name)):
 			return false, true, nil
 		case !errors.Is(getErr, syscall.ECONNREFUSED):
 			return false, false, nil
@@ -192,6 +196,45 @@ func waitForAPI(ctx context.Context, c *Client, slug string, retry Retry) (refus
 		case <-time.After(min(retry.Every, time.Until(deadline))):
 		}
 	}
+}
+
+// resolvConf and lookupHost are the pod's resolver config and lookup;
+// tests replace them.
+var (
+	resolvConf = "/etc/resolv.conf"
+	lookupHost = net.DefaultResolver.LookupHost
+)
+
+// notInCluster reports whether the cluster's DNS says the Service host does
+// not exist. A short name like the chart's goes through the pod's search
+// list, and the last try is the bare name, which CoreDNS sends upstream; an
+// upstream that answers it SERVFAIL makes the lookup fail with "server
+// misbehaving" rather than "no such host" when the Service is missing. So
+// this looks up the fully qualified, rooted name instead,
+// <host>.<namespace>.svc.<cluster domain>., which only CoreDNS answers. The
+// kubelet writes <namespace>.svc.<cluster domain> as the first search
+// domain; without one of that shape (not in a pod), or for a host that is
+// not one label, it reports false.
+func notInCluster(ctx context.Context, host string) bool {
+	if host == "" || strings.Contains(host, ".") || strings.Contains(host, ":") {
+		return false
+	}
+	conf, err := os.ReadFile(resolvConf)
+	if err != nil {
+		return false
+	}
+	var search string
+	for _, line := range strings.Split(string(conf), "\n") {
+		if f := strings.Fields(line); len(f) > 1 && f[0] == "search" {
+			search = f[1]
+		}
+	}
+	if !strings.Contains(search, ".svc.") {
+		return false
+	}
+	_, err = lookupHost(ctx, host+"."+strings.TrimSuffix(search, ".")+".")
+	var dns *net.DNSError
+	return errors.As(err, &dns) && dns.IsNotFound
 }
 
 func deref(p *string) string {

@@ -65,3 +65,21 @@ def test_sweep_reports_failures_and_never_raises():
     keycloak.session.fail_on = ("GET", None)
     result = groups.sweep_scratch_groups(KeycloakGroups(keycloak))
     assert len(result.failed) == 1 and result.failed[0].startswith("<listing failed")
+
+
+@pytest.mark.parametrize(
+    "existing, deleted, skipped, left",
+    [
+        pytest.param([{"id": "a", "name": "llm-usage-admins", "attributes": SCRATCH}], ["llm-usage-admins"], [], [],
+                     id="marked: deleted"),
+        pytest.param([{"id": "a", "name": "llm-usage-admins", "attributes": {}}], [], ["llm-usage-admins"],
+                     ["llm-usage-admins"], id="a real group of that name is spared"),
+        pytest.param([{"id": "b", "name": "llm-usage-admins-2", "attributes": SCRATCH}], [], [],
+                     ["llm-usage-admins-2"], id="another name is not touched"),
+    ],
+)
+def test_sweep_limits_admin_group(existing, deleted, skipped, left):
+    keycloak = FakeKeycloak(groups=existing)
+    result = groups.sweep_limits_admin_group(KeycloakGroups(keycloak))
+    assert (result.deleted, result.skipped, result.failed) == (deleted, skipped, [])
+    assert keycloak.session.names() == left

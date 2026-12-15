@@ -8,7 +8,8 @@
 # 10 MiB, `kubectl logs` reads only the newest file), so a span could rotate
 # out of reach inside a test's wait. The metrics pipeline keeps only the
 # gen_ai.client.token.usage data points of token type input: one per model,
-# which F15 reads. Applied by
+# which F15 reads, plus every llm.limit.* data point the limit checker exports
+# (F16 reads those). Applied by
 # integration-up.sh; never part of the published pack.
 apiVersion: v1
 kind: Namespace
@@ -34,9 +35,9 @@ data:
         error_mode: ignore
         metrics:
           metric:
-            - 'name != "gen_ai.client.token.usage"'
+            - 'name != "gen_ai.client.token.usage" and not HasPrefix(name, "llm.limit.")'
           datapoint:
-            - 'attributes["gen_ai.token.type"] != "input"'
+            - 'metric.name == "gen_ai.client.token.usage" and attributes["gen_ai.token.type"] != "input"'
     exporters:
       debug:
         verbosity: detailed

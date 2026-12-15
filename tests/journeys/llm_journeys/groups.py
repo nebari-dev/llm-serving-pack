@@ -101,3 +101,32 @@ def sweep_scratch_groups(groups: KeycloakGroups) -> SweepResult:
         else:
             result.deleted.append(name)
     return result
+
+
+LIMITS_ADMIN_GROUP = "llm-usage-admins"  # LLM_LIMITS_ADMIN_GROUPS' default; F16 makes it when the realm has none
+
+
+def sweep_limits_admin_group(groups: KeycloakGroups) -> SweepResult:
+    """Delete the limits admin group a killed F16 run left behind. Never raises.
+
+    The group has a real name a deployment may use, so only one carrying the
+    journey marker (F16 creates it with the marker, as every scratch group) is
+    deleted; a group of that exact name without it is reported as skipped.
+    """
+    result = SweepResult()
+    try:
+        listing = [g for g in groups.list(LIMITS_ADMIN_GROUP) if g.get("name") == LIMITS_ADMIN_GROUP]
+    except (requests.RequestException, ValueError) as error:
+        result.failed.append(f"<listing failed: {type(error).__name__}: {error}>")
+        return result
+    for group in listing:
+        if (group.get("attributes") or {}).get(JOURNEY_LABEL) != ["true"]:
+            result.skipped.append(LIMITS_ADMIN_GROUP)
+            continue
+        try:
+            groups.delete(group["id"])
+        except (requests.RequestException, KeyError):
+            result.failed.append(LIMITS_ADMIN_GROUP)
+        else:
+            result.deleted.append(LIMITS_ADMIN_GROUP)
+    return result

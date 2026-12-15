@@ -1,6 +1,7 @@
 package openmeter_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -118,6 +119,21 @@ func TestUpdateMeters(t *testing.T) {
 	// How long the tests keep retrying a refused connection, and how often.
 	retry := openmeter.Retry{For: 300 * time.Millisecond, Every: 10 * time.Millisecond}
 
+	// A pod's resolver config, and a client whose host lookups fail with
+	// SERVFAIL, as when the upstream DNS answers the bare name that way.
+	const podConf = "search llm.svc.cluster.local svc.cluster.local cluster.local lan\nnameserver 10.96.0.10\noptions ndots:5\n"
+	const clusterName = "release-openmeter-api.llm.svc.cluster.local."
+	servfail := func(base string) func(*testing.T, string) *openmeter.Client {
+		return func(t *testing.T, _ string) *openmeter.Client {
+			hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "server misbehaving", Name: r.URL.Hostname(), IsTemporary: true}}
+			})}
+			return &openmeter.Client{Client: openmeterapi.New(base, "", hc)}
+		}
+	}
+	nxdomain := &net.DNSError{Err: "no such host", Name: clusterName, IsNotFound: true}
+	misbehaving := &net.DNSError{Err: "server misbehaving", Name: clusterName, IsTemporary: true}
+
 	for _, tc := range []struct {
 		name string
 		// stored are OpenMeter's meters, served by the fake at fakeURL;
@@ -127,6 +143,11 @@ func TestUpdateMeters(t *testing.T) {
 		clientFor func(t *testing.T, fakeURL string) *openmeter.Client
 		// retry, when set, replaces the default retry.
 		retry *openmeter.Retry
+		// resolvConf, when set, is the resolver config (default: no search
+		// domain); lookups answers each name the cluster lookup may look up,
+		// and every one must be looked up.
+		resolvConf string
+		lookups    map[string]error
 		// want: the result, the PUTs by slug with their groupBy, and words the
 		// error must hold (none: no error). wantQuick: it returns well
 		// before the retry time is up.
@@ -281,8 +302,62 @@ func TestUpdateMeters(t *testing.T) {
 			},
 			wantErr: []string{"server misbehaving"},
 		},
+		{
+			name:       "a DNS failure in a pod, and the cluster name does not exist: API not installed, nothing to do at once",
+			clientFor:  servfail("http://release-openmeter-api"),
+			resolvConf: podConf,
+			lookups:    map[string]error{clusterName: nxdomain},
+			wantAbsent: true,
+			wantQuick:  true,
+		},
+		{
+			name:       "a DNS failure in a pod, and the cluster name fails too: error",
+			clientFor:  servfail("http://release-openmeter-api"),
+			resolvConf: podConf,
+			lookups:    map[string]error{clusterName: misbehaving},
+			wantErr:    []string{"server misbehaving"},
+		},
+		{
+			name:       "a DNS failure in a pod, and the cluster name resolves: error from reading the meter",
+			clientFor:  servfail("http://release-openmeter-api"),
+			resolvConf: podConf,
+			lookups:    map[string]error{clusterName: nil},
+			wantErr:    []string{"llm_tokens", "server misbehaving"},
+		},
+		{
+			name:       "a DNS failure outside a pod (no cluster search domain): error, no cluster lookup",
+			clientFor:  servfail("http://release-openmeter-api"),
+			resolvConf: "search lan\nnameserver 192.168.1.1\n",
+			wantErr:    []string{"server misbehaving"},
+		},
+		{
+			name:       "a DNS failure for a host of more than one label: error, no cluster lookup",
+			clientFor:  servfail("http://release-openmeter-api.llm"),
+			resolvConf: podConf,
+			wantErr:    []string{"server misbehaving"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			looked := map[string]bool{}
+			openmeter.SetDNS(t, cmp.Or(tc.resolvConf, "nameserver 10.96.0.10\n"), func(_ context.Context, name string) ([]string, error) {
+				err, ok := tc.lookups[name]
+				if !ok {
+					t.Errorf("looked up %q, want no lookup of it", name)
+					return nil, &net.DNSError{Err: "unexpected", Name: name}
+				}
+				looked[name] = true
+				if err != nil {
+					return nil, err
+				}
+				return []string{"10.96.12.34"}, nil
+			})
+			defer func() {
+				for name := range tc.lookups {
+					if !looked[name] {
+						t.Errorf("did not look up %q", name)
+					}
+				}
+			}()
 			f := &fakeMeters{meters: tc.stored, status: tc.status}
 			fakeURL := f.server(t).URL
 			c := openmeter.NewClient(fakeURL, "")
