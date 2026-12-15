@@ -1121,3 +1121,43 @@ func TestRenameKey(t *testing.T) {
 		t.Fatal("a description over the limit was stored")
 	}
 }
+
+func TestRevokeExpired(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(makeSecret("m", testNamespace), makeConfigMap("m", testNamespace)).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+	past, future := now.Add(-time.Minute), now.Add(time.Hour)
+	expired, err := m.CreateKeyUntil(ctx, "m", secrets.Creator{Username: "ada"}, "expired", &past)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateKeyUntil(ctx, "m", secrets.Creator{Username: "ada"}, "later", &future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateKey(ctx, "m", secrets.Creator{Username: "ada"}, "never"); err != nil {
+		t.Fatal(err)
+	}
+
+	revoked, err := m.RevokeExpired(ctx, now)
+	if err != nil || len(revoked) != 1 || revoked[0].ClientID != expired.ClientID {
+		t.Fatalf("revoked %+v, %v; want only the expired key", revoked, err)
+	}
+	var s corev1.Secret
+	if err := c.Get(ctx, client.ObjectKeyFromObject(makeSecret("m", testNamespace)), &s); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Data[expired.ClientID]; ok || len(s.Data) != 2 {
+		t.Fatalf("secret still holds the expired key, or lost another: %d keys", len(s.Data))
+	}
+	live, _ := m.ListKeys(ctx, "m")
+	for _, k := range live {
+		if k.Description == "later" && (k.ExpiresAt == nil || !k.ExpiresAt.Equal(future)) {
+			t.Fatalf("expiry not stored: %+v", k)
+		}
+	}
+	// A second sweep finds nothing to do.
+	if again, err := m.RevokeExpired(ctx, now); err != nil || len(again) != 0 {
+		t.Fatalf("second sweep %+v, %v", again, err)
+	}
+}

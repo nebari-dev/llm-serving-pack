@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatAmount, formatLastUsed, formatSpend } from "./format";
+import { formatAmount, formatExpiry, formatLastUsed, formatSpend } from "./format";
 
 describe("formatAmount", () => {
   it.each([
@@ -53,5 +53,18 @@ describe("formatLastUsed", () => {
     expect(
       formatLastUsed(key("2026-12-14T15:00:00Z"), { available: false, since: null }, now),
     ).toBe("Unknown");
+  });
+});
+
+describe("formatExpiry", () => {
+  const now = Date.UTC(2026, 11, 14, 12);
+  it("reads never, expired, hours, days and then a date", () => {
+    expect(formatExpiry(undefined, now)).toBe("Never");
+    expect(formatExpiry(null, now)).toBe("Never");
+    expect(formatExpiry("2026-12-14T11:00:00Z", now)).toBe("Expired");
+    expect(formatExpiry("2026-12-14T15:00:00Z", now)).toBe("In 3h");
+    expect(formatExpiry("2026-12-15T12:00:00Z", now)).toBe("In 1 day");
+    expect(formatExpiry("2026-12-19T12:00:00Z", now)).toBe("In 5 days");
+    expect(formatExpiry("2027-03-14T12:00:00Z", now)).toBe("Mar 14, 2027");
   });
 });

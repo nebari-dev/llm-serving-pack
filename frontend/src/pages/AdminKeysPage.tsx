@@ -22,7 +22,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAdminKeys, useAdminRevokeKey } from "@/hooks/useAdminKeys";
-import { formatDate, formatLastUsed } from "@/lib/format";
+import { formatDate, formatExpiry, formatLastUsed } from "@/lib/format";
 import { modelPath } from "@/lib/paths";
 import type { AdminKey, LastUsed, OwnerSeen } from "@/lib/types";
 
@@ -202,7 +202,16 @@ function OwnerKeys({
                   {k.modelName}
                 </Link>
               </TableCell>
-              <TableCell className="text-muted-foreground">{formatDate(k.createdAt)}</TableCell>
+              <TableCell className="text-muted-foreground">
+                <div>{formatDate(k.createdAt)}</div>
+                {k.expiresAt ? (
+                  <div className="text-xs">
+                    {formatExpiry(k.expiresAt) === "Expired"
+                      ? "Expired"
+                      : `Expires ${formatDate(k.expiresAt)}`}
+                  </div>
+                ) : null}
+              </TableCell>
               {lastUsed ? (
                 <TableCell className="text-muted-foreground">
                   {formatLastUsed(k, lastUsed)}

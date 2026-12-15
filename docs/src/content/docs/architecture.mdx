@@ -392,6 +392,17 @@ data:
   user-alice-phi4-mini-9ff3446b2a77eb12a73cb5d5919a1e63-1: c2stZGVmNDU2Nzg5MGFiY2RlZjEyMzQ1Njc4OTBhYmNk
 ```
 
+### Key expiry
+
+A key can be created with an expiry: Never (the default), or 30 days, 90 days
+or a year from now in the web app (`expiresAt` on `POST /api/keys`, at least
+5 minutes away). The gateway checks a key only against the Secret, so expiry
+is kept by removing the key: every key-manager replica sweeps once a minute
+and revokes each key past its expiry, as Revoke does, logging the owner,
+model and client ID. A key therefore keeps working up to a minute past its
+expiry, and for as long as no key manager runs. Keys created before expiry
+existed never expire.
+
 ### Key manager RBAC
 
 The key manager runs with a dedicated ServiceAccount. Its RBAC covers two areas:
