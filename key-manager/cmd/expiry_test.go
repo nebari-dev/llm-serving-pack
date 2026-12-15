@@ -30,7 +30,7 @@ func TestSweepLogsWhatItRevokedAndFailures(t *testing.T) {
 	f := &fakeExpirer{revoked: []secrets.KeyInfo{{ClientID: "k1", Creator: "ada", ModelName: "m"}}, err: errors.New("api server down")}
 	sweepExpired(context.Background(), f, now, logger)
 	out := buf.String()
-	if !f.at.Equal(now) || !strings.Contains(out, "revoked an expired key") || !strings.Contains(out, "clientID=k1") || !strings.Contains(out, "revoking expired keys failed") {
+	if !f.at.Equal(now) || !strings.Contains(out, "revoked an expired key") || !strings.Contains(out, "clientID=k1") || !strings.Contains(out, "revoking some expired keys failed") {
 		t.Fatalf("log %s", out)
 	}
 	if strings.Contains(out, "sk-") {

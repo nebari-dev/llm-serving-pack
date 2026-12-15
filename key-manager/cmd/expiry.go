@@ -35,13 +35,13 @@ func startExpirySweep(ctx context.Context, keys expirer, logger *slog.Logger) {
 	}()
 }
 
-// sweepExpired runs one sweep and logs what it revoked, or why it stopped.
+// sweepExpired runs one sweep and logs what it revoked and what it could not.
 func sweepExpired(ctx context.Context, keys expirer, now time.Time, logger *slog.Logger) {
 	revoked, err := keys.RevokeExpired(ctx, now)
 	for _, k := range revoked {
 		logger.Info("revoked an expired key", "owner", k.Creator, "model", k.ModelName, "clientID", k.ClientID, "expiresAt", k.ExpiresAt)
 	}
 	if err != nil {
-		logger.Error("revoking expired keys failed; they keep working until a sweep succeeds", "error", err)
+		logger.Error("revoking some expired keys failed; those keep working until a sweep succeeds", "error", err)
 	}
 }

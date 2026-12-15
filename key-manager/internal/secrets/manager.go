@@ -414,7 +414,11 @@ func (m *Manager) ListAllKeysIncludingRevoked(ctx context.Context) ([]KeyInfo, e
 	return result, nil
 }
 
-// RevokeKey removes a key from the Secret and its metadata from the ConfigMap.
+// RevokeKey removes a key from the Secret and marks its metadata in the
+// ConfigMap as revoked. The two writes are separate: a revoke that removed the
+// key from the Secret but failed to write the ConfigMap leaves a record that
+// still reads as live. Revoking that key again finishes the job, so a retry,
+// the owner, an admin or the next expiry sweep clears it.
 func (m *Manager) RevokeKey(ctx context.Context, modelName, clientID string) error {
 	const maxRetries = 3
 
@@ -440,21 +444,30 @@ func (m *Manager) revokeKeyOnce(ctx context.Context, modelName, clientID string)
 		return err
 	}
 
-	// Check the key exists before attempting removal.
-	if _, ok := secret.Data[clientID]; !ok {
-		return fmt.Errorf("key %q for model %s: %w", clientID, modelName, ErrKeyNotFound)
-	}
-
 	var keyInfo KeyInfo
+	// recordLive: the ConfigMap still lists the key as live.
+	recordLive := false
 	if v, ok := cm.Data[clientID]; ok {
 		// A key without readable metadata is still revoked; its owner is
 		// then unknown, as it already was.
-		_ = json.Unmarshal([]byte(v), &keyInfo)
+		err := json.Unmarshal([]byte(v), &keyInfo)
+		recordLive = err == nil && keyInfo.RevokedAt == nil
 	}
 
-	delete(secret.Data, clientID)
-	if err := m.client.Update(ctx, secret); err != nil {
-		return fmt.Errorf("updating Secret for model %s: %w", modelName, err)
+	// The key is live when the Secret holds it. With no key in the Secret
+	// but a live record, an earlier revoke got as far as the Secret: go on
+	// and write the record. A mint writes the Secret first, so this is
+	// never a key still being created.
+	_, inSecret := secret.Data[clientID]
+	if !inSecret && !recordLive {
+		return fmt.Errorf("key %q for model %s: %w", clientID, modelName, ErrKeyNotFound)
+	}
+
+	if inSecret {
+		delete(secret.Data, clientID)
+		if err := m.client.Update(ctx, secret); err != nil {
+			return fmt.Errorf("updating Secret for model %s: %w", modelName, err)
+		}
 	}
 
 	// Keep who minted the key, so usage recorded with it can still be
@@ -554,27 +567,29 @@ func (m *Manager) backfillOnce(ctx context.Context, modelName, clientID, subject
 
 // RevokeExpired revokes every live key whose expiry is at or before now,
 // as RevokeKey does, and returns the keys it revoked. A key another replica
-// revoked first is skipped. It stops at the first other error, returning
-// what it revoked so far.
+// revoked first is skipped. A key that can't be revoked does not stop the
+// sweep: the others are still revoked, and the error returned joins every
+// failure.
 func (m *Manager) RevokeExpired(ctx context.Context, now time.Time) ([]KeyInfo, error) {
 	keys, err := m.ListAllKeys(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var revoked []KeyInfo
+	var failed []error
 	for _, k := range keys {
 		if k.ExpiresAt == nil || k.ExpiresAt.After(now) {
 			continue
 		}
 		if err := m.RevokeKey(ctx, k.ModelName, k.ClientID); err != nil {
-			if errors.Is(err, ErrKeyNotFound) {
-				continue
+			if !errors.Is(err, ErrKeyNotFound) {
+				failed = append(failed, err)
 			}
-			return revoked, err
+			continue
 		}
 		revoked = append(revoked, k)
 	}
-	return revoked, nil
+	return revoked, errors.Join(failed...)
 }
 
 // ErrKeyNotFound is returned for a key that is not live: never minted,
@@ -661,11 +676,8 @@ func liveKeys(keys []KeyInfo) []KeyInfo {
 	return result
 }
 
-// isConflict returns true if the error is a Kubernetes conflict (409).
+// isConflict returns true if the error is, or wraps, a Kubernetes conflict
+// (409): an update that carried a stale resourceVersion.
 func isConflict(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(err.Error(), "conflict") ||
-		strings.Contains(err.Error(), "409")
+	return apierrors.IsConflict(err)
 }
