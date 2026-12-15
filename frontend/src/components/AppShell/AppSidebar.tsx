@@ -17,12 +17,14 @@ import { NavLink, useLocation } from "react-router-dom";
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarMenuLabel,
+  SidebarTrigger,
 } from "@/components/ui/sidebar";
 import { useAccess } from "@/hooks/useAccess";
 
@@ -121,6 +123,11 @@ export function AppSidebar() {
           ))}
         </div>
       </SidebarContent>
+      {/* The collapse button sits at the foot of the nav, at the right edge
+          when open and centered over the icons when collapsed. */}
+      <SidebarFooter className="flex justify-end border-sidebar-border border-t bg-transparent group-data-[state=collapsed]/sidebar:justify-center">
+        <SidebarTrigger className="hover:bg-sidebar-accent" />
+      </SidebarFooter>
     </Sidebar>
   );
 }

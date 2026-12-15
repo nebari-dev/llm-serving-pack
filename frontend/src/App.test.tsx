@@ -158,6 +158,16 @@ describe("App", () => {
       window.history.pushState({}, "", "/");
     });
 
+    it("has the collapse button inside the left nav, not the top bar", async () => {
+      setup({}, []);
+      const { findByRole } = renderWithProviders(<App />);
+      const nav = await findByRole("navigation", { name: "Primary" });
+      const button = await findByRole("button", { name: "Collapse sidebar" });
+      expect(nav).toContainElement(button);
+      button.click();
+      expect(await findByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
+    });
+
     it("offers no Admin group without the usage API or limits", async () => {
       const fn = setup({}, ["/llm-usage-admins"]);
       const { findByRole, queryByText, queryByRole } = renderWithProviders(<App />);
