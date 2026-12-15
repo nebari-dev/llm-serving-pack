@@ -57,7 +57,9 @@ export function AdminKeysPage() {
 
   const owners = data ? byOwner(data.keys) : [];
   const awayOwners = owners.filter((o) => away(o, data?.ownerSeen ?? null));
-  const shown = onlyAway ? awayOwners : owners;
+  // With no away owner left, such as after their last key is revoked, the
+  // filter has nothing to show and its button is gone: show everyone.
+  const shown = onlyAway && awayOwners.length > 0 ? awayOwners : owners;
 
   return (
     <div className="flex w-full flex-col gap-6 px-10 py-8">

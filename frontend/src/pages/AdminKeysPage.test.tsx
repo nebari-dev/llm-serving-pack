@@ -83,6 +83,33 @@ describe("AdminKeysPage", () => {
     expect(screen.getByRole("region", { name: "bob" })).toBeInTheDocument();
   });
 
+  it("shows everyone again once the last away owner's keys are revoked", async () => {
+    let keys = answer.keys;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_input: string, init?: RequestInit) => {
+        if (init?.method === "DELETE") {
+          keys = keys.filter((k) => k.clientId !== "k-bob");
+        }
+        return Promise.resolve({
+          ok: true,
+          status: init?.method === "DELETE" ? 204 : 200,
+          json: async () => ({ ...answer, keys }),
+          text: async () => "",
+        } as unknown as Response);
+      }),
+    );
+    render();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Show only owners not seen in 7 days" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Revoke Old bot" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke key" }));
+
+    expect(await screen.findByRole("region", { name: "ada" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "bob" })).not.toBeInTheDocument();
+  });
+
   it("says when sign-ins aren't recorded", async () => {
     stub({ ...answer, ownerSeen: null });
     render();
