@@ -45,6 +45,8 @@ export let now: () => number = mock.now
 export let session: Session = mock.session
 /** Mock-mode fixture for GET /summary. */
 export const seedSummary: Summary = mock.summary
+/** Mock-mode fixture for GET /pricing. */
+export const seedPricing: mock.Pricing = mock.pricing
 /** Mock only: the fixtures' one price per model. */
 export const seedRates: Record<string, mock.MockModel> | null = dataMode === 'api' ? null : mock.modelById
 

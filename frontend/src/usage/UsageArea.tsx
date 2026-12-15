@@ -16,6 +16,7 @@ import { Kbd } from '@/usage/components/page'
 import { ReceiptDrawer } from '@/usage/components/receipt-drawer'
 import { KeysPage } from '@/usage/pages/keys'
 import { OverviewPage } from '@/usage/pages/overview'
+import { PricingPage } from '@/usage/pages/pricing'
 import { SpendPage } from '@/usage/pages/spend'
 import { TrafficPage } from '@/usage/pages/traffic'
 import { AppStateProvider, timeRanges, useApp } from '@/usage/state/app-state'
@@ -42,6 +43,7 @@ function UsageFrame() {
         <Route path="traffic" element={<TrafficPage />} />
         <Route path="spend" element={<SpendPage />} />
         <Route path="keys" element={<KeysPage />} />
+        <Route path="pricing" element={<PricingPage />} />
         <Route path="*" element={<Navigate to="/usage" replace />} />
       </Routes>
       <ReceiptDrawer />
