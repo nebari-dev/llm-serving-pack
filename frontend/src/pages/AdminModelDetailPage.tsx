@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/table";
 import { useAdminModels } from "@/hooks/useAdminModels";
 import { formatDate } from "@/lib/format";
-import { behindSpec, formatChange } from "@/lib/modelHealth";
+import { behindSpec, formatChange, isSwitchedOff } from "@/lib/modelHealth";
 import { modelStatus } from "@/lib/modelStatus";
 import type { ModelHealth } from "@/lib/types";
 
@@ -151,7 +151,7 @@ function ModelHealthDetail({ model }: { model: ModelHealth }) {
                     </div>
                   </TableCell>
                   <TableCell>
-                    <ConditionStatusBadge status={c.status} />
+                    <ConditionStatusBadge status={c.status} off={isSwitchedOff(c)} />
                   </TableCell>
                   <TableCell className="whitespace-nowrap">{c.reason || "—"}</TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">

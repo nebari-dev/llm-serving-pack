@@ -8,17 +8,24 @@ const toneClass: Record<string, string> = {
   Unknown: "bg-warning text-warning-foreground",
 };
 
-/** A condition's status (True, False or Unknown) as a colored chip. */
+const neutral = "bg-secondary text-secondary-foreground";
+
+/**
+ * A condition's status (True, False or Unknown) as a colored chip. With `off`,
+ * for an endpoint the spec switched off, it reads "Off" in a neutral tone
+ * instead of a red "False".
+ */
 export function ConditionStatusBadge({
   status,
+  off = false,
   className,
 }: {
   status: string;
+  off?: boolean;
   className?: string;
 }) {
-  return (
-    <Badge className={cn(toneClass[status] ?? "bg-secondary text-secondary-foreground", className)}>
-      {status || "Unset"}
-    </Badge>
-  );
+  if (off) {
+    return <Badge className={cn(neutral, className)}>Off</Badge>;
+  }
+  return <Badge className={cn(toneClass[status] ?? neutral, className)}>{status || "Unset"}</Badge>;
 }

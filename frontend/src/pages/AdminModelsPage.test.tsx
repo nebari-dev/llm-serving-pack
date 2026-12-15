@@ -82,6 +82,26 @@ describe("AdminModelsPage", () => {
     expect(within(provider).getByText("None reported")).toBeInTheDocument();
   });
 
+  it("shows an endpoint the spec switched off as Off, not as a fault", async () => {
+    stubAdminApi([
+      rawHealth({
+        conditions: [
+          {
+            type: "InternalEndpointReady",
+            status: "False",
+            reason: "EndpointDisabled",
+            message: "endpoint disabled in spec",
+            lastTransitionTime: null,
+          },
+        ],
+      }),
+    ]);
+    renderPage();
+    expect(await screen.findByText("All 1 models are ready.")).toBeInTheDocument();
+    expect(screen.getByText("Off")).toBeInTheDocument();
+    expect(screen.queryByText("False")).not.toBeInTheDocument();
+  });
+
   it("says so when every model is ready", async () => {
     stubAdminApi([rawHealth(), rawHealth({ name: "qwen" })]);
     renderPage();

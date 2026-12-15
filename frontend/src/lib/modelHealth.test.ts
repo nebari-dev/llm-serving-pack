@@ -3,7 +3,13 @@ import { describe, expect, it } from "vitest";
 import { toModelHealth } from "@/hooks/useAdminModels";
 import { rawHealth } from "@/pages/adminModels.fixtures";
 
-import { behindSpec, formatChange, headlineCondition, needsAttention } from "./modelHealth";
+import {
+  behindSpec,
+  formatChange,
+  headlineCondition,
+  isSwitchedOff,
+  needsAttention,
+} from "./modelHealth";
 
 const cond = (type: string, status: string) => ({
   type,
@@ -35,6 +41,36 @@ describe("modelHealth", () => {
       headlineCondition(toModelHealth(rawHealth({ conditions: [cond("New", "True")] })))?.type,
     ).toBe("New");
     expect(headlineCondition(toModelHealth(rawHealth({ conditions: null })))).toBeUndefined();
+  });
+
+  // What the operator writes for an endpoint the spec turns off
+  // (operator/internal/controller/conditions.go, disabledCondition).
+  const switchedOff = {
+    type: "InternalEndpointReady",
+    status: "False",
+    reason: "EndpointDisabled",
+    message: "endpoint disabled in spec",
+    lastTransitionTime: null,
+  };
+
+  it("does not count an endpoint the spec switched off as a fault", () => {
+    const ready = toModelHealth(
+      rawHealth({ conditions: [switchedOff, cond("ExternalEndpointReady", "True")] }),
+    );
+    expect(isSwitchedOff(switchedOff)).toBe(true);
+    expect(isSwitchedOff(cond("A", "False"))).toBe(false);
+    expect(needsAttention(ready)).toBe(false);
+    expect(headlineCondition(ready)?.type).toBe("ExternalEndpointReady");
+
+    // A real fault beside it still counts, and is the headline.
+    const broken = toModelHealth(rawHealth({ conditions: [switchedOff, cond("Bad", "False")] }));
+    expect(needsAttention(broken)).toBe(true);
+    expect(headlineCondition(broken)?.type).toBe("Bad");
+
+    // With nothing else to show, the switched-off endpoint is the headline.
+    expect(headlineCondition(toModelHealth(rawHealth({ conditions: [switchedOff] })))?.type).toBe(
+      "InternalEndpointReady",
+    );
   });
 
   it("is behind the spec only once the operator has seen a generation", () => {

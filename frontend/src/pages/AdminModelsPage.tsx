@@ -12,7 +12,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAdminModels } from "@/hooks/useAdminModels";
-import { formatChange, headlineCondition, needsAttention } from "@/lib/modelHealth";
+import { formatChange, headlineCondition, isSwitchedOff, needsAttention } from "@/lib/modelHealth";
 import { modelStatus } from "@/lib/modelStatus";
 import { adminModelPath } from "@/lib/paths";
 import type { ModelHealth } from "@/lib/types";
@@ -107,7 +107,7 @@ function HealthRow({ model }: { model: ModelHealth }) {
       <TableCell>
         {cond ? (
           <div className="flex items-center gap-2">
-            <ConditionStatusBadge status={cond.status} />
+            <ConditionStatusBadge status={cond.status} off={isSwitchedOff(cond)} />
             <div className="flex flex-col">
               <span className="text-sm">{cond.type}</span>
               <span className="whitespace-nowrap text-muted-foreground text-xs">
