@@ -112,9 +112,35 @@ After the upgrade:
 
 Refusals from before the upgrade are not counted.
 
+### Upgrading from 0.1.4 or earlier: `llm-usage-admins` may list and revoke everyone's API keys
+
+This applies to every install with the key manager. The web app has two new
+admin pages, **Admin > Model health** and **Admin > All API keys**, and the
+key manager has the routes behind them: `GET /api/admin/models`,
+`GET /api/admin/keys` and `DELETE /api/admin/keys/{namespace}/{model}/{clientID}`.
+The last one revokes anyone's key.
+
+`keyManager.adminGroups` says who may use them. It is empty by default, and
+empty means `llm-usage-admins`, not nobody. Until this release the members of
+that group could only read usage and, with `limits.enabled`, change limits.
+After the upgrade they can also see every model's health, list every API key
+and revoke any of them, with no value changed.
+
+After the upgrade:
+
+- Check who is in `llm-usage-admins`. If all of them may revoke other
+  people's keys, nothing needs doing.
+- Otherwise set `keyManager.adminGroups` to the groups that may, such as
+  `[llm-key-admins]`, and add those people to them in Keycloak. The value is
+  compared in `auth.oidc.groupsClaimForm`, as model access is.
+
+There is no value that turns the admin routes off. To leave them to nobody,
+name a group that has no members.
+
 ### Upgrading from 0.1.4 or earlier: the usage console's pages move into the web app
 
-This applies to installs with `openmeter.enabled`. The usage console's pages
+This applies to installs with `openmeter.enabled`. For the `nebari-openmeter`
+chart installed on its own, see the end of this entry. The usage console's pages
 (Overview, Traffic, Spend and Keys) are now part of the pack's web app, at
 the key manager's address (`keyManager.nebariApp.hostname`), under **Admin**
 in the left nav. The console's own address (`openmeter.nebariapp.hostname`)
@@ -132,7 +158,8 @@ After the upgrade:
   `openmeter.nebariapp.landingPage.enabled: false`.
 - Nothing changes in who may see usage: the members of
   `openmeter.nebariapp.auth.groups` (default `llm-usage-admins`). The app
-  shows the pages only to them.
+  shows the pages only to them. What that group may do with API keys does
+  change: see the entry above.
 - The chart adds a ConfigMap, `<release>-openmeter-console-clients`, and a
   NetworkPolicy, `<release>-openmeter-console-key-manager`, in OpenMeter's
   namespace. With `openmeter.namespace` set and Argo CD, the Application
@@ -142,6 +169,19 @@ After the upgrade:
   pages at the console's address, and the app's usage pages still work with
   it only if that tag has the `OIDC_OTHER_CLIENT_IDS` setting (this release
   or later): pin the tag this release ships.
+
+The `nebari-openmeter` chart installed on its own, with the pack pointed at
+it through `usage.openmeter.url`, has no usage pages after this upgrade. Its
+console serves the usage API only, and the web app shows the usage pages only
+with the bundled OpenMeter. The pack still records usage against it and,
+with `limits.enabled`, enforces limits and shows My usage. In that setup:
+
+- Bookmarks to the console's address answer `404`. There is no page to
+  redirect to.
+- The chart no longer adds the "LLM usage" tile to the Nebari landing page.
+- To keep the usage pages, move to the bundled OpenMeter
+  (`openmeter.enabled: true` in the pack), or stay on the release before
+  this one until you can.
 
 ### Upgrading from 0.1.4 or earlier: two more caller headers removed (C2)
 
