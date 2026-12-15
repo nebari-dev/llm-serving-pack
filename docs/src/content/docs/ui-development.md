@@ -1,8 +1,10 @@
 ---
 title: Key-manager UI development
 ---
-A one-command local environment for working on the key-manager web UI, with a
-populated model list and hot reload. You do not need to understand the operator,
+A one-command local environment for working on the pack's web app, with a
+populated model list and hot reload. The app holds the Models pages, API keys,
+My usage, the admin pages (Model health, All API keys, Limits) and the usage
+pages under `src/usage/`. You do not need to understand the operator,
 the gateway, or Kubernetes to use it.
 
 ## What you get
@@ -103,15 +105,24 @@ mock-vllm images.)
 
 ## API reference (what the UI calls)
 
-All under `/api`, all gated by auth (bypassed in dev mode):
+All under `/api`, all gated by auth (bypassed in dev mode). Each route's full
+contract is in `docs/architecture/contracts.md`.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/me` | Current user identity (username, groups). |
 | GET | `/api/models` | Models the user may mint keys for, each with its access, the model IDs it serves and its readiness (`Phase`, `ReadyReplicas`, `DesiredReplicas`). |
 | GET | `/api/keys` | The user's existing keys. |
-| POST | `/api/keys` | Mint a key. Body: `{"modelName": "<model>"}`. |
+| POST | `/api/keys` | Mint a key. Body: `{"modelName": "<model>"}`, with an optional `description` and `expiresAt`. |
+| PATCH | `/api/keys/{namespace}/{model}/{clientID}` | Rename a key. |
 | DELETE | `/api/keys/{namespace}/{model}/{clientID}` | Revoke a key. |
+| GET | `/api/usage/me` | The user's spend this month and per key (`usage.enabled`, with `limits.enabled` or tag dimensions). |
+| GET | `/api/limits/me` | The user's spend limit (`limits.enabled`). |
+| GET | `/api/admin/models`, `/api/admin/keys` | Model health and every key (`keyManager.adminGroups`). |
+| DELETE | `/api/admin/keys/{namespace}/{model}/{clientID}` | Revoke anyone's key (`keyManager.adminGroups`). |
+| GET, PUT, DELETE | `/api/limits`, `/api/limits/default`, `/api/limits/groups`, `/api/limits/people` | Read and set limits (limits admins). |
+| GET | `/api/limits/spend`, `/api/limits/spend/{subject}`, `/api/limits/checkers` | People near their limit, one person, checker health (limits admins). |
+| GET | `/api/v1/...` | The usage pages' data, passed on to the usage API (`openmeter.enabled`). |
 
 ## Troubleshooting
 
