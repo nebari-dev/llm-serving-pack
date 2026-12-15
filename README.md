@@ -9,7 +9,7 @@ You apply an `LLMModel` custom resource and the operator handles the rest: model
 
 Each model gets per-model access control via OIDC groups (works with any OIDC provider, tested against Keycloak). Two auth endpoints are created per model: external access via API keys, and internal access via Keycloak JWT. The two differ in how callers authenticate; neither restricts where callers connect from. Both paths go through Envoy AI Gateway for token counting and rate limiting.
 
-An optional key manager lets users generate and revoke API keys for models they have access to: a React single-page app (served by its own nginx image) backed by an API-only Go service, with SPA-managed Keycloak login.
+An optional key manager lets users generate and revoke API keys for models they have access to. Its web app, a React single-page app served by its own nginx image with SPA-managed Keycloak login, also shows model readiness, each person's usage and spend limit, and admin pages for model health, every key, spend limits and the usage pages.
 
 Models can be loaded from HuggingFace (default) or mounted as OCI/modelcar images. Model downloads use a purpose-built [distroless container image](model-downloader/) with pixi-managed dependencies for reproducibility.
 
