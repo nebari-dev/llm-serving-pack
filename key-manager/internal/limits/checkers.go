@@ -113,7 +113,7 @@ func (d *DNSCheckers) readPod(ctx context.Context, addr string) CheckerPod {
 		pod.Error = "no answer"
 		return pod
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		pod.Error = fmt.Sprintf("answered %d", resp.StatusCode)
 		return pod
