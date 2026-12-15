@@ -175,11 +175,11 @@ describe('troubleshooting', () => {
 });
 
 describe('manifest reconciliation (NIC source of truth)', () => {
-  it('argocd-application.yaml uses the published OCI chart (0.1.4) + NIC clusterIssuer + longhorn', () => {
+  it('argocd-application.yaml uses the published OCI chart (0.2.0) + NIC clusterIssuer + longhorn', () => {
     const m = readExample('argocd-application.yaml');
     expect(m).toMatch(/repoURL:\s*quay\.io\/nebari\/charts\b/);
     expect(m).toMatch(/chart:\s*nebari-llm-serving\b/);
-    expect(m).toMatch(/targetRevision:\s*"0\.1\.4"/);
+    expect(m).toMatch(/targetRevision:\s*"0\.2\.0"/);
     expect(m).toMatch(/clusterIssuer:\s*letsencrypt-issuer\b/);
     expect(m).toMatch(/storageClassName:\s*longhorn\b/);
     expect(m).not.toMatch(/path:\s*charts\/nebari-llm-serving\b/);
@@ -233,11 +233,11 @@ describe('manifest reconciliation (NIC source of truth)', () => {
     const gie = findApp(exampleApps(), 'gateway-api-inference-extension');
     expect(gie.spec.source.targetRevision).toBe(pinFromVersionsEnv('GIE_VERSION'));
   });
-  it('installation.md installs the pack from the published OCI chart (0.1.4)', () => {
+  it('installation.md installs the pack from the published OCI chart (0.2.0)', () => {
     const page = readPage('installation.md');
     expect(page).toMatch(/repoURL:\s*quay\.io\/nebari\/charts\b/);
     expect(page).toMatch(/chart:\s*nebari-llm-serving\b/);
-    expect(page).toMatch(/targetRevision:\s*"0\.1\.4"/);
+    expect(page).toMatch(/targetRevision:\s*"0\.2\.0"/);
     expect(page).not.toMatch(/path:\s*charts\/nebari-llm-serving\b/);
     expect(page).not.toMatch(/targetRevision:\s*v0\.1\.0-alpha\.9\b/);
   });
