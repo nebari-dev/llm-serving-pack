@@ -2,8 +2,8 @@
 title: Key-manager UI development
 ---
 A one-command local environment for working on the pack's web app, with a
-populated model list and hot reload. The app holds the Models pages, API keys,
-My usage, the admin pages (Model health, All API keys, Limits) and the usage
+populated model list and hot reload. The app holds the Models pages, Keys,
+Usage, the admin pages (Model health, All API keys, Limits) and the usage
 pages under `src/usage/`. You do not need to understand the operator,
 the gateway, or Kubernetes to use it.
 

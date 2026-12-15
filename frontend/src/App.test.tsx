@@ -51,7 +51,7 @@ describe("App", () => {
     );
 
     const { findByRole, getByRole } = renderWithProviders(<App />);
-    expect(getByRole("heading", { level: 1, name: "API keys" })).toBeInTheDocument();
+    expect(getByRole("heading", { level: 1, name: "Keys" })).toBeInTheDocument();
     expect(await findByRole("button", { name: /create new key/i })).toBeInTheDocument();
     window.history.pushState({}, "", "/");
   });
@@ -161,7 +161,7 @@ describe("App", () => {
     it("offers no Admin group without the usage API or limits", async () => {
       const fn = setup({}, ["/llm-usage-admins"]);
       const { findByRole, queryByText, queryByRole } = renderWithProviders(<App />);
-      await findByRole("link", { name: "API keys" });
+      await findByRole("link", { name: "Keys" });
       await waitFor(() => expect(fn).toHaveBeenCalled());
       expect(queryByText("Admin")).not.toBeInTheDocument();
       expect(queryByRole("link", { name: "Overview" })).not.toBeInTheDocument();
@@ -244,7 +244,7 @@ describe("App", () => {
     it("offers My usage only when the install has it", async () => {
       setup({ myUsage: true }, []);
       const { findByRole } = renderWithProviders(<App />);
-      expect(await findByRole("link", { name: "My usage" })).toHaveAttribute("href", "/my-usage");
+      expect(await findByRole("link", { name: "Usage" })).toHaveAttribute("href", "/my-usage");
     });
 
     it("sends anyone to the home page from My usage when the install lacks it", async () => {
@@ -253,7 +253,7 @@ describe("App", () => {
       const { findByRole, queryByRole } = renderWithProviders(<App />);
       await findByRole("heading", { level: 1, name: "Models" });
       expect(window.location.pathname).toBe("/");
-      expect(queryByRole("link", { name: "My usage" })).not.toBeInTheDocument();
+      expect(queryByRole("link", { name: "Usage" })).not.toBeInTheDocument();
       expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/usage/"))).toBe(false);
     });
 

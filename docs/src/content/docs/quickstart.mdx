@@ -194,7 +194,7 @@ curl -X POST https://keys.llm.<baseDomain>/api/keys \
   -d '{"modelName": "Qwen/Qwen3.5-35B-A3B-GPTQ-Int4"}'
 ```
 
-To revoke a key, delete it on the web app's API keys page, or call `DELETE /api/keys/{namespace}/{model}/{clientID}` with the same bearer token (the `namespace`, `model`, and `clientID` come from the mint response, or from `GET /api/keys`). A revoked key immediately returns 401 on the external route.
+To revoke a key, delete it on the web app's Keys page, or call `DELETE /api/keys/{namespace}/{model}/{clientID}` with the same bearer token (the `namespace`, `model`, and `clientID` come from the mint response, or from `GET /api/keys`). A revoked key immediately returns 401 on the external route.
 
 ### Internal access (Keycloak JWT)
 

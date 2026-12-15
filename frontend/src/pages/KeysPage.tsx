@@ -18,7 +18,7 @@ export function KeysPage() {
     <>
       <div className="flex w-full flex-col gap-6 px-10 py-8">
         <header className="flex flex-col gap-1">
-          <h1 className="font-semibold text-2xl tracking-tight">API keys</h1>
+          <h1 className="font-semibold text-2xl tracking-tight">Keys</h1>
           <p className="text-muted-foreground text-sm">
             View and manage your API keys. Do not share your API keys with others or expose them in
             the browser or shared repositories.

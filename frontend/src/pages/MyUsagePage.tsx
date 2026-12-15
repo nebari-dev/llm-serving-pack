@@ -34,7 +34,7 @@ export function MyUsagePage() {
   return (
     <div className="flex w-full flex-col gap-6 px-10 py-8">
       <header className="flex flex-col gap-1">
-        <h1 className="font-semibold text-2xl tracking-tight">My usage</h1>
+        <h1 className="font-semibold text-2xl tracking-tight">Usage</h1>
         <p className="text-muted-foreground text-sm">
           {data ? monthOf(data.periodStart) : "This month"}, as the platform prices it. Only you see
           these numbers.

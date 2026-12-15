@@ -39,12 +39,6 @@ export function AppSidebar() {
   const access = useAccess();
 
   const admin: Item[] = [];
-  if (access.modelsAdmin) {
-    admin.push(
-      { to: "/admin/models", label: "Model health", icon: HeartPulse },
-      { to: "/admin/keys", label: "All API keys", icon: KeySquare },
-    );
-  }
   if (access.usage) {
     admin.push(
       { to: "/usage", label: "Overview", icon: Gauge },
@@ -57,13 +51,19 @@ export function AppSidebar() {
   if (access.limitsAdmin) {
     admin.push({ to: "/admin/limits", label: "Limits", icon: SlidersHorizontal });
   }
+  if (access.modelsAdmin) {
+    admin.push(
+      { to: "/admin/models", label: "Model health", icon: HeartPulse },
+      { to: "/admin/keys", label: "All API keys", icon: KeySquare },
+    );
+  }
 
   const mine: Item[] = [
     { to: "/", label: "Models", icon: Boxes },
-    { to: "/keys", label: "API keys", icon: KeyRound },
+    { to: "/keys", label: "Keys", icon: KeyRound },
   ];
   if (access.myUsage) {
-    mine.push({ to: "/my-usage", label: "My usage", icon: Wallet });
+    mine.push({ to: "/my-usage", label: "Usage", icon: Wallet });
   }
 
   const groups: Group[] = [{ items: mine }];

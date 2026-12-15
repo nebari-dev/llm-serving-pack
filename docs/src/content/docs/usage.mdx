@@ -635,7 +635,7 @@ page's, grouped by agent and by instance. Only calls from a trusted client
 
 ## Keys' last use
 
-With `usage.enabled`, the API keys page shows when each key was last used, and
+With `usage.enabled`, the Keys page shows when each key was last used, and
 Admin > All API keys shows it for every key. The key manager reads it from
 OpenMeter's `llm_requests` meter, to the hour for the last 48 hours and to the
 UTC day before that, looking back 90 days. A key unused in that time reads
@@ -645,11 +645,11 @@ the column is not shown.
 
 ## My usage
 
-Every signed-in person can see their own spend this month on **My usage** in
+Every signed-in person can see their own spend this month on **Usage** in
 the web app's left nav, without being in a usage admin group. It shows the
 month's total (with their limit and where it comes from, when limits are on)
 and the spend by model, by API key and, on the bundled OpenMeter with
-`openmeter.meters.tagDimensions`, by agent. The API keys page gains a "This
+`openmeter.meters.tagDimensions`, by agent. The Keys page gains a "This
 month" column with each key's spend.
 
 The key manager reads it from OpenMeter by the meters' `subject` key, for the
