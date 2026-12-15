@@ -3,6 +3,8 @@
 // together, exactly as the server reads them. An empty value is the
 // untagged group: usage with no tag, or from before tags existed.
 
+import { keyLabel } from '@/usage/data/catalog'
+
 export const tagDims = ['surface', 'agent', 'instance', 'user'] as const
 export type TagDim = (typeof tagDims)[number]
 export type TagFilters = Record<TagDim, string[]>
@@ -17,6 +19,7 @@ export const isTagGroupDim = (dim: string) => dim === 'surface' || dim === 'agen
 
 /** A spend group's name: the server sends the untagged group as id "" with an empty label. */
 export function groupName(dim: string, id: string, label: string) {
+  if (dim === 'key') return keyLabel(id, label)
   return isTagGroupDim(dim) ? label || tagLabel(id) : label
 }
 

@@ -79,6 +79,36 @@ export async function apiReceipts<T>(path: string): Promise<{ rows: T[]; continu
 export type WireKey = Omit<ApiKey, 'lastUsed'> & { lastUsedAt: number | null }
 export const fromWire = (k: WireKey): ApiKey => ({ ...k, lastUsed: k.lastUsedAt ? ago(k.lastUsedAt) : 'never' })
 
+// What each key's owner called it, by key id. The usage API knows a key only
+// by its id; the key manager holds the description.
+let keyDescriptions: Record<string, string> = {}
+
+/**
+ * The name to show for a key: its owner's description where the signed-in
+ * person may read it, otherwise `fallback` (the key's id). For display only:
+ * filters and links keep using the id, since descriptions repeat.
+ */
+export const keyLabel = (id: string, fallback: string = id): string => keyDescriptions[id] || fallback
+
+/**
+ * Key descriptions from the key manager: everyone's for a key admin
+ * (GET /api/admin/keys), otherwise the person's own (GET /api/keys). A failed
+ * read leaves the ids showing.
+ */
+async function loadKeyDescriptions(): Promise<Record<string, string>> {
+  for (const path of ['/api/admin/keys', '/api/keys']) {
+    try {
+      const res = await authFetch(path, { headers: { Accept: 'application/json' } })
+      if (!res.ok) continue
+      const body = (await res.json()) as { keys?: { clientId: string; description?: string }[] | null }
+      return Object.fromEntries((body.keys ?? []).filter((k) => k.description).map((k) => [k.clientId, k.description as string]))
+    } catch {
+      // Try the next list, then fall back to ids.
+    }
+  }
+  return {}
+}
+
 const index = <T,>(xs: T[], id: (x: T) => string) => Object.fromEntries(xs.map((x) => [id(x), x]))
 
 let hydrated: Promise<void> | undefined
@@ -98,7 +128,7 @@ export function hydrate(): Promise<void> {
 async function load() {
   if (dataMode !== 'api') return
   session = await api<Session>('/session')
-  const [t, pr, m, k, rc, ts, ss] = await Promise.all([
+  const [t, pr, m, k, rc, ts, ss, kd] = await Promise.all([
     api<Team[]>('/teams'),
     api<Project[]>('/projects'),
     api<Model[]>('/models'),
@@ -106,7 +136,9 @@ async function load() {
     api<Receipt[]>('/receipts?limit=240'),
     api<SeriesPoint[]>('/series/traffic?range=24h'),
     api<SpendPoint[]>('/series/spend?days=30'),
+    loadKeyDescriptions(),
   ])
+  keyDescriptions = kd
   teams = t
   projects = pr
   models = m

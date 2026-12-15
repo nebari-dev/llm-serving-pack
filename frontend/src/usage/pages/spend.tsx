@@ -115,8 +115,8 @@ export function SpendPage() {
   const prevTotal = view.rows.reduce((a, r) => a + r.prevSpendUsd, 0)
   const delta = pctChange(windowTotal, prevTotal)
   const lastDay = period.periodEnd - 1
-  // The month figures cover the whole tenant even when a filter narrows the rest.
-  const wholeMonth = filtered ? <span className="block text-xs text-muted-foreground">Whole tenant, not filtered.</span> : null
+  // The month figures cover all usage even when a filter narrows the rest.
+  const wholeMonth = filtered ? <span className="block text-xs text-muted-foreground">All usage, not filtered.</span> : null
 
   return (
     <div className="flex flex-col">

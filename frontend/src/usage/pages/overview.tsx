@@ -5,10 +5,10 @@ import { Delta } from '@/usage/components/numbers'
 import { PageHeader, Section } from '@/usage/components/page'
 import { toneFill } from '@/usage/components/verdict'
 import { Button } from '@/components/ui/button'
-import { dataMode, type SeriesPoint, seedSummary, session, type Summary, trafficSeries } from '@/usage/data/catalog'
+import { dataMode, type SeriesPoint, seedSummary, type Summary, trafficSeries } from '@/usage/data/catalog'
 import { ago, clock, int, money, unpricedNote } from '@/usage/lib/format'
 import { cn } from '@/lib/utils'
-import { rangeLabel, type TimeRange, useApp, useReceipts } from '@/usage/state/app-state'
+import { rangeLabel, type TimeRange, timeRanges, useApp, useReceipts } from '@/usage/state/app-state'
 import { useLive, useNow } from '@/usage/state/live'
 
 // Overview: not a tile grid. A single vertical narrative:
@@ -69,7 +69,7 @@ export function OverviewPage() {
         title="Overview"
         description={
           <>
-            {session.tenant.name} / {session.environment}, {rangeLabel(range)}. Every number here drills to the receipts that compose it.
+            {timeRanges.find((x) => x.value === range)?.label ?? range}. Every number here drills to the receipts that compose it.
           </>
         }
       />

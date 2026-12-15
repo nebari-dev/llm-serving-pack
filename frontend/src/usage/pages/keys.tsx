@@ -7,7 +7,7 @@ import { EmptyState, PageHeader, Section } from '@/usage/components/page'
 import { VerdictBadge } from '@/usage/components/verdict'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import { type ApiKey, type WireKey, dataMode, fromWire, keys as seedKeys, teams } from '@/usage/data/catalog'
+import { type ApiKey, type WireKey, dataMode, fromWire, keyLabel, keys as seedKeys, teams } from '@/usage/data/catalog'
 import { clock, int, unpricedNote } from '@/usage/lib/format'
 import { useApp, useReceipts } from '@/usage/state/app-state'
 import { useLive } from '@/usage/state/live'
@@ -60,7 +60,7 @@ export function KeysPage() {
           <>
             <PageHeader title="Key not found" />
             <EmptyState
-              title={`No key with id ${selectedId} in this tenant.`}
+              title={`No key with id ${selectedId}.`}
               action={
                 <Button variant="outline" onClick={() => openKey(null)}>
                   Back to all keys
@@ -103,7 +103,7 @@ export function KeysPage() {
                         openKey(k.id)
                       }}
                     >
-                      {k.name}
+                      {keyLabel(k.id, k.name)}
                     </button>
                     <div className="font-mono text-xs text-muted-foreground">{k.prefix}…</div>
                   </TableCell>
@@ -158,7 +158,7 @@ function KeyDetail({ k, onBack }: { k: ApiKey; onBack: () => void }) {
   return (
     <div className="flex flex-col">
       <PageHeader
-        title={k.name}
+        title={keyLabel(k.id, k.name)}
         description={
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span className="font-mono">{k.prefix}…</span>
@@ -181,7 +181,7 @@ function KeyDetail({ k, onBack }: { k: ApiKey; onBack: () => void }) {
             <dt className="text-xs text-muted-foreground">Requests, last 24h</dt>
             <dd className="flex items-center gap-3">
               <span className="num font-mono text-xl font-semibold">{int(k.requests24h)}</span>
-              <Sparkline values={k.hourly24h} label={`Hourly requests for ${k.name}, last 24 hours`} />
+              <Sparkline values={k.hourly24h} label={`Hourly requests for ${keyLabel(k.id, k.name)}, last 24 hours`} />
             </dd>
           </div>
           <div className="md:px-4">
@@ -207,7 +207,7 @@ function KeyDetail({ k, onBack }: { k: ApiKey; onBack: () => void }) {
         }
       >
         {topModels.length ? (
-          <Table aria-label={`Top models for ${k.name}`}>
+          <Table aria-label={`Top models for ${keyLabel(k.id, k.name)}`}>
             <TableHeader>
               <TableRow>
                 <TableHead>Model</TableHead>

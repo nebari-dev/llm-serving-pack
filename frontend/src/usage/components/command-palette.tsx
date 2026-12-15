@@ -2,7 +2,7 @@ import { Boxes, FileText, KeyRound } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
-import { keys, models } from '@/usage/data/catalog'
+import { keyLabel, keys, models } from '@/usage/data/catalog'
 import { cn } from '@/lib/utils'
 import { receiptStream, useApp } from '@/usage/state/app-state'
 
@@ -27,7 +27,7 @@ export function CommandPalette() {
           out.push({
             id: 'r' + r.id,
             label: `Receipt ${r.id}`,
-            hint: `${r.keyName} · ${r.resolvedModel} · ${r.verdict}`,
+            hint: `${keyLabel(r.keyId, r.keyName)} · ${r.resolvedModel} · ${r.verdict}`,
             icon: FileText,
             run: () => openReceipt(r.id),
           })
@@ -36,7 +36,7 @@ export function CommandPalette() {
       }
     }
     const add = (items: Result[]) => out.push(...items.filter((i) => !needle || i.label.toLowerCase().includes(needle) || i.hint.toLowerCase().includes(needle)))
-    add(keys.map((k) => ({ id: 'k' + k.id, label: k.name, hint: `Key · ${k.prefix}… · ${k.team}`, icon: KeyRound, run: () => navigate(`/usage/keys?key=${k.id}`) })))
+    add(keys.map((k) => ({ id: 'k' + k.id, label: keyLabel(k.id, k.name), hint: `Key · ${k.prefix}… · ${k.team}`, icon: KeyRound, run: () => navigate(`/usage/keys?key=${k.id}`) })))
     add(models.map((m) => ({ id: 'm' + m.id, label: m.id, hint: `Model · ${m.provider}`, icon: Boxes, run: () => navigate(`/usage/traffic?model=${m.id}`) })))
     return out.slice(0, 12)
   }, [q, navigate, openReceipt])

@@ -4,7 +4,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Drawer, DrawerBody, DrawerContent, DrawerDescription, DrawerFooter, DrawerHeader, DrawerTitle } from '@/components/ui/drawer'
 import { toast } from '@/components/ui/toast'
-import { dataMode, type Receipt, tagDimensionsOn } from '@/usage/data/catalog'
+import { dataMode, keyLabel, type Receipt, tagDimensionsOn } from '@/usage/data/catalog'
 import { ago, clock } from '@/usage/lib/format'
 import { untaggedLabel } from '@/usage/lib/tags'
 import { cn } from '@/lib/utils'
@@ -223,7 +223,7 @@ function ReceiptBody({ r }: { r: Receipt }) {
           <dl className="mb-3 grid grid-cols-[6rem_1fr] gap-x-3 gap-y-1 text-sm">
             <KV k="Key">
               <Link to={`/usage/keys?key=${r.keyId}`} className="font-mono hover:underline">
-                {r.keyName}
+                {keyLabel(r.keyId, r.keyName)}
               </Link>{' '}
               <span className="text-muted-foreground">
                 · {r.team} / {r.project}

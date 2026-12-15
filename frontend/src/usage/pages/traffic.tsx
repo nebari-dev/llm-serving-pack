@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toast'
 import { TrafficViews } from '@/usage/components/traffic-views'
-import { keys, models, projects, type Receipt, tagDimensionsOn, teams, type Verdict } from '@/usage/data/catalog'
+import { keyLabel, keys, models, projects, type Receipt, tagDimensionsOn, teams, type Verdict } from '@/usage/data/catalog'
 import { clock } from '@/usage/lib/format'
 import { tagDims } from '@/usage/lib/tags'
 import { cn } from '@/lib/utils'
@@ -29,7 +29,7 @@ import { type Dim, type Filters, type TrafficWindow, useTrafficFeed } from '@/us
 // Traffic: a dense virtualized table over a live stream.
 
 const dims: { dim: Dim; label: string; values: { value: string; label: string }[] }[] = [
-  { dim: 'key', label: 'Key', values: keys.map((k) => ({ value: k.name, label: k.name })) },
+  { dim: 'key', label: 'Key', values: keys.map((k) => ({ value: k.name, label: keyLabel(k.id, k.name) })) },
   { dim: 'team', label: 'Team', values: teams.map((t) => ({ value: t.id, label: t.name })) },
   // By id, labelled with the team, since names repeat across teams.
   {
@@ -585,7 +585,7 @@ const TrafficRow = memo(function TrafficRow({
           onMove(index, e.key === 'ArrowDown' ? 1 : -1)
         }
       }}
-      aria-label={`${clock(r.ts)} ${r.keyName} ${r.resolvedModel} ${r.inFlight ? 'streaming' : meta.label}${failed ? `, failed ${r.status}` : ''}`}
+      aria-label={`${clock(r.ts)} ${keyLabel(r.keyId, r.keyName)} ${r.resolvedModel} ${r.inFlight ? 'streaming' : meta.label}${failed ? `, failed ${r.status}` : ''}`}
       className={cn('group cursor-pointer outline-none hover:bg-muted focus-visible:bg-muted', isNew && 'motion-safe:animate-row-arrive')}
     >
       {/* Verdict is the leftmost signal: a color bar at the row edge. */}
@@ -598,7 +598,7 @@ const TrafficRow = memo(function TrafficRow({
         {isNew && <span className="absolute inset-y-0 left-0 hidden w-0.5 bg-primary motion-reduce:block" aria-hidden="true" />}
       </td>
       <td className={cn(cell, 'sticky left-2 z-[1] num font-mono text-xs', pinnedBg)}>{clock(r.ts)}</td>
-      <td className={cn(cell, 'sticky left-[6.5rem] z-[1] border-r font-mono text-xs', pinnedBg)}>{r.keyName}</td>
+      <td className={cn(cell, 'sticky left-[6.5rem] z-[1] border-r font-mono text-xs', pinnedBg)}>{keyLabel(r.keyId, r.keyName)}</td>
       {cols.map((c) => {
         switch (c) {
           case 'team':

@@ -62,12 +62,12 @@ describe('Spend page with api-shaped untagged usage', () => {
     expect(spendCsv(view).split('\n').some((l) => l.startsWith('untagged,'))).toBe(true)
   })
 
-  it('says the month figures are the whole tenant when a filter is on, and not otherwise', async () => {
+  it('says the month figures cover all usage when a filter is on, and not otherwise', async () => {
     await open('/usage/spend?surface=chat')
-    expect(document.body.textContent).toContain('Whole tenant, not filtered.')
+    expect(document.body.textContent).toContain('All usage, not filtered.')
     cleanup()
     await open('/usage/spend')
-    expect(document.body.textContent).not.toContain('Whole tenant, not filtered.')
+    expect(document.body.textContent).not.toContain('All usage, not filtered.')
   })
 
   it('keeps the grouping and the tab in the URL', async () => {
@@ -102,7 +102,7 @@ describe('Spend page by tag dimensions', () => {
     await open('/usage/spend?by=agent&view=breakdown&surface=chat')
     expect(screen.getByRole('toolbar', { name: 'Spend filters' })).toBeTruthy()
     expect(screen.getByRole('table', { name: /spend by agent/i })).toBeTruthy()
-    expect(document.body.textContent).toContain('Whole tenant, not filtered.')
+    expect(document.body.textContent).toContain('All usage, not filtered.')
   })
 
   it('with them off, renders as before them: no filters, no tag groupings, and a URL naming them changes nothing', async () => {
@@ -112,7 +112,7 @@ describe('Spend page by tag dimensions', () => {
     expect(screen.queryByRole('toolbar', { name: 'Spend filters' })).toBeNull()
     expect(screen.queryByRole('textbox', { name: /filter/i })).toBeNull()
     expect(screen.getByRole('table', { name: /spend by team/i })).toBeTruthy()
-    expect(document.body.textContent).not.toContain('Whole tenant, not filtered.')
+    expect(document.body.textContent).not.toContain('All usage, not filtered.')
     cleanup()
 
     const names: string[] = []
