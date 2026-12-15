@@ -42,6 +42,39 @@ export interface Model {
   provider: string
 }
 
+/** GET /pricing: each model served in the last 30 days, per model resource, with its price. */
+export interface Pricing {
+  from: number
+  to: number
+  /** Unpriced first, then most requests first. */
+  models: PricingModel[]
+}
+
+export interface PricingModel {
+  /** The model resource (LLMModel or PassthroughModel) that served it. */
+  resource: string
+  model: string
+  /** The provider of the resource's priced feature; "" when it has none. */
+  provider: string
+  requests: number
+  tokens: number
+  spendUsd: number
+  /** Requests whose tokens had no price, which spend leaves out. */
+  unpriced: number
+  /** Why `unpriced` is over zero: the resource has no priced feature, or the model no price. */
+  reason?: 'no_feature' | 'no_price'
+  /** The price OpenMeter applies now, or null for none. */
+  price: PricingRate | null
+}
+
+export interface PricingRate {
+  /** manual: the chart's openmeter.prices. synced: OpenMeter's public price sync. */
+  source: 'manual' | 'synced'
+  effectiveFrom: number
+  /** USD per million tokens by token type (input, output, cache_read, cache_write, reasoning). */
+  perMillionUsd: Partial<Record<'input' | 'output' | 'cache_read' | 'cache_write' | 'reasoning', number>>
+}
+
 /** Mock fixtures only: one price per model. */
 export interface MockModel extends Model {
   inPerM: number
@@ -432,4 +465,31 @@ export const summary: Summary = {
   current: { requests: seriesRequests, spendUsd: 3_184.62 },
   previous: { requests: Math.round(seriesRequests / 1.062), spendUsd: 3_184.62 / 1.418 },
   topTeamIncrease: { team: 'support', deltaUsd: 940 },
+}
+
+// ---- pricing ----------------------------------------------------------------
+
+/** GET /pricing from the fixtures: every model has a synced price; requests are the receipts'. */
+export const pricing: Pricing = {
+  from: NOW - 30 * 86_400_000,
+  to: NOW,
+  models: models
+    .map((m): PricingModel => {
+      const rs = seedReceipts.filter((r) => r.resolvedModel === m.id && r.costUsd !== null)
+      return {
+        resource: resources[m.provider].backend,
+        model: m.id,
+        provider: m.provider.toLowerCase(),
+        requests: rs.length,
+        tokens: rs.reduce((a, r) => a + r.inputTokens + r.outputTokens + r.reasoningTokens, 0),
+        spendUsd: Math.round(rs.reduce((a, r) => a + (r.costUsd ?? 0), 0) * 100) / 100,
+        unpriced: 0,
+        price: {
+          source: 'synced',
+          effectiveFrom: NOW - 7 * 86_400_000,
+          perMillionUsd: { input: m.inPerM, output: m.outPerM, cache_read: m.cachedPerM, reasoning: m.reasoningPerM },
+        },
+      }
+    })
+    .sort((a, b) => b.requests - a.requests),
 }

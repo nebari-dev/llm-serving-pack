@@ -1,6 +1,6 @@
 import { Download } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { StackedBars } from '@/usage/components/charts'
 import { Delta, Duration, Money, TokenCount } from '@/usage/components/numbers'
 import { PageHeader, Section } from '@/usage/components/page'
@@ -270,7 +270,10 @@ export function SpendPage() {
 function UnpricedNote({ n }: { n: number }) {
   return (
     <dd className="mt-0.5 text-xs text-muted-foreground">
-      {unpricedNote(n)}.
+      {unpricedNote(n)}.{' '}
+      <Link to="/usage/pricing" className="underline underline-offset-2 hover:text-foreground">
+        See what has no price
+      </Link>
     </dd>
   )
 }

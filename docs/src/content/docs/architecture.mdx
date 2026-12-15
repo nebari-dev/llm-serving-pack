@@ -446,7 +446,7 @@ There is no gateway `SecurityPolicy`, no oauth2-proxy sidecar, no cookie login, 
 
 ### One web app: keys, limits and usage
 
-The pack has one UI, the React app in `frontend/`, at the key manager's address. Its left nav holds each person's own pages (API keys) and an **Admin** group for the pages about everyone: the usage pages (Overview, Traffic, Spend, Key usage), when the install has the bundled OpenMeter, and Limits, when `limits.enabled`. The Admin group lists only the pages the signed-in person may use.
+The pack has one UI, the React app in `frontend/`, at the key manager's address. Its left nav holds each person's own pages (API keys) and an **Admin** group for the pages about everyone: the usage pages (Overview, Traffic, Spend, Key usage, Pricing), when the install has the bundled OpenMeter, and Limits, when `limits.enabled`. The Admin group lists only the pages the signed-in person may use.
 
 - **Sign-in (Model B, above):** JavaScript in the page (`keycloak-js`) sends the browser to Keycloak, keeps the token, and sends it on every API call; the gateway does not enforce sign-in. Moving the app to gateway sign-in is tracked in #222.
 - **The usage pages' data:** the app calls the usage API under `/api/v1/` at its own address. The key-manager checks the token and passes the request on to the usage API (`usage-console/server`, the chart's console) inside the cluster, which checks the token and the admin group itself. See [Usage](/usage/#the-usage-pages).

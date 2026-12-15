@@ -61,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	h("/teams", s.teams)
 	h("/projects", s.projects)
 	h("/models", s.models)
+	h("/pricing", s.pricing)
 	h("/keys", s.keys)
 	h("/series/traffic", s.trafficSeries)
 	h("/series/spend", s.spendSeries)

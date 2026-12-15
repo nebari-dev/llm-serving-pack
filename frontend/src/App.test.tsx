@@ -193,6 +193,15 @@ describe("App", () => {
       expect(await findByRole("link", { name: "Traffic" })).toBeInTheDocument();
     });
 
+    it("lists Pricing with the usage pages", async () => {
+      setup({ usage: { groups: ["llm-usage-admins"] } }, ["/llm-usage-admins"]);
+      const { findByRole } = renderWithProviders(<App />);
+      expect(await findByRole("link", { name: "Pricing" })).toHaveAttribute(
+        "href",
+        "/usage/pricing",
+      );
+    });
+
     it("shows Admin > Limits to a limits admin only", async () => {
       setup({ limitsAdminGroups: ["llm-usage-admins"] }, ["/llm-usage-admins"]);
       window.history.pushState({}, "", "/admin/limits");

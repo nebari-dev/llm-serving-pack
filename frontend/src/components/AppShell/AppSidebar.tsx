@@ -8,6 +8,7 @@ import {
   KeyRound,
   type LucideIcon,
   SlidersHorizontal,
+  Tags,
   Wallet,
 } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
@@ -46,6 +47,7 @@ export function AppSidebar() {
       { to: "/usage/traffic", label: "Traffic", icon: ArrowLeftRight },
       { to: "/usage/spend", label: "Spend", icon: CircleDollarSign },
       { to: "/usage/keys", label: "Key usage", icon: ChartNoAxesColumn },
+      { to: "/usage/pricing", label: "Pricing", icon: Tags },
     );
   }
   if (access.limitsAdmin) {

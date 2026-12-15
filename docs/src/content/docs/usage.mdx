@@ -502,7 +502,8 @@ With `openmeter.enabled`, the pack's web app (the key manager's address,
 `keyManager.nebariApp.hostname`) shows the usage read live from OpenMeter,
 under **Admin** in its left nav: an overview, every request (Traffic), spend
 by team, person, project (model resource), key, model or provider with a
-month-end projection, and each API key's owner and last day (Key usage). The
+month-end projection, each API key's owner and last day (Key usage), and
+each model's price (Pricing). The
 pages keep no data of their own and are read-only. They read the usage API,
 `openmeter-api` (`usage-console/server/cmd/openmeter-api`), which the chart
 calls the console. Without `openmeter.enabled`, or with
@@ -521,6 +522,16 @@ never added to `openmeter.modelResources` has no priced feature, so the
 pages mark its requests that report tokens as having no price and leave
 them out of spend rather than counting them as free. Removing a resource from
 the list later keeps its feature, so its usage stays priced.
+
+**Pricing** lists every model served in the last 30 days, per model resource,
+with the price OpenMeter applies to it now and whether that price is manual
+(`openmeter.prices`) or synced. Models with requests that have no price come
+first, each with the values that would price it: the resource's entry in
+`openmeter.modelResources` when the resource has no priced feature, or the
+model's entry in `openmeter.prices` when OpenMeter has no price for it. A
+catch-all `PassthroughModel` shows each model ID it was called with.
+OpenMeter prices past usage at the price in effect now, so a price set later
+also prices those requests.
 
 ### Who may see usage
 

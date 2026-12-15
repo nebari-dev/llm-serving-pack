@@ -25,7 +25,7 @@ beforeAll(() => {
 
 afterEach(() => cleanup())
 
-const routes = ['/usage', '/usage/traffic', '/usage/spend', '/usage/keys', '/usage/keys?key=k1']
+const routes = ['/usage', '/usage/traffic', '/usage/spend', '/usage/keys', '/usage/keys?key=k1', '/usage/pricing']
 
 describe('routes render', () => {
   for (const route of routes) {
