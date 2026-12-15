@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -28,6 +29,7 @@ import (
 	"github.com/nebari-dev/llm-serving-pack/limit-checker/internal/extproc"
 	"github.com/nebari-dev/llm-serving-pack/limit-checker/internal/sources"
 	"github.com/nebari-dev/llm-serving-pack/limit-checker/internal/spendcache"
+	"github.com/nebari-dev/llm-serving-pack/shared/checkerstatus"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
 	"github.com/nebari-dev/llm-serving-pack/shared/spend"
@@ -195,7 +197,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	health := &http.Server{Addr: cfg.HealthAddr, Handler: healthMux(), ReadHeaderTimeout: 5 * time.Second}
+	health := &http.Server{Addr: cfg.HealthAddr, Handler: healthMux(metrics.Status), ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		if err := health.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("health server stopped", "error", err)
@@ -240,13 +242,19 @@ func newKubeClient() (client.WithWatch, error) {
 	return client.NewWithWatch(restCfg, client.Options{Scheme: scheme})
 }
 
-// healthMux answers /healthz and /readyz. The checker is ready as soon as
-// it serves: before its sources have loaded, every check fails open.
-func healthMux() *http.ServeMux {
+// healthMux answers /healthz and /readyz, and the checker's counts at
+// /status (checkerstatus.Path) for the key manager's Checker health page.
+// The checker is ready as soon as it serves: before its sources have
+// loaded, every check fails open.
+func healthMux(status func() checkerstatus.Status) *http.ServeMux {
 	mux := http.NewServeMux()
 	ok := func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) }
 	mux.HandleFunc("GET /healthz", ok)
 	mux.HandleFunc("GET /readyz", ok)
+	mux.HandleFunc("GET "+checkerstatus.Path, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(status())
+	})
 	return mux
 }
 

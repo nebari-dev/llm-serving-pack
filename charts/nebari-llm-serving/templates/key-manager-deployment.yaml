@@ -66,6 +66,10 @@ spec:
               value: {{ .Values.limits.adminGroups | default list | join "," | quote }}
             - name: LLM_LIMITS_CONFIGMAP
               value: {{ printf "%s-limits" (include "nebari-llm-serving.fullname" .) | quote }}
+            # Each limit checker pod's counts, for the Checker health page:
+            # the headless Service's name and the pods' health port.
+            - name: LLM_LIMIT_CHECKER_STATUS
+              value: "{{ include "nebari-llm-serving.limitCheckerName" . }}-pods.{{ include "nebari-llm-serving.operatorNamespace" . }}.svc:8081"
             {{- end }}
             {{- if include "nebari-llm-serving.myUsageEnabled" . }}
             # My usage: GET /api/usage/me, each person's own spend this month.

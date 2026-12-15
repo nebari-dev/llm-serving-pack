@@ -9,6 +9,7 @@ import { AdminModelDetailPage } from "@/pages/AdminModelDetailPage";
 import { AdminModelsPage } from "@/pages/AdminModelsPage";
 import { KeysPage } from "@/pages/KeysPage";
 import { LimitsPage } from "@/pages/LimitsPage";
+import { LimitsPersonPage } from "@/pages/LimitsPersonPage";
 import { ModelDetailPage } from "@/pages/ModelDetailPage";
 import { ModelsPage } from "@/pages/ModelsPage";
 import { MyUsagePage } from "@/pages/MyUsagePage";
@@ -49,6 +50,9 @@ export function AppRoutes() {
           <Route path="admin/models/:kind/:namespace/:name" element={<AdminModelDetailPage />} />
         )}
         {access.limitsAdmin && <Route path="admin/limits" element={<LimitsPage />} />}
+        {access.limitsAdmin && (
+          <Route path="admin/limits/people/:subject" element={<LimitsPersonPage />} />
+        )}
         {access.usage && (
           <Route
             path="usage/*"

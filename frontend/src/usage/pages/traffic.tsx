@@ -18,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/toast'
+import { TrafficViews } from '@/usage/components/traffic-views'
 import { keys, models, projects, type Receipt, tagDimensionsOn, teams, type Verdict } from '@/usage/data/catalog'
 import { clock } from '@/usage/lib/format'
 import { tagDims } from '@/usage/lib/tags'
@@ -200,6 +201,9 @@ export function TrafficPage() {
             <p className="text-sm text-muted-foreground">
               Every request through the gateway, {rangeLabel(range)}. Click a row to open its receipt.
             </p>
+            <div className="mt-2">
+              <TrafficViews />
+            </div>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={shareView}>

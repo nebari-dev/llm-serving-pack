@@ -88,6 +88,10 @@ export interface ApiKey {
   lastUsedAt?: string | null;
   /** When the key stops working (RFC 3339); missing when it never expires. */
   expiresAt?: string | null;
+  /** The creator's OIDC subject; missing for keys minted before it was recorded. */
+  creatorSubject?: string;
+  /** For a key with no creatorSubject, the subject inferred from the creator's username. */
+  inferredSubject?: string;
 }
 
 /**
@@ -168,6 +172,64 @@ export interface LimitsList {
   default: DefaultLimit | null;
   groups: GroupLimit[] | null;
   people: PersonLimit[] | null;
+}
+
+/**
+ * One person's spend this month against the limit their recorded groups give
+ * them (GET /api/limits/spend). `recorded` is false when the key manager has
+ * no record of their groups; `refusals` is null when it could not be read.
+ */
+export interface PersonSpend {
+  subject: string;
+  username: string;
+  spent: string;
+  limit: string | null;
+  source: LimitSource;
+  group: string;
+  over: boolean;
+  recorded: boolean;
+  refusals: number | null;
+}
+
+/** GET /api/limits/spend */
+export interface PeopleSpend {
+  periodStart: string;
+  resetsAt: string;
+  currency: string;
+  people: PersonSpend[];
+}
+
+/** GET /api/limits/spend/{subject}: one person's spend, limit and why. */
+export interface PersonDetail extends PersonSpend {
+  periodStart: string;
+  resetsAt: string;
+  currency: string;
+  groups: string[];
+  groupsRecordedAt: string | null;
+  personalLimit: DefaultLimit | null;
+  groupLimits: GroupLimit[];
+  defaultLimit: DefaultLimit | null;
+}
+
+/** One limit checker pod's counts since it started (its GET /status). */
+export interface CheckerStatus {
+  pod: string;
+  startedAt: string;
+  checks: number;
+  refusals: number;
+  failOpen: Record<string, number> | null;
+  spendAgeSeconds: number | null;
+}
+
+/** GET /api/limits/checkers */
+export interface CheckerReport {
+  pods: { address: string; status: CheckerStatus | null; error?: string }[];
+  totals: {
+    checks: number;
+    refusals: number;
+    failOpen: Record<string, number>;
+    since: string | null;
+  };
 }
 
 /** One entry of a model's status.conditions, from GET /api/admin/models. */

@@ -31,7 +31,8 @@ The chart (`nebari-openmeter`) deploys:
   this repository): `bootstrap` creates the features and prices after each
   install or upgrade, `ensure-secret` makes the ClickHouse password and the encryption key
   once, and, only with `meters.tagDimensions` (which adds `surface`, `agent`,
-  `instance` and `subject` to both meters' `groupBy`, one way), `meters`, a
+  `instance` and `subject` to both meters' `groupBy`, and `limit` to
+  `llm_requests`, one way), `meters`, a
   pre-upgrade hook, adds new `groupBy` keys to the
   stored meters before the new config reaches OpenMeter, which otherwise
   refuses to start (`group by mismatch`). It fails the upgrade if a stored
