@@ -28,6 +28,7 @@ import (
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/limits"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/myusage"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/usageproxy"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
@@ -81,6 +82,15 @@ func main() {
 	// chart's keyManager.adminGroups). The default is the group the usage
 	// console and the limits admin routes use.
 	adminGroups := splitAndTrim(getEnvOrDefault("LLM_ADMIN_GROUPS", "llm-usage-admins"))
+	// My usage (GET /api/usage/me): each person's own spend this month, read
+	// from OpenMeter by the meters' subject key. The chart turns it on only
+	// where the meters carry that key; LLM_MY_USAGE_AGENTS says they also
+	// carry the agent key.
+	myUsageEnabled := strings.EqualFold(os.Getenv("LLM_MY_USAGE_ENABLED"), "true")
+	myUsageAgents := strings.EqualFold(os.Getenv("LLM_MY_USAGE_AGENTS"), "true")
+	if myUsageEnabled && os.Getenv("LLM_OPENMETER_URL") == "" {
+		log.Fatal("LLM_OPENMETER_URL is required when LLM_MY_USAGE_ENABLED=true")
+	}
 	if limitsEnabled && limitsConfigMap == "" {
 		log.Fatal("LLM_LIMITS_CONFIGMAP is required when LLM_LIMITS_ENABLED=true")
 	}
@@ -198,7 +208,14 @@ func main() {
 
 	// 8. Set up HTTP mux and routes. The key-manager is API-only; the React UI
 	// is served by a separate nginx image that reverse-proxies /api here.
-	mux := newMux(handler, limitsHandler, usageAPI)
+	var myUsageHandler *myusage.Handler
+	if myUsageEnabled {
+		om := spend.NewOpenMeter(openmeterapi.New(os.Getenv("LLM_OPENMETER_URL"), os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second}))
+		myUsageHandler = myusage.NewHandler(om, secretsMgr, myUsageAgents, time.Now)
+		logger.Info("my usage API enabled", "agents", myUsageAgents)
+	}
+
+	mux := newMux(handler, limitsHandler, myUsageHandler, usageAPI)
 
 	// Apply auth middleware only to /api/ routes.
 	authConfig := api.AuthConfig{
@@ -292,11 +309,14 @@ func main() {
 // When usageAPI is not nil (the install has the usage API) it answers every
 // GET under usageproxy.Prefix; without it those are 404.
 // main serves every /api/ route of it behind api.AuthMiddleware.
-func newMux(handler *api.Handler, limitsHandler *limits.Handler, usageAPI http.Handler) *http.ServeMux {
+func newMux(handler *api.Handler, limitsHandler *limits.Handler, myUsageHandler *myusage.Handler, usageAPI http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
 	if limitsHandler != nil {
 		limitsHandler.RegisterRoutes(mux)
+	}
+	if myUsageHandler != nil {
+		myUsageHandler.RegisterRoutes(mux)
 	}
 	if usageAPI != nil {
 		// The usage API is read-only.

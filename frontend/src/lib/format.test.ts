@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatAmount } from "./format";
+import { formatAmount, formatSpend } from "./format";
 
 describe("formatAmount", () => {
   it.each([
@@ -18,5 +18,14 @@ describe("formatAmount", () => {
     ["abc", "abc"],
   ])("%s -> %s", (input, want) => {
     expect(formatAmount(input)).toBe(want);
+  });
+});
+
+describe("formatSpend", () => {
+  it("shows dollars to the cent, and a tiny cost as under a cent", () => {
+    expect(formatSpend("1.5")).toBe("$1.50");
+    expect(formatSpend("0")).toBe("$0.00");
+    expect(formatSpend("0.004")).toBe("<$0.01");
+    expect(formatSpend("not-a-number")).toBe("not-a-number");
   });
 });

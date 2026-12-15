@@ -37,3 +37,16 @@ export function formatAmount(amount: string): string {
   }
   return `${m[1]}.${(m[2] ?? "").padEnd(2, "0").slice(0, 2)}`;
 }
+
+/**
+ * A dollar amount for a spend breakdown: "$1.20", or "<$0.01" for a cost
+ * above zero that two decimals would show as $0.00, so no spend reads as
+ * free.
+ */
+export function formatSpend(amount: string): string {
+  const shown = formatAmount(amount);
+  if (shown === "0.00" && /[1-9]/.test(amount)) {
+    return "<$0.01";
+  }
+  return /^\d/.test(shown) ? `$${shown}` : shown;
+}

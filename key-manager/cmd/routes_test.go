@@ -9,6 +9,7 @@ import (
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/api"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/limits"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/myusage"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
@@ -40,7 +41,7 @@ func TestLimitsRoutesOnlyWhenEnabled(t *testing.T) {
 				if tc.enabled {
 					lh = limits.NewHandler(emptyStore{}, noCosts{}, nil, []string{"llm-usage-admins"}, oidc.GroupFormPath, time.Now)
 				}
-				mux := newMux(api.NewHandler(nil, nil, discardLogger()), lh, nil)
+				mux := newMux(api.NewHandler(nil, nil, discardLogger()), lh, nil, nil)
 				srv := api.AuthMiddleware(api.AuthConfig{DevMode: true, DevIdentity: admin})(mux)
 				rec := httptest.NewRecorder()
 				srv.ServeHTTP(rec, httptest.NewRequest(rt.method, rt.target, strings.NewReader(rt.body)))
@@ -54,7 +55,7 @@ func TestLimitsRoutesOnlyWhenEnabled(t *testing.T) {
 		}
 	}
 	// The key routes are there either way.
-	mux := newMux(api.NewHandler(nil, nil, discardLogger()), nil, nil)
+	mux := newMux(api.NewHandler(nil, nil, discardLogger()), nil, nil, nil)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
 	if rec.Code != http.StatusOK {
@@ -77,12 +78,12 @@ func TestUsageRoutesOnlyWithUsageAPI(t *testing.T) {
 		return rr.Code
 	}
 
-	off := newMux(api.NewHandler(nil, nil, discardLogger()), nil, nil)
+	off := newMux(api.NewHandler(nil, nil, discardLogger()), nil, nil, nil)
 	if code := do(off, "GET", "/api/v1/demo/session"); code != http.StatusNotFound {
 		t.Errorf("no usage API: GET /api/v1/demo/session = %d, want 404", code)
 	}
 
-	on := newMux(api.NewHandler(nil, nil, discardLogger()), nil, usage)
+	on := newMux(api.NewHandler(nil, nil, discardLogger()), nil, nil, usage)
 	if code := do(on, "GET", "/api/v1/demo/spend?range=24h"); code != http.StatusOK {
 		t.Errorf("usage API: GET /api/v1/demo/spend = %d, want 200", code)
 	}
@@ -104,4 +105,23 @@ func slicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// TestMyUsageRouteOnlyWhenEnabled: without the my-usage handler the route
+// is 404, so the app hides the page; with it, it is served.
+func TestMyUsageRouteOnlyWhenEnabled(t *testing.T) {
+	user := api.UserInfo{Username: "ada"}
+	do := func(mh *myusage.Handler) int {
+		mux := newMux(api.NewHandler(nil, nil, discardLogger()), nil, mh, nil)
+		srv := api.AuthMiddleware(api.AuthConfig{DevMode: true, DevIdentity: user})(mux)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest("GET", "/api/usage/me", nil))
+		return rec.Code
+	}
+	if code := do(nil); code != http.StatusNotFound {
+		t.Errorf("off: %d, want 404", code)
+	}
+	if code := do(myusage.NewHandler(nil, nil, false, time.Now)); code != http.StatusOK {
+		t.Errorf("on: %d, want 200", code)
+	}
 }

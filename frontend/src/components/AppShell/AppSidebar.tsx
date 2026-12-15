@@ -8,6 +8,7 @@ import {
   KeyRound,
   type LucideIcon,
   SlidersHorizontal,
+  Wallet,
 } from "lucide-react";
 import { NavLink, useLocation } from "react-router-dom";
 
@@ -51,14 +52,15 @@ export function AppSidebar() {
     admin.push({ to: "/admin/limits", label: "Limits", icon: SlidersHorizontal });
   }
 
-  const groups: Group[] = [
-    {
-      items: [
-        { to: "/", label: "Models", icon: Boxes },
-        { to: "/keys", label: "API keys", icon: KeyRound },
-      ],
-    },
+  const mine: Item[] = [
+    { to: "/", label: "Models", icon: Boxes },
+    { to: "/keys", label: "API keys", icon: KeyRound },
   ];
+  if (access.myUsage) {
+    mine.push({ to: "/my-usage", label: "My usage", icon: Wallet });
+  }
+
+  const groups: Group[] = [{ items: mine }];
   if (admin.length > 0) {
     groups.push({ label: "Admin", items: admin });
   }

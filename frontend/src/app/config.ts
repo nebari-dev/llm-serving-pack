@@ -96,6 +96,12 @@ export type AppConfig = {
    * `platform.baseDomain`. Absent: Model detail shows a placeholder.
    */
   gatewayUrl?: string;
+  /**
+   * True when the key manager serves GET /api/usage/me (the chart's
+   * My usage, on where OpenMeter records each person's spend): the app shows
+   * My usage and spend per key. Anything but `true` reads as off.
+   */
+  myUsage?: boolean;
 } & Branding;
 
 // Block CSS injection vectors: rule terminators, braces, HTML chars, quotes,
@@ -196,6 +202,7 @@ export async function loadAppConfig(): Promise<AppConfig> {
   config.logoUrlDark = sanitizeUrl(config.logoUrlDark);
   config.faviconUrl = sanitizeUrl(config.faviconUrl);
   config.gatewayUrl = sanitizeGatewayUrl(config.gatewayUrl);
+  config.myUsage = config.myUsage === true;
   _config = config;
   return _config;
 }

@@ -604,6 +604,22 @@ minutes. Consecutive reads overlap, so it keeps up until one 5-second
 interval holds more than 5,000 requests. Past that it says how many it
 missed, on every open view whatever its filters.
 
+## My usage
+
+Every signed-in person can see their own spend this month on **My usage** in
+the web app's left nav, without being in a usage admin group. It shows the
+month's total (with their limit and where it comes from, when limits are on)
+and the spend by model, by API key and, on the bundled OpenMeter with
+`openmeter.meters.tagDimensions`, by agent. The API keys page gains a "This
+month" column with each key's spend.
+
+The key manager reads it from OpenMeter by the meters' `subject` key, for the
+signed-in person only. So My usage is on when `usage.enabled` and either
+`limits.enabled` is on or the bundled OpenMeter has
+`openmeter.meters.tagDimensions: true`. An external OpenMeter without limits
+leaves it off, because the chart can't tell whether its meters carry that
+key.
+
 ## Setting limits
 
 With `limits.enabled`, the key manager's web page shows each person a "My spend

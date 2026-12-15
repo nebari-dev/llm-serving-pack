@@ -11,6 +11,8 @@ import { inAnyGroup } from "@/lib/groups";
  * - limitsAdmin: limits are on and the person is in a limits admin group.
  * - modelsAdmin: the key manager says this person is an admin (GET /api/me
  *   `admin`), so its admin routes, such as model health, answer them.
+ * - myUsage: the key manager serves the person's own spend (config.json
+ *   `myUsage`), so My usage and spend per key are offered.
  * - usage: the install has the usage API, and the person is in one of its
  *   groups when it names any.
  * - ready: false while the person's groups are still loading, when a page
@@ -20,6 +22,7 @@ export function useAccess(): {
   limits: boolean;
   limitsAdmin: boolean;
   modelsAdmin: boolean;
+  myUsage: boolean;
   usage: boolean;
   ready: boolean;
 } {
@@ -34,6 +37,7 @@ export function useAccess(): {
     limits: limitsAdminGroups !== undefined,
     limitsAdmin: limitsAdminGroups !== undefined && inAnyGroup(groups, limitsAdminGroups),
     modelsAdmin: me?.admin === true,
+    myUsage: config?.myUsage === true,
     usage:
       config?.usage !== undefined && (usageGroups.length === 0 || inAnyGroup(groups, usageGroups)),
     ready: !isPending,

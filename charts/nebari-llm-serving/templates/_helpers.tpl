@@ -131,6 +131,26 @@ true
 {{- end }}
 
 {{/*
+My usage (GET /api/usage/me on the key manager, the web app's My usage page):
+on only where OpenMeter's meters carry the subject key, which a person's
+spend is read by. limits.enabled already requires that key (see limitsChecks);
+without limits, the bundled OpenMeter has it with meters.tagDimensions. An
+external OpenMeter without limits is left off: the chart can't see its
+meters.
+*/}}
+{{- define "nebari-llm-serving.bundledTagDimensions" -}}
+{{- if and .Values.openmeter.enabled (not .Values.usage.openmeter.url) ((.Values.openmeter).meters).tagDimensions -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "nebari-llm-serving.myUsageEnabled" -}}
+{{- if and .Values.keyManager.enabled .Values.usage.enabled (or .Values.limits.enabled (include "nebari-llm-serving.bundledTagDimensions" .)) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
 The usage API's base URL inside the cluster: the bundled OpenMeter's console
 Service.
 */}}

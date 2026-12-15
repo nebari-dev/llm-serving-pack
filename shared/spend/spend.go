@@ -67,6 +67,58 @@ func Total(ctx context.Context, c Costs, subject string, from, to time.Time) (li
 	return all[subject], nil
 }
 
+// Row is one group of a feature's cost: the value of each dimension it was
+// grouped by ("" for a row with no value) and its cost.
+type Row struct {
+	Dimensions map[string]string
+	Cost       limits.Amount
+}
+
+// Grouper reads feature costs grouped by any dimensions the meters carry.
+type Grouper interface {
+	Features(ctx context.Context) ([]Feature, error)
+	// Grouped is the feature's cost in [from, to) grouped by dims. Rows with
+	// no cost are left out.
+	Grouped(ctx context.Context, featureID string, from, to time.Time, dims []string) ([]Row, error)
+}
+
+// ErrNoSubject is asking for the spend of the empty subject, which is no
+// person: it holds unattributed spend.
+var ErrNoSubject = errors.New("spend: no subject")
+
+// Subject is one subject's spend in [from, to), over every priced feature,
+// grouped by dims as well as by subject and holding only the subject's own
+// rows. Its costs add up to Total for the same subject and period. It is
+// the only place a person's spend is broken down, so no caller can filter
+// on anything but the subject it was given.
+func Subject(ctx context.Context, g Grouper, subject string, from, to time.Time, dims []string) ([]Row, error) {
+	if subject == "" {
+		return nil, ErrNoSubject
+	}
+	fs, err := g.Features(ctx)
+	if err != nil {
+		return nil, err
+	}
+	by := append([]string{"subject"}, dims...)
+	var out []Row
+	for _, f := range fs {
+		if !f.Priced {
+			continue
+		}
+		rows, err := g.Grouped(ctx, f.ID, from, to, by)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if r.Dimensions["subject"] != subject {
+				continue
+			}
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 // OpenMeter is the production Costs, over OpenMeter's v3 API.
 type OpenMeter struct{ client *openmeterapi.Client }
 
@@ -94,10 +146,24 @@ func (o *OpenMeter) Features(ctx context.Context) ([]Feature, error) {
 
 // BySubject runs the feature's cost query for [from, to) grouped by subject.
 func (o *OpenMeter) BySubject(ctx context.Context, featureID string, from, to time.Time) (map[string]limits.Amount, error) {
+	rows, err := o.Grouped(ctx, featureID, from, to, []string{"subject"})
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]limits.Amount{}
+	for _, r := range rows {
+		subject := r.Dimensions["subject"]
+		res[subject] = res[subject].Add(r.Cost)
+	}
+	return res, nil
+}
+
+// Grouped runs the feature's cost query for [from, to) grouped by dims.
+func (o *OpenMeter) Grouped(ctx context.Context, featureID string, from, to time.Time, dims []string) ([]Row, error) {
 	body := map[string]any{
 		"from":                from.UTC().Format(time.RFC3339),
 		"to":                  to.UTC().Format(time.RFC3339),
-		"group_by_dimensions": []string{"subject"},
+		"group_by_dimensions": dims,
 	}
 	var out struct {
 		Data []struct {
@@ -109,7 +175,7 @@ func (o *OpenMeter) BySubject(ctx context.Context, featureID string, from, to ti
 	if err := o.client.Do(ctx, "POST", path, nil, body, &out); err != nil {
 		return nil, fmt.Errorf("spend: cost of feature %q: %w", featureID, sanitize(err))
 	}
-	res := map[string]limits.Amount{}
+	res := make([]Row, 0, len(out.Data))
 	for _, r := range out.Data {
 		if r.Cost == nil {
 			continue
@@ -118,11 +184,13 @@ func (o *OpenMeter) BySubject(ctx context.Context, featureID string, from, to ti
 		if err != nil {
 			return nil, fmt.Errorf("spend: cost of feature %q: bad amount: %w", featureID, err)
 		}
-		subject := ""
-		if s := r.Dimensions["subject"]; s != nil {
-			subject = *s
+		d := make(map[string]string, len(dims))
+		for _, k := range dims {
+			if v := r.Dimensions[k]; v != nil {
+				d[k] = *v
+			}
 		}
-		res[subject] = res[subject].Add(a)
+		res = append(res, Row{Dimensions: d, Cost: a})
 	}
 	return res, nil
 }

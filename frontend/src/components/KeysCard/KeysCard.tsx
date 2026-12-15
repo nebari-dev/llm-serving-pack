@@ -12,8 +12,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useAccess } from "@/hooks/useAccess";
 import { useApiKeys } from "@/hooks/useApiKeys";
-import { formatDate } from "@/lib/format";
+import { useMyUsage } from "@/hooks/useMyUsage";
+import { formatDate, formatSpend } from "@/lib/format";
 import { modelPath } from "@/lib/paths";
 import type { ModelRef } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -34,6 +36,13 @@ export function KeysCard({
 }) {
   const setDialog = useSetAtom(dialogAtom);
   const { data: allKeys, isLoading, isError, error } = useApiKeys();
+  // Spend per key, where the install offers My usage. A failed read hides
+  // the numbers, never the keys.
+  const { myUsage } = useAccess();
+  const usage = useMyUsage();
+  const spentBy = new Map(usage.data?.byKey.map((r) => [r.clientId, r.spent]));
+  const spendCell = (clientId: string) =>
+    usage.isSuccess ? formatSpend(spentBy.get(clientId) ?? "0") : usage.isError ? "—" : "…";
 
   const keys = model
     ? allKeys?.filter((k) => k.namespace === model.namespace && k.modelName === model.name)
@@ -68,6 +77,7 @@ export function KeysCard({
               <TableHead>Client ID</TableHead>
               {model ? null : <TableHead>Model</TableHead>}
               <TableHead>Created</TableHead>
+              {myUsage ? <TableHead className="text-right">This month</TableHead> : null}
               <TableHead className="text-right">Action</TableHead>
             </TableRow>
           </TableHeader>
@@ -87,6 +97,11 @@ export function KeysCard({
                   </TableCell>
                 )}
                 <TableCell className="text-muted-foreground">{formatDate(key.createdAt)}</TableCell>
+                {myUsage ? (
+                  <TableCell className="text-right tabular-nums">
+                    {spendCell(key.clientId)}
+                  </TableCell>
+                ) : null}
                 <TableCell className="text-right">
                   <KeyRowActions apiKey={key} />
                 </TableCell>
