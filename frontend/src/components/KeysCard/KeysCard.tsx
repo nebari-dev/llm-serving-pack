@@ -15,7 +15,7 @@ import {
 import { useAccess } from "@/hooks/useAccess";
 import { useApiKeys, useKeysLastUsed } from "@/hooks/useApiKeys";
 import { useMyUsage } from "@/hooks/useMyUsage";
-import { formatDate, formatLastUsed, formatSpend } from "@/lib/format";
+import { formatDate, formatExpiry, formatLastUsed, formatSpend } from "@/lib/format";
 import { modelPath } from "@/lib/paths";
 import type { ModelRef } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -50,6 +50,8 @@ export function KeysCard({
   const keys = model
     ? allKeys?.filter((k) => k.namespace === model.namespace && k.modelName === model.name)
     : allKeys;
+  // The Expires column shows once any key can expire.
+  const expiring = keys?.some((k) => k.expiresAt) ?? false;
 
   return (
     <section className={cn("flex flex-col gap-4", className)}>
@@ -81,6 +83,7 @@ export function KeysCard({
               {model ? null : <TableHead>Model</TableHead>}
               <TableHead>Created</TableHead>
               {lastUsed ? <TableHead>Last used</TableHead> : null}
+              {expiring ? <TableHead>Expires</TableHead> : null}
               {myUsage ? <TableHead className="text-right">This month</TableHead> : null}
               <TableHead className="text-right">Action</TableHead>
             </TableRow>
@@ -107,6 +110,11 @@ export function KeysCard({
                     title={lastUsed.available ? undefined : "Usage can't be read right now."}
                   >
                     {formatLastUsed(key, lastUsed)}
+                  </TableCell>
+                ) : null}
+                {expiring ? (
+                  <TableCell className="whitespace-nowrap text-muted-foreground">
+                    {formatExpiry(key.expiresAt)}
                   </TableCell>
                 ) : null}
                 {myUsage ? (

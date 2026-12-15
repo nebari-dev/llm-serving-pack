@@ -92,3 +92,25 @@ function utcDay(iso: string): string {
     timeZone: "UTC",
   });
 }
+
+/**
+ * When a key expires, as the key lists show it: "Never", "Expired", "In 3h"
+ * within a day, "In 5 days" within two weeks, else the date.
+ */
+export function formatExpiry(expiresAt: string | null | undefined, now = Date.now()): string {
+  if (!expiresAt) {
+    return "Never";
+  }
+  const ms = new Date(expiresAt).getTime() - now;
+  if (ms <= 0) {
+    return "Expired";
+  }
+  if (ms < 86_400_000) {
+    return `In ${Math.max(1, Math.round(ms / 3_600_000))}h`;
+  }
+  const days = Math.round(ms / 86_400_000);
+  if (days < 14) {
+    return `In ${days} ${days === 1 ? "day" : "days"}`;
+  }
+  return formatDate(expiresAt);
+}

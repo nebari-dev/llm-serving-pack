@@ -43,11 +43,13 @@ type mockKeyManager struct {
 	listUserErr  error
 	createdBy    secrets.Creator // the creator passed to the last CreateKey call
 	renameErr    error
-	renamed      []string // "<clientID>=<description>" per RenameKey call
+	createdUntil *time.Time // the expiry passed to the last CreateKeyUntil call
+	renamed      []string   // "<clientID>=<description>" per RenameKey call
 }
 
-func (m *mockKeyManager) CreateKey(ctx context.Context, modelName string, creator secrets.Creator, description string) (*secrets.CreateKeyResult, error) {
+func (m *mockKeyManager) CreateKeyUntil(ctx context.Context, modelName string, creator secrets.Creator, description string, expiresAt *time.Time) (*secrets.CreateKeyResult, error) {
 	m.createdBy = creator
+	m.createdUntil = expiresAt
 	return m.createResult, m.createErr
 }
 

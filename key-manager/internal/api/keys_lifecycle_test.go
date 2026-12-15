@@ -11,6 +11,7 @@ import (
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/lastused"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
@@ -206,5 +207,32 @@ func TestAdminRevokesAnyonesKey(t *testing.T) {
 	}
 	if rec := callHandler(t, h, "DELETE", "/api/admin/keys/ns/m/k-none", nil, admin); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown key: %d", rec.Code)
+	}
+}
+
+func TestCreateKeyWithExpiry(t *testing.T) {
+	lister := &mockModelLister{models: []models.ModelInfo{{Name: "m"}}}
+	at := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Second)
+	km := &mockKeyManager{createResult: &secrets.CreateKeyResult{ClientID: "c", APIKey: "k"}}
+	rec := callHandler(t, newHandlerWithMocks(lister, km), "POST", "/api/keys", map[string]any{"modelName": "m", "expiresAt": at.Format(time.RFC3339)}, ada)
+	if rec.Code != http.StatusCreated || km.createdUntil == nil || !km.createdUntil.Equal(at) {
+		t.Fatalf("%d %s, expiry %v", rec.Code, rec.Body, km.createdUntil)
+	}
+
+	km = &mockKeyManager{createResult: &secrets.CreateKeyResult{ClientID: "c", APIKey: "k"}}
+	rec = callHandler(t, newHandlerWithMocks(lister, km), "POST", "/api/keys", map[string]any{"modelName": "m"}, ada)
+	if rec.Code != http.StatusCreated || km.createdUntil != nil {
+		t.Fatalf("no expiry: %d, expiry %v", rec.Code, km.createdUntil)
+	}
+}
+
+func TestCreateKeyRefusesAnExpiryTooSoon(t *testing.T) {
+	lister := &mockModelLister{models: []models.ModelInfo{{Name: "m"}}}
+	for _, at := range []time.Time{time.Now().Add(-time.Hour), time.Now().Add(time.Minute)} {
+		km := &mockKeyManager{createResult: &secrets.CreateKeyResult{ClientID: "c", APIKey: "k"}}
+		rec := callHandler(t, newHandlerWithMocks(lister, km), "POST", "/api/keys", map[string]any{"modelName": "m", "expiresAt": at.Format(time.RFC3339)}, ada)
+		if rec.Code != http.StatusBadRequest || km.createdUntil != nil {
+			t.Fatalf("expiry %v: %d %s", at, rec.Code, rec.Body)
+		}
 	}
 }

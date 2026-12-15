@@ -37,6 +37,9 @@ type KeyInfo struct {
 	CreatedAt     time.Time `json:"createdAt"`
 	ModelName     string    `json:"modelName"`
 	Namespace     string    `json:"namespace"`
+	// ExpiresAt, when set, is when the key stops working: the key manager's
+	// expiry sweep revokes it then (RevokeExpired). Nil never expires.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	// RevokedAt is set on what a revoked key leaves in the metadata
 	// ConfigMap: who minted it, kept so usage recorded with the key can
 	// still be attributed after the key is gone. Key listings skip these.
@@ -228,13 +231,19 @@ func (m *Manager) getConfigMap(ctx context.Context, modelName string) (*corev1.C
 // CreateKey generates a new API key for a model, writes it to the Secret,
 // and stores metadata in the ConfigMap. Returns the key (only time it's shown).
 func (m *Manager) CreateKey(ctx context.Context, modelName string, creator Creator, description string) (*CreateKeyResult, error) {
+	return m.CreateKeyUntil(ctx, modelName, creator, description, nil)
+}
+
+// CreateKeyUntil is CreateKey for a key that expires at expiresAt (nil:
+// never). It does not check that expiresAt is in the future; callers do.
+func (m *Manager) CreateKeyUntil(ctx context.Context, modelName string, creator Creator, description string, expiresAt *time.Time) (*CreateKeyResult, error) {
 	if creator.Username == "" {
 		return nil, fmt.Errorf("username is required")
 	}
 	const maxRetries = 3
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		result, err := m.createKeyOnce(ctx, modelName, creator, description)
+		result, err := m.createKeyOnce(ctx, modelName, creator, description, expiresAt)
 		if err == nil {
 			return result, nil
 		}
@@ -246,7 +255,7 @@ func (m *Manager) CreateKey(ctx context.Context, modelName string, creator Creat
 	return nil, fmt.Errorf("creating key for model %s: too many conflicts", modelName)
 }
 
-func (m *Manager) createKeyOnce(ctx context.Context, modelName string, creator Creator, description string) (*CreateKeyResult, error) {
+func (m *Manager) createKeyOnce(ctx context.Context, modelName string, creator Creator, description string, expiresAt *time.Time) (*CreateKeyResult, error) {
 	username := creator.Username
 	secret, err := m.getSecret(ctx, modelName)
 	if err != nil {
@@ -322,6 +331,10 @@ func (m *Manager) createKeyOnce(ctx context.Context, modelName string, creator C
 		CreatedAt:      time.Now().UTC().Truncate(time.Second),
 		ModelName:      modelName,
 		Namespace:      m.namespace,
+	}
+	if expiresAt != nil {
+		at := expiresAt.UTC().Truncate(time.Second)
+		info.ExpiresAt = &at
 	}
 	infoJSON, err := json.Marshal(info)
 	if err != nil {
@@ -429,7 +442,7 @@ func (m *Manager) revokeKeyOnce(ctx context.Context, modelName, clientID string)
 
 	// Check the key exists before attempting removal.
 	if _, ok := secret.Data[clientID]; !ok {
-		return fmt.Errorf("key %q not found for model %s", clientID, modelName)
+		return fmt.Errorf("key %q for model %s: %w", clientID, modelName, ErrKeyNotFound)
 	}
 
 	var keyInfo KeyInfo
@@ -461,6 +474,7 @@ func (m *Manager) revokeKeyOnce(ctx context.Context, modelName, clientID string)
 		CreatedAt:       keyInfo.CreatedAt,
 		ModelName:       keyInfo.ModelName,
 		Namespace:       keyInfo.Namespace,
+		ExpiresAt:       keyInfo.ExpiresAt,
 		RevokedAt:       &now,
 	})
 	if err != nil {
@@ -536,6 +550,31 @@ func (m *Manager) backfillOnce(ctx context.Context, modelName, clientID, subject
 		return "", fmt.Errorf("backfilling key %s: updating ConfigMap for model %s: %w", clientID, modelName, err)
 	}
 	return subject, nil
+}
+
+// RevokeExpired revokes every live key whose expiry is at or before now,
+// as RevokeKey does, and returns the keys it revoked. A key another replica
+// revoked first is skipped. It stops at the first other error, returning
+// what it revoked so far.
+func (m *Manager) RevokeExpired(ctx context.Context, now time.Time) ([]KeyInfo, error) {
+	keys, err := m.ListAllKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var revoked []KeyInfo
+	for _, k := range keys {
+		if k.ExpiresAt == nil || k.ExpiresAt.After(now) {
+			continue
+		}
+		if err := m.RevokeKey(ctx, k.ModelName, k.ClientID); err != nil {
+			if errors.Is(err, ErrKeyNotFound) {
+				continue
+			}
+			return revoked, err
+		}
+		revoked = append(revoked, k)
+	}
+	return revoked, nil
 }
 
 // ErrKeyNotFound is returned for a key that is not live: never minted,

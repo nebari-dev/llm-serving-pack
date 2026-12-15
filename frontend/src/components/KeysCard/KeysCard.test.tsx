@@ -223,3 +223,43 @@ describe("KeysCard last used", () => {
     expect(await screen.findByText("Unknown")).toBeInTheDocument();
   });
 });
+
+describe("KeysCard expiry", () => {
+  const key = (over: object) => ({
+    clientId: "k1",
+    creator: "jane",
+    description: "Notebook",
+    createdAt: "2026-01-02T00:00:00Z",
+    modelName: "llama-3",
+    namespace: "ns",
+    ...over,
+  });
+
+  it("hides the column when no key expires", async () => {
+    stubKeys({ keys: [key({})] });
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard />
+      </MemoryRouter>,
+    );
+    await screen.findByText("Notebook");
+    expect(screen.queryByRole("columnheader", { name: "Expires" })).not.toBeInTheDocument();
+  });
+
+  it("shows when each key expires once one does", async () => {
+    stubKeys({
+      keys: [
+        key({ clientId: "a", description: "Expiring", expiresAt: "2099-03-14T12:00:00Z" }),
+        key({ clientId: "b", description: "Forever" }),
+      ],
+    });
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("columnheader", { name: "Expires" })).toBeInTheDocument();
+    expect(screen.getByText("Expiring").closest("tr")?.textContent).toContain("2099");
+    expect(screen.getByText("Forever").closest("tr")?.textContent).toContain("Never");
+  });
+});

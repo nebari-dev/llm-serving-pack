@@ -175,6 +175,7 @@ func main() {
 	}
 
 	startCustomerSync(ctx, secretsMgr, logger)
+	startExpirySweep(ctx, secretsMgr, logger)
 	startIdentityLookup(ctx, secretsMgr, names, logger)
 
 	var limitsHandler *limits.Handler

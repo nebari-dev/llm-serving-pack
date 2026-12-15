@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
@@ -21,7 +22,8 @@ type ModelLister interface {
 
 // KeyManager provides key CRUD for the handler.
 type KeyManager interface {
-	CreateKey(ctx context.Context, modelName string, creator secrets.Creator, description string) (*secrets.CreateKeyResult, error)
+	// CreateKeyUntil mints a key that expires at expiresAt (nil: never).
+	CreateKeyUntil(ctx context.Context, modelName string, creator secrets.Creator, description string, expiresAt *time.Time) (*secrets.CreateKeyResult, error)
 	ListKeys(ctx context.Context, modelName string) ([]secrets.KeyInfo, error)
 	ListKeysForUser(ctx context.Context, username string) ([]secrets.KeyInfo, error)
 	RevokeKey(ctx context.Context, modelName, clientID string) error
@@ -188,7 +190,14 @@ func (h *Handler) getKeys(w http.ResponseWriter, r *http.Request) {
 type createKeyRequest struct {
 	ModelName   string `json:"modelName"`
 	Description string `json:"description"`
+	// ExpiresAt (RFC 3339), when set, is when the key stops working. It must
+	// be at least MinKeyLifetime away.
+	ExpiresAt *time.Time `json:"expiresAt"`
 }
+
+// MinKeyLifetime is how soon a new key may expire, at the earliest. The
+// sweep runs every minute, so a shorter life would not be kept to.
+const MinKeyLifetime = 5 * time.Minute
 
 // createKey handles POST /api/keys.
 func (h *Handler) createKey(w http.ResponseWriter, r *http.Request) {
@@ -201,6 +210,11 @@ func (h *Handler) createKey(w http.ResponseWriter, r *http.Request) {
 	var req createKeyRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad request: invalid JSON body", http.StatusBadRequest)
+		return
+	}
+
+	if req.ExpiresAt != nil && req.ExpiresAt.Before(time.Now().Add(MinKeyLifetime)) {
+		http.Error(w, "bad request: expiresAt must be at least 5 minutes from now", http.StatusBadRequest)
 		return
 	}
 
@@ -218,7 +232,7 @@ func (h *Handler) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.secrets.CreateKey(r.Context(), req.ModelName, secrets.Creator{Username: user.Username, Subject: user.Subject, Groups: user.Groups}, req.Description)
+	result, err := h.secrets.CreateKeyUntil(r.Context(), req.ModelName, secrets.Creator{Username: user.Username, Subject: user.Subject, Groups: user.Groups}, req.Description, req.ExpiresAt)
 	if err != nil {
 		h.logger.Error("createKey failed", "error", err, "user", user.Username, "model", req.ModelName)
 		http.Error(w, "internal server error", http.StatusInternalServerError)

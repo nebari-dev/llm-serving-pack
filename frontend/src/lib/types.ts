@@ -86,6 +86,8 @@ export interface ApiKey {
    * tracked or can't be read just now; missing from an older key manager.
    */
   lastUsedAt?: string | null;
+  /** When the key stops working (RFC 3339); missing when it never expires. */
+  expiresAt?: string | null;
 }
 
 /**
@@ -120,6 +122,8 @@ export interface AdminKeysResponse {
 export interface CreateKeyInput {
   modelName: string;
   description: string;
+  /** When the key stops working (RFC 3339); leave out for a key that never expires. */
+  expiresAt?: string;
 }
 
 /** POST /api/keys response */
