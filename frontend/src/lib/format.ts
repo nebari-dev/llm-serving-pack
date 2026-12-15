@@ -7,6 +7,24 @@ export function formatDate(iso: string): string {
   return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
+/**
+ * A UTC date, such as a limit period's start or reset, as a short date in UTC,
+ * so the first of the month never reads as the last day of the month before.
+ * "-" if invalid.
+ */
+export function formatUtcDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return "-";
+  }
+  return d.toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 /** Up to two uppercase initials derived from a name, falling back to email. */
 export function userInitials(name?: string, email?: string): string {
   if (name) {

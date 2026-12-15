@@ -13,7 +13,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { usePeopleSpend } from "@/hooks/useLimitsPeople";
-import { formatDate, formatSpend } from "@/lib/format";
+import { formatSpend, formatUtcDate } from "@/lib/format";
 import {
   byShareOfLimit,
   formatShare,
@@ -62,8 +62,8 @@ export function LimitsPeople() {
           </h2>
           <p className="text-muted-foreground text-sm">
             {everyone
-              ? `Spend since ${formatDate(data.periodStart)}, most of their limit first.`
-              : `People who have spent ${pct}% or more of their limit since ${formatDate(data.periodStart)}. Limits reset ${formatDate(data.resetsAt)}.`}
+              ? `Spend since ${formatUtcDate(data.periodStart)}, most of their limit first.`
+              : `People who have spent ${pct}% or more of their limit since ${formatUtcDate(data.periodStart)}. Limits reset ${formatUtcDate(data.resetsAt)}.`}
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={() => setEveryone(!everyone)}>

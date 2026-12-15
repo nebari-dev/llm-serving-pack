@@ -16,7 +16,7 @@ import {
 import { useAccess } from "@/hooks/useAccess";
 import { useAdminKeys } from "@/hooks/useAdminKeys";
 import { usePersonSpend } from "@/hooks/useLimitsPeople";
-import { formatDate, formatExpiry, formatLastUsed, formatSpend } from "@/lib/format";
+import { formatDate, formatExpiry, formatLastUsed, formatSpend, formatUtcDate } from "@/lib/format";
 import { daysSince, formatShare, personName, sourceText, usedShare } from "@/lib/limits";
 import type { PersonDetail } from "@/lib/types";
 
@@ -71,7 +71,7 @@ function Detail({ person }: { person: PersonDetail }) {
         <Stat
           label="Used"
           value={formatShare(share)}
-          note={`Resets ${formatDate(person.resetsAt)}`}
+          note={`Resets ${formatUtcDate(person.resetsAt)}`}
         />
         <Stat
           label="Refused this month"
