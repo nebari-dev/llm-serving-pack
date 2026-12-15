@@ -11,7 +11,7 @@ function baseConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 
 afterEach(() => {
   // Reset the document mutations applied by applyAppConfig.
-  document.title = "LLM API Key Manager";
+  document.title = "LLM Key Manager";
   for (const el of document.querySelectorAll("style[data-branding]")) {
     el.remove();
   }
@@ -57,9 +57,9 @@ describe("applyAppConfig", () => {
   });
 
   it("leaves the title untouched when not configured", () => {
-    document.title = "LLM API Key Manager";
+    document.title = "LLM Key Manager";
     applyAppConfig(baseConfig());
-    expect(document.title).toBe("LLM API Key Manager");
+    expect(document.title).toBe("LLM Key Manager");
   });
 
   it("sets a favicon link when configured", () => {
