@@ -87,7 +87,7 @@ A release that changes a behavior listed on
 its heading here, says what changed, and says what a deployment that relies on
 it must do.
 
-### Upgrading from 0.1.4 or earlier: spend-limit refusals in the usage events
+### Upgrading from 0.2.0 or earlier: spend-limit refusals in the usage events
 
 This applies to installs with `limits.enabled`. The Limits page now counts
 each person's spend-limit refusals this month. The usage collector reads them
@@ -112,7 +112,7 @@ After the upgrade:
 
 Refusals from before the upgrade are not counted.
 
-### Upgrading from 0.1.4 or earlier: `llm-usage-admins` may list and revoke everyone's API keys
+### Upgrading from 0.2.0 or earlier: `llm-usage-admins` may list and revoke everyone's API keys
 
 This applies to every install with the key manager. The web app has two new
 admin pages, **Admin > Model health** and **Admin > All API keys**, and the
@@ -137,7 +137,7 @@ After the upgrade:
 There is no value that turns the admin routes off. To leave them to nobody,
 name a group that has no members.
 
-### Upgrading from 0.1.4 or earlier: a dev-mode usage console needs the key manager in dev mode
+### Upgrading from 0.2.0 or earlier: a dev-mode usage console needs the key manager in dev mode
 
 This applies to installs with `openmeter.console.devMode: true`, which is for
 dev clusters only. The key manager now passes signed-in people's requests on
@@ -153,7 +153,7 @@ Before the upgrade, do one of these:
 - Set `openmeter.console.enabled: false` to install OpenMeter without the
   usage API. The app then has no usage pages.
 
-### Upgrading from 0.1.4 or earlier: the usage console's pages move into the web app
+### Upgrading from 0.2.0 or earlier: the usage console's pages move into the web app
 
 This applies to installs with `openmeter.enabled`. For the `nebari-openmeter`
 chart installed on its own, see the end of this entry. The usage console's pages
@@ -230,6 +230,28 @@ An install with no ClientTrafficPolicy of its own on those listeners, or only
 a Gateway-wide one, needs nothing: the operator's policy already removes
 them. The Warning Event `UsageHeadersNotProtected` on the Gateway marks the
 listeners that still need the change.
+
+### Turning on `openmeter.meters.tagDimensions`
+
+Spend limits and the usage console's agent-tag filters need the bundled
+OpenMeter's meters to group by `surface`, `agent`, `instance` and `subject`.
+That is off by default, and every new feature is off on a default install, so
+an upgrade changes nothing until you set it.
+
+Turning `openmeter.meters.tagDimensions` on is one way. Every upgrade then
+first runs the `<release>-openmeter-meters` Job (a Helm pre-upgrade hook;
+Argo CD runs it as PreSync, which on a first sync needs the
+`CreateNamespace=true` sync option or an existing namespace). The Job adds the
+keys to the meters OpenMeter has stored and keeps every recorded event. Usage
+recorded before has an empty value for the four keys. Setting the value back
+to `false` leaves OpenMeter's API unable to start (`group by mismatch`) until
+each meter's old `groupBy` is put back by hand. Read [Meters on
+upgrade](/usage/#meters-on-upgrade) before you turn it on: it covers a Job
+that fails, an OpenMeter that is down when the Job runs, and the way back.
+
+With an external OpenMeter (`usage.openmeter.url`) the chart does not touch
+its meters: to use `limits.enabled`, give them the `subject` groupBy key
+(`$.subject`) yourself.
 
 ### Upgrading from 0.1.4 or earlier: a patched Envoy proxy image
 

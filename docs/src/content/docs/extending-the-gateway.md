@@ -144,7 +144,9 @@ C1 and C2 and follows the notes above:
 - **`failOpen: true`, two replicas and a PodDisruptionBudget.** A checker
   that is down, slower than `limits.checker.messageTimeout` or unable to
   decide lets the call through, so its availability never becomes the
-  models'.
+  models'. [When a limit is not enforced](/usage/#when-a-limit-is-not-enforced)
+  lists every case, the reason each is counted under and the telemetry that
+  shows it.
 - **OpenMeter and the key manager.** Its pods carry the label the bundled
   OpenMeter's policy admits, and the key manager's key-owner lookup admits
   them. It reads spend in the background, never on a request.
