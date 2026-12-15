@@ -67,6 +67,16 @@ spec:
             - name: LLM_LIMITS_CONFIGMAP
               value: {{ printf "%s-limits" (include "nebari-llm-serving.fullname" .) | quote }}
             {{- end }}
+            {{- if include "nebari-llm-serving.myUsageEnabled" . }}
+            # My usage: GET /api/usage/me, each person's own spend this month.
+            - name: LLM_MY_USAGE_ENABLED
+              value: "true"
+            {{- if include "nebari-llm-serving.bundledTagDimensions" . }}
+            # The meters also carry the agent key, so spend splits by agent.
+            - name: LLM_MY_USAGE_AGENTS
+              value: "true"
+            {{- end }}
+            {{- end }}
             {{- with .Values.keyManager.adminGroups }}
             # Who may call the admin routes, such as GET /api/admin/models.
             # Unset, the key manager uses llm-usage-admins.
@@ -114,16 +124,16 @@ spec:
             - name: LLM_INTERNAL_LISTEN_ADDR
               value: ":{{ .Values.usage.keyOwnerLookup.port }}"
             {{- end }}
-            {{- if and .Values.usage.enabled (or .Values.usage.customerSync.enabled .Values.limits.enabled) }}
+            {{- if and .Values.usage.enabled (or .Values.usage.customerSync.enabled .Values.limits.enabled (include "nebari-llm-serving.myUsageEnabled" .)) }}
             # Attach API keys to their creators' OpenMeter customers, and read
-            # each person's spend for the limits API.
+            # each person's spend for the limits API and My usage.
             - name: LLM_OPENMETER_URL
               value: {{ include "nebari-llm-serving.openmeterURL" . | quote }}
             {{- if .Values.usage.customerSync.enabled }}
             - name: LLM_OPENMETER_SYNC_INTERVAL
               value: {{ .Values.usage.customerSync.interval | quote }}
             {{- else }}
-            # The URL is here for the limits API only.
+            # The URL is here for the limits API and My usage only.
             - name: LLM_OPENMETER_CUSTOMER_SYNC
               value: "false"
             {{- end }}

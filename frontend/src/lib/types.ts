@@ -172,3 +172,28 @@ export interface ModelHealth extends Model {
   /** Newest change first. */
   conditions: ModelCondition[];
 }
+
+/** GET /api/usage/me: the caller's own spend this month. Amounts are decimal strings in `currency`. */
+export interface MyUsage {
+  subject: string;
+  periodStart: string;
+  resetsAt: string;
+  currency: string;
+  total: string;
+  /** Most spent first. `model` is "" for usage with no model recorded. */
+  byModel: { model: string; spent: string }[];
+  /**
+   * Most spent first. `clientId` "" is calls made with a sign-in token rather
+   * than a key; `description`, `modelName` and `namespace` are "" for a key
+   * that no longer exists.
+   */
+  byKey: {
+    clientId: string;
+    description: string;
+    modelName: string;
+    namespace: string;
+    spent: string;
+  }[];
+  /** Null when the install does not record agents. `agent` "" is untagged calls. */
+  byAgent: { agent: string; spent: string }[] | null;
+}

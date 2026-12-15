@@ -36,6 +36,10 @@ data:
              signed-in person. The usage API checks the same groups itself. */}}
       "usage":       {{ dict "groups" ((((.Values.openmeter).nebariapp).auth).groups | default list) | toJson }},
       {{- end }}
+      {{- if include "nebari-llm-serving.myUsageEnabled" . }}
+      {{- /* The key manager serves GET /api/usage/me: the app shows My usage. */}}
+      "myUsage":     true,
+      {{- end }}
       {{- with .Values.platform.baseDomain }}
       {{- /* The shared external endpoint every model is called at with an API
              key: the hostname the operator gives the external route

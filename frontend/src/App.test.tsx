@@ -134,6 +134,11 @@ describe("App", () => {
             jsonResponse({ username: "jane", name: "Jane Doe", email: "jane@x.io", groups, admin }),
           );
         }
+        if (input.startsWith("/api/usage/me")) {
+          return Promise.resolve(
+            jsonResponse({ total: "0", byModel: [], byKey: [], byAgent: null }),
+          );
+        }
         if (input.startsWith("/api/admin/models")) {
           return Promise.resolve(jsonResponse({ models: [] }));
         }
@@ -205,6 +210,22 @@ describe("App", () => {
         "href",
         "/admin/models",
       );
+    });
+
+    it("offers My usage only when the install has it", async () => {
+      setup({ myUsage: true }, []);
+      const { findByRole } = renderWithProviders(<App />);
+      expect(await findByRole("link", { name: "My usage" })).toHaveAttribute("href", "/my-usage");
+    });
+
+    it("sends anyone to the home page from My usage when the install lacks it", async () => {
+      const fn = setup({}, []);
+      window.history.pushState({}, "", "/my-usage");
+      const { findByRole, queryByRole } = renderWithProviders(<App />);
+      await findByRole("heading", { level: 1, name: "Models" });
+      expect(window.location.pathname).toBe("/");
+      expect(queryByRole("link", { name: "My usage" })).not.toBeInTheDocument();
+      expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/usage/"))).toBe(false);
     });
 
     it("sends anyone else from Admin > Model health to the home page", async () => {

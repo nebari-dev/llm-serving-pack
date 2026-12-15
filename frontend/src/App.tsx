@@ -10,6 +10,7 @@ import { KeysPage } from "@/pages/KeysPage";
 import { LimitsPage } from "@/pages/LimitsPage";
 import { ModelDetailPage } from "@/pages/ModelDetailPage";
 import { ModelsPage } from "@/pages/ModelsPage";
+import { MyUsagePage } from "@/pages/MyUsagePage";
 import { UsageBoundary } from "@/pages/UsageUnavailable";
 
 // The usage pages load on first visit, after their catalog: some of their
@@ -40,6 +41,7 @@ export function AppRoutes() {
         <Route index element={<ModelsPage />} />
         <Route path="models/:namespace/:name" element={<ModelDetailPage />} />
         <Route path="keys" element={<KeysPage />} />
+        {access.myUsage && <Route path="my-usage" element={<MyUsagePage />} />}
         {access.modelsAdmin && <Route path="admin/models" element={<AdminModelsPage />} />}
         {access.modelsAdmin && (
           <Route path="admin/models/:kind/:namespace/:name" element={<AdminModelDetailPage />} />
