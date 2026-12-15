@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -1077,5 +1078,46 @@ func TestRevokeKey_KeepsTheSubjects(t *testing.T) {
 				t.Errorf("revoked key = %+v, want creatorSubject %q inferredSubject %q", k, tc.creator, tc.inferred)
 			}
 		})
+	}
+}
+
+func TestRenameKey(t *testing.T) {
+	live := "user-ada-m-1"
+	revoked := "user-ada-m-2"
+	secret := makeSecret("m", testNamespace)
+	secret.Data = map[string][]byte{live: []byte("sk-live")}
+	cm := makeConfigMap("m", testNamespace)
+	cm.Data = map[string]string{
+		live:    `{"clientId":"` + live + `","creator":"ada","creatorSubject":"sub-ada","description":"old","createdAt":"2026-01-01T00:00:00Z","modelName":"m","namespace":"llm-api-keys"}`,
+		revoked: `{"clientId":"` + revoked + `","creator":"ada","description":"","createdAt":"2026-01-01T00:00:00Z","modelName":"m","namespace":"llm-api-keys","revokedAt":"2026-02-01T00:00:00Z"}`,
+	}
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(secret, cm).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+
+	info, err := m.RenameKey(ctx, "m", live, "Research notebook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Description != "Research notebook" || info.CreatorSubject != "sub-ada" || info.Creator != "ada" {
+		t.Fatalf("renamed %+v", info)
+	}
+	keys, err := m.ListKeys(ctx, "m")
+	if err != nil || len(keys) != 1 || keys[0].Description != "Research notebook" || !keys[0].CreatedAt.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("listed %+v, %v", keys, err)
+	}
+	// The key itself is untouched.
+	var s corev1.Secret
+	if err := c.Get(ctx, client.ObjectKeyFromObject(secret), &s); err != nil || string(s.Data[live]) != "sk-live" {
+		t.Fatalf("secret %+v, %v", s.Data, err)
+	}
+
+	for _, id := range []string{revoked, "user-nobody"} {
+		if _, err := m.RenameKey(ctx, "m", id, "x"); !errors.Is(err, secrets.ErrKeyNotFound) {
+			t.Fatalf("rename %s: %v, want ErrKeyNotFound", id, err)
+		}
+	}
+	if _, err := m.RenameKey(ctx, "m", live, strings.Repeat("x", secrets.MaxDescriptionLength+1)); err == nil {
+		t.Fatal("a description over the limit was stored")
 	}
 }

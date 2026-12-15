@@ -3,6 +3,7 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { KeyCreatedDialog } from "@/components/KeyCreatedDialog";
 import { KeysCard } from "@/components/KeysCard";
 import { LimitCard } from "@/components/LimitCard";
+import { RenameKeyDialog } from "@/components/RenameKeyDialog";
 import { RevokeKeyDialog } from "@/components/RevokeKeyDialog";
 import { useAccess } from "@/hooks/useAccess";
 
@@ -34,6 +35,7 @@ export function KeysPage() {
       <CreateKeyDialog />
       <KeyCreatedDialog />
       <RevokeKeyDialog />
+      <RenameKeyDialog />
     </>
   );
 }

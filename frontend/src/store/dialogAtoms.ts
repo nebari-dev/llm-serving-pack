@@ -12,6 +12,7 @@ export type DialogState =
   | { type: "create"; model?: ModelRef }
   /** `model` is the key's model, when the app knows its namespace. */
   | { type: "created"; clientId: string; apiKey: string; model?: ModelRef }
-  | { type: "revoke"; key: ApiKey };
+  | { type: "revoke"; key: ApiKey }
+  | { type: "rename"; key: ApiKey };
 
 export const dialogAtom = atom<DialogState>({ type: "none" });

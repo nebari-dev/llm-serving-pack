@@ -8,6 +8,7 @@ import { ErrorBanner } from "@/components/ErrorBanner";
 import { KeyCreatedDialog } from "@/components/KeyCreatedDialog";
 import { KeysCard } from "@/components/KeysCard";
 import { ModelStatusBadge } from "@/components/ModelStatusBadge";
+import { RenameKeyDialog } from "@/components/RenameKeyDialog";
 import { RevokeKeyDialog } from "@/components/RevokeKeyDialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -58,6 +59,7 @@ export function ModelDetailPage() {
       <CreateKeyDialog />
       <KeyCreatedDialog />
       <RevokeKeyDialog />
+      <RenameKeyDialog />
     </>
   );
 }

@@ -42,6 +42,8 @@ type mockKeyManager struct {
 	revokeErr    error
 	listUserErr  error
 	createdBy    secrets.Creator // the creator passed to the last CreateKey call
+	renameErr    error
+	renamed      []string // "<clientID>=<description>" per RenameKey call
 }
 
 func (m *mockKeyManager) CreateKey(ctx context.Context, modelName string, creator secrets.Creator, description string) (*secrets.CreateKeyResult, error) {
@@ -62,6 +64,21 @@ func (m *mockKeyManager) ListKeysForUser(ctx context.Context, username string) (
 
 func (m *mockKeyManager) RevokeKey(ctx context.Context, modelName, clientID string) error {
 	return m.revokeErr
+}
+
+func (m *mockKeyManager) RenameKey(ctx context.Context, modelName, clientID, description string) (secrets.KeyInfo, error) {
+	m.renamed = append(m.renamed, clientID+"="+description)
+	for _, k := range m.keys {
+		if k.ClientID == clientID {
+			k.Description = description
+			return k, m.renameErr
+		}
+	}
+	return secrets.KeyInfo{}, secrets.ErrKeyNotFound
+}
+
+func (m *mockKeyManager) ListAllKeys(ctx context.Context) ([]secrets.KeyInfo, error) {
+	return m.keys, nil
 }
 
 // --- helpers ---

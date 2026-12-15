@@ -80,6 +80,40 @@ export interface ApiKey {
   createdAt: string;
   modelName: string;
   namespace: string;
+  /**
+   * The start of the hour (last 48 hours) or UTC day of the key's last
+   * request. Null when it has none since `LastUsed.since`, or last use is not
+   * tracked or can't be read just now; missing from an older key manager.
+   */
+  lastUsedAt?: string | null;
+}
+
+/**
+ * How the key lists' `lastUsedAt` reads: null when last use is not tracked
+ * (usage tracking off). With `available` false OpenMeter could not be read
+ * just now, so every `lastUsedAt` is unknown.
+ */
+export type LastUsed = { available: boolean; since: string | null } | null;
+
+/** GET /api/keys. `lastUsed` is missing from an older key manager. */
+export interface KeysResponse {
+  keys: ApiKey[] | null;
+  lastUsed?: LastUsed;
+}
+
+/** One key in GET /api/admin/keys. */
+export interface AdminKey extends ApiKey {
+  /** When the owner was last seen signed in; null when not within `OwnerSeen.maxAgeDays`, or unknown. */
+  ownerSeenAt: string | null;
+}
+
+/** GET /api/admin/keys' `ownerSeen`: null when owner records are not kept. */
+export type OwnerSeen = { available: boolean; maxAgeDays: number } | null;
+
+export interface AdminKeysResponse {
+  keys: AdminKey[] | null;
+  lastUsed: LastUsed;
+  ownerSeen: OwnerSeen;
 }
 
 /** POST /api/keys request body */

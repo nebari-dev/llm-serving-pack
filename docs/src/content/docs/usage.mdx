@@ -615,6 +615,16 @@ minutes. Consecutive reads overlap, so it keeps up until one 5-second
 interval holds more than 5,000 requests. Past that it says how many it
 missed, on every open view whatever its filters.
 
+## Keys' last use
+
+With `usage.enabled`, the API keys page shows when each key was last used, and
+Admin > All API keys shows it for every key. The key manager reads it from
+OpenMeter's `llm_requests` meter, to the hour for the last 48 hours and to the
+UTC day before that, looking back 90 days. A key unused in that time reads
+"Not since" that date, or "Never" when it is newer. When OpenMeter can't be
+read the column says "Unknown"; the keys still load. Without usage tracking
+the column is not shown.
+
 ## My usage
 
 Every signed-in person can see their own spend this month on **My usage** in

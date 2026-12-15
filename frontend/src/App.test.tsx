@@ -221,6 +221,26 @@ describe("App", () => {
       );
     });
 
+    it("shows Admin > All API keys to an admin only", async () => {
+      setup({}, [], true);
+      window.history.pushState({}, "", "/admin/keys");
+      const { findByRole } = renderWithProviders(<App />);
+      expect(await findByRole("heading", { level: 1, name: "API keys" })).toBeInTheDocument();
+      expect(await findByRole("link", { name: "All API keys" })).toHaveAttribute(
+        "href",
+        "/admin/keys",
+      );
+    });
+
+    it("sends anyone else from Admin > All API keys to the home page", async () => {
+      const fn = setup({}, []);
+      window.history.pushState({}, "", "/admin/keys");
+      const { findByRole, queryByRole } = renderWithProviders(<App />);
+      await findByRole("heading", { level: 1, name: "Models" });
+      expect(queryByRole("link", { name: "All API keys" })).not.toBeInTheDocument();
+      expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/admin/keys"))).toBe(false);
+    });
+
     it("offers My usage only when the install has it", async () => {
       setup({ myUsage: true }, []);
       const { findByRole } = renderWithProviders(<App />);

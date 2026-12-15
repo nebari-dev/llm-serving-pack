@@ -26,6 +26,7 @@ import (
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/api"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/audit"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/lastused"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/limits"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/myusage"
@@ -86,6 +87,11 @@ func main() {
 	// from OpenMeter by the meters' subject key. The chart turns it on only
 	// where the meters carry that key; LLM_MY_USAGE_AGENTS says they also
 	// carry the agent key.
+	// Each key's last use, read from OpenMeter's llm_requests meter (#388).
+	keysLastUsed := strings.EqualFold(os.Getenv("LLM_KEYS_LAST_USED"), "true")
+	if keysLastUsed && os.Getenv("LLM_OPENMETER_URL") == "" {
+		log.Fatal("LLM_KEYS_LAST_USED=true needs LLM_OPENMETER_URL")
+	}
 	myUsageEnabled := strings.EqualFold(os.Getenv("LLM_MY_USAGE_ENABLED"), "true")
 	myUsageAgents := strings.EqualFold(os.Getenv("LLM_MY_USAGE_AGENTS"), "true")
 	if myUsageEnabled && os.Getenv("LLM_OPENMETER_URL") == "" {
@@ -129,6 +135,10 @@ func main() {
 	watcher := models.NewWatcher(k8sClient, models.WithGroupForm(groupForm))
 	secretsMgr := secrets.NewManager(k8sClient, apiKeysNamespace)
 	handler := api.NewHandler(watcher, secretsMgr, logger).WithAdminGroups(adminGroups, groupForm)
+	if keysLastUsed {
+		handler.WithLastUsed(lastused.NewOpenMeter(openmeterapi.New(os.Getenv("LLM_OPENMETER_URL"), os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second})))
+		logger.Info("keys' last use read from OpenMeter")
+	}
 
 	// 4. Set up context with signal handling for graceful shutdown.
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -160,6 +170,7 @@ func main() {
 	var names identity.Recorder
 	if identitiesConfigMap != "" {
 		names = identity.NewConfigMapRecorder(k8sClient, apiKeysNamespace, identitiesConfigMap, time.Now)
+		handler.WithOwnerRecords(names)
 		logger.Info("recording current groups and usernames", "configMap", apiKeysNamespace+"/"+identitiesConfigMap)
 	}
 
