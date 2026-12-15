@@ -477,3 +477,53 @@ func TestWatcher_SyncCopiesReadiness(t *testing.T) {
 		t.Errorf("readiness = %+v, want %+v", got, want)
 	}
 }
+
+// TestWatcher_SyncCopiesHealth: the admin-only health fields come from the
+// CR as the operator last wrote it, conditions included, for both kinds.
+func TestWatcher_SyncCopiesHealth(t *testing.T) {
+	scheme := buildScheme(t)
+	when := metav1.NewTime(metav1.Now().Rfc3339Copy().Time)
+
+	served := makeLLMModel("served", "default", "org/served", boolPtr(true), nil)
+	served.Generation = 3
+	served.CreationTimestamp = when // the fake client does not set it
+	served.Status.ObservedGeneration = 2
+	served.Status.ModelSize = "15Gi"
+	served.Status.Conditions = []metav1.Condition{{
+		Type: "ExternalEndpointReady", Status: metav1.ConditionFalse,
+		Reason: "RouteNotAccepted", Message: "route not accepted", LastTransitionTime: when,
+	}}
+
+	provider := makePassthroughModel("openrouter", "default", "openrouter.ai", boolPtr(true), nil)
+	provider.Status.Conditions = []metav1.Condition{{
+		Type: "BackendConfigured", Status: metav1.ConditionTrue, Reason: "Applied", LastTransitionTime: when,
+	}}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(served, provider).Build()
+	w := models.NewWatcher(fakeClient)
+	if err := w.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync error: %v", err)
+	}
+
+	byName := map[string]models.ModelInfo{}
+	for _, m := range w.ListModels() {
+		byName[m.Name] = m
+	}
+	s := byName["served"]
+	if s.ModelSize != "15Gi" || s.ObservedGeneration != 2 || s.Generation == 0 {
+		t.Errorf("served health = size %q, observed %d, generation %d", s.ModelSize, s.ObservedGeneration, s.Generation)
+	}
+	if len(s.Conditions) != 1 || s.Conditions[0].Reason != "RouteNotAccepted" || s.Conditions[0].Message != "route not accepted" {
+		t.Errorf("served conditions = %+v", s.Conditions)
+	}
+	if s.CreatedAt.IsZero() {
+		t.Error("served CreatedAt is zero")
+	}
+	p := byName["openrouter"]
+	if len(p.Conditions) != 1 || p.Conditions[0].Type != "BackendConfigured" {
+		t.Errorf("provider conditions = %+v", p.Conditions)
+	}
+	if p.ModelSize != "" {
+		t.Errorf("provider ModelSize = %q, want empty", p.ModelSize)
+	}
+}

@@ -4,6 +4,8 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { Spinner } from "@/components/ui/spinner";
 import { useAccess } from "@/hooks/useAccess";
+import { AdminModelDetailPage } from "@/pages/AdminModelDetailPage";
+import { AdminModelsPage } from "@/pages/AdminModelsPage";
 import { KeysPage } from "@/pages/KeysPage";
 import { LimitsPage } from "@/pages/LimitsPage";
 import { ModelDetailPage } from "@/pages/ModelDetailPage";
@@ -38,6 +40,10 @@ export function AppRoutes() {
         <Route index element={<ModelsPage />} />
         <Route path="models/:namespace/:name" element={<ModelDetailPage />} />
         <Route path="keys" element={<KeysPage />} />
+        {access.modelsAdmin && <Route path="admin/models" element={<AdminModelsPage />} />}
+        {access.modelsAdmin && (
+          <Route path="admin/models/:kind/:namespace/:name" element={<AdminModelDetailPage />} />
+        )}
         {access.limitsAdmin && <Route path="admin/limits" element={<LimitsPage />} />}
         {access.usage && (
           <Route

@@ -3,7 +3,9 @@ package models
 import (
 	"context"
 	"sync"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	llmv1alpha1 "github.com/nebari-dev/llm-serving-pack/operator/api/v1alpha1"
@@ -28,6 +30,15 @@ type ModelInfo struct {
 	Phase           string // status.phase; "" until the operator's first reconcile
 	ReadyReplicas   int32  // LLMModel: status.replicas.ready; always 0 for a PassthroughModel
 	DesiredReplicas int32  // LLMModel: status.replicas.desired; always 0 for a PassthroughModel
+
+	// Health detail for admins only. GET /api/models serializes ModelInfo
+	// as it is, so these carry json:"-" to stay out of that answer: a
+	// condition message can name internal resources.
+	Conditions         []metav1.Condition `json:"-"` // status.conditions
+	ModelSize          string             `json:"-"` // LLMModel: status.modelSize, set after download
+	Generation         int64              `json:"-"` // metadata.generation
+	ObservedGeneration int64              `json:"-"` // status.observedGeneration
+	CreatedAt          time.Time          `json:"-"` // metadata.creationTimestamp
 }
 
 // Watcher watches LLMModel and PassthroughModel CRs and maintains an
@@ -99,6 +110,12 @@ func (w *Watcher) Sync(ctx context.Context) error {
 			Phase:           string(m.Status.Phase),
 			ReadyReplicas:   m.Status.Replicas.Ready,
 			DesiredReplicas: m.Status.Replicas.Desired,
+
+			Conditions:         copyConditions(m.Status.Conditions),
+			ModelSize:          m.Status.ModelSize,
+			Generation:         m.Generation,
+			ObservedGeneration: m.Status.ObservedGeneration,
+			CreatedAt:          m.CreationTimestamp.Time,
 		}
 	}
 
@@ -131,6 +148,11 @@ func (w *Watcher) Sync(ctx context.Context) error {
 			Provider:    hostname,
 			Models:      append([]string(nil), pm.Spec.Models.Declared...),
 			Phase:       string(pm.Status.Phase),
+
+			Conditions:         copyConditions(pm.Status.Conditions),
+			Generation:         pm.Generation,
+			ObservedGeneration: pm.Status.ObservedGeneration,
+			CreatedAt:          pm.CreationTimestamp.Time,
 		}
 	}
 
@@ -139,6 +161,15 @@ func (w *Watcher) Sync(ctx context.Context) error {
 	w.mu.Unlock()
 
 	return nil
+}
+
+// copyConditions returns a copy of cs, so a cached ModelInfo never shares
+// a slice with the listed object.
+func copyConditions(cs []metav1.Condition) []metav1.Condition {
+	if len(cs) == 0 {
+		return nil
+	}
+	return append([]metav1.Condition(nil), cs...)
 }
 
 // ListModels returns all cached models.

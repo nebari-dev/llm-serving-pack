@@ -18,7 +18,7 @@ const PHASES: readonly ModelPhase[] = [
  * A phase this build does not know is shown as no status, not as ready: the
  * UI must never call a model ready on a value it cannot read.
  */
-function toPhase(raw: string | undefined): ModelPhase {
+export function toPhase(raw: string | undefined): ModelPhase {
   return PHASES.find((phase) => phase === raw) ?? "";
 }
 

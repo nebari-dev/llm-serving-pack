@@ -77,6 +77,10 @@ func main() {
 	limitsEnabled := strings.EqualFold(os.Getenv("LLM_LIMITS_ENABLED"), "true")
 	limitsAdminGroups := splitAndTrim(getEnvOrDefault("LLM_LIMITS_ADMIN_GROUPS", "llm-usage-admins"))
 	limitsConfigMap := os.Getenv("LLM_LIMITS_CONFIGMAP")
+	// Who may call the admin routes, such as GET /api/admin/models (the
+	// chart's keyManager.adminGroups). The default is the group the usage
+	// console and the limits admin routes use.
+	adminGroups := splitAndTrim(getEnvOrDefault("LLM_ADMIN_GROUPS", "llm-usage-admins"))
 	if limitsEnabled && limitsConfigMap == "" {
 		log.Fatal("LLM_LIMITS_CONFIGMAP is required when LLM_LIMITS_ENABLED=true")
 	}
@@ -114,7 +118,7 @@ func main() {
 	// 3. Create components.
 	watcher := models.NewWatcher(k8sClient, models.WithGroupForm(groupForm))
 	secretsMgr := secrets.NewManager(k8sClient, apiKeysNamespace)
-	handler := api.NewHandler(watcher, secretsMgr, logger)
+	handler := api.NewHandler(watcher, secretsMgr, logger).WithAdminGroups(adminGroups, groupForm)
 
 	// 4. Set up context with signal handling for graceful shutdown.
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

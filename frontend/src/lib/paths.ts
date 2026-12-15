@@ -4,3 +4,8 @@ import type { ModelRef } from "@/lib/types";
 export function modelPath(model: ModelRef): string {
   return `/models/${encodeURIComponent(model.namespace)}/${encodeURIComponent(model.name)}`;
 }
+
+/** The admin path for a model's health page. The kind is in it, since an LLMModel and a PassthroughModel may share a name. */
+export function adminModelPath(model: ModelRef & { kind: string }): string {
+  return `/admin/models/${encodeURIComponent(model.kind.toLowerCase())}/${encodeURIComponent(model.namespace)}/${encodeURIComponent(model.name)}`;
+}
