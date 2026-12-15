@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatAmount, formatExpiry, formatLastUsed, formatSpend } from "./format";
+import { formatAmount, formatExpiry, formatLastUsed, formatSpend, formatUtcDate } from "./format";
 
 describe("formatAmount", () => {
   it.each([
@@ -66,5 +66,13 @@ describe("formatExpiry", () => {
     expect(formatExpiry("2026-12-15T12:00:00Z", now)).toBe("In 1 day");
     expect(formatExpiry("2026-12-19T12:00:00Z", now)).toBe("In 5 days");
     expect(formatExpiry("2027-03-14T12:00:00Z", now)).toBe("Mar 14, 2027");
+  });
+});
+
+describe("formatUtcDate", () => {
+  it("shows the UTC day, whatever the browser's zone", () => {
+    expect(formatUtcDate("2027-01-01T00:00:00Z")).toContain("2027");
+    expect(formatUtcDate("2027-01-01T00:00:00Z")).toMatch(/Jan/);
+    expect(formatUtcDate("nope")).toBe("-");
   });
 });

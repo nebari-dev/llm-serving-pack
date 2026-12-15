@@ -1,23 +1,11 @@
 import { useMyLimit } from "@/hooks/useMyLimit";
 import { ApiError } from "@/lib/api";
-import { formatAmount } from "@/lib/format";
+import { formatAmount, formatUtcDate } from "@/lib/format";
 import type { LimitSource } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 // The period is a calendar month in UTC, so the reset date is shown in UTC: in
 // the browser's zone, 2027-01-01T00:00:00Z reads as Dec 31 west of Greenwich.
-function formatResetDate(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) {
-    return "-";
-  }
-  return d.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
-}
 
 function sourceText(source: LimitSource, group: string): string {
   switch (source) {
@@ -70,7 +58,7 @@ export function LimitCard({ className }: { className?: string }) {
             </div>
             <div>
               <dt className="text-muted-foreground text-sm">Resets</dt>
-              <dd className="text-foreground text-sm">{formatResetDate(data.resetsAt)}</dd>
+              <dd className="text-foreground text-sm">{formatUtcDate(data.resetsAt)}</dd>
             </div>
           </dl>
           {data.over ? (

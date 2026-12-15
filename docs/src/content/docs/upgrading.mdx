@@ -87,6 +87,31 @@ A release that changes a behavior listed on
 its heading here, says what changed, and says what a deployment that relies on
 it must do.
 
+### Upgrading from 0.1.4 or earlier: spend-limit refusals in the usage events
+
+This applies to installs with `limits.enabled`. The Limits page now counts
+each person's spend-limit refusals this month. The usage collector reads them
+from a new access-log field, `limit`, and records them on each `llm.request`
+event, and the `llm_requests` meter groups them by a new `limit` key.
+
+After the upgrade:
+
+- Add the `limit` field to your gateway's access-log entry, as the current
+  `examples/usage-access-log.yaml` has it
+  (`limit: "%RESP(X-LLM-LIMIT)%"`). Until then no refusal is recorded, and
+  the Limits page shows 0 refusals for everyone.
+- With the bundled OpenMeter, nothing else: the pre-upgrade meters Job adds
+  the `limit` key to the stored `llm_requests` meter, as it does for every
+  key `openmeter.meters.tagDimensions` adds. Rolling back to an earlier
+  release later means putting the old `groupBy` back by hand, as
+  [Meters on upgrade](/usage/#meters-on-upgrade) describes, now without
+  `limit` too.
+- With an external OpenMeter (`usage.openmeter.url`), add `limit: $.limit`
+  to the `groupBy` of your `llm_requests` meter. Until then the Limits page
+  shows refusals as unknown.
+
+Refusals from before the upgrade are not counted.
+
 ### Upgrading from 0.1.4 or earlier: the usage console's pages move into the web app
 
 This applies to installs with `openmeter.enabled`. The usage console's pages

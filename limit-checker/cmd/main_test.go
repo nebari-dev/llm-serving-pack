@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/nebari-dev/llm-serving-pack/limit-checker/internal/check"
 	"github.com/nebari-dev/llm-serving-pack/limit-checker/internal/extproc"
+	"github.com/nebari-dev/llm-serving-pack/shared/checkerstatus"
 	"github.com/nebari-dev/llm-serving-pack/shared/limits"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
@@ -293,7 +295,7 @@ func TestHealth(t *testing.T) {
 		{path: "/readyz", want: 200},
 		{path: "/other", want: 404},
 	}
-	mux := healthMux()
+	mux := healthMux(func() checkerstatus.Status { return checkerstatus.Status{} })
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
 			rec := httptest.NewRecorder()
@@ -302,5 +304,25 @@ func TestHealth(t *testing.T) {
 				t.Errorf("GET %s = %d, want %d", tt.path, rec.Code, tt.want)
 			}
 		})
+	}
+}
+
+func TestStatusServesTheCounts(t *testing.T) {
+	want := checkerstatus.Status{Pod: "checker-0", Checks: 5, Refusals: 2, FailOpen: map[string]int64{"owner_lookup": 1}}
+	mux := healthMux(func() checkerstatus.Status { return want })
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", checkerstatus.Path, nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET %s = %d, want 200", checkerstatus.Path, rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+	var got checkerstatus.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decoding %q: %v", rec.Body.String(), err)
+	}
+	if got.Pod != want.Pod || got.Checks != 5 || got.Refusals != 2 || got.FailOpen["owner_lookup"] != 1 || got.SpendAgeSeconds != nil {
+		t.Errorf("status = %+v, want %+v", got, want)
 	}
 }

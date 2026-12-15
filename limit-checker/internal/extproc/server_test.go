@@ -96,6 +96,7 @@ type harness struct {
 	owners  *fakeOwners
 	limits  *fakeLimits
 	spend   *fakeSpend
+	metrics *Metrics
 	cleanup func()
 }
 
@@ -130,6 +131,7 @@ func newHarness(t *testing.T, age SpendAge) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.metrics = m
 	c := &check.Checker{Limits: h.limits, Spend: h.spend, Owners: h.owners, Form: oidc.GroupFormPath}
 
 	lis := bufconn.Listen(1 << 20)
@@ -499,6 +501,36 @@ func TestTelemetry(t *testing.T) {
 }
 
 func ptrF(f float64) *float64 { return &f }
+
+// Status counts what the checker decided, as the OTel counters do.
+func TestStatusCountsDecisions(t *testing.T) {
+	h := newHarness(t, func() (time.Duration, bool) { return 4 * time.Second, true })
+	h.exchange(t,
+		headers(internalRoute, "x-auth-subject", "carol"),    // allowed
+		headers(internalRoute, "x-auth-subject", "alice"),    // over the default: refused
+		headers(externalRoute, "x-llm-client-id", "key-err"), // owner lookup fails open
+		headers("", "x-auth-subject", "carol"),               // no route fails open
+	)
+	st := h.metrics.Status()
+	if st.Checks != 4 || st.Refusals != 1 {
+		t.Errorf("checks, refusals = %d, %d; want 4, 1", st.Checks, st.Refusals)
+	}
+	want := map[string]int64{check.ReasonOwnerLookup: 1, check.ReasonNoRoute: 1}
+	if len(st.FailOpen) != len(want) || st.FailOpen[check.ReasonOwnerLookup] != 1 || st.FailOpen[check.ReasonNoRoute] != 1 {
+		t.Errorf("failOpen = %v, want %v", st.FailOpen, want)
+	}
+	if st.SpendAgeSeconds == nil || *st.SpendAgeSeconds != 4 {
+		t.Errorf("spendAgeSeconds = %v, want 4", st.SpendAgeSeconds)
+	}
+	if st.StartedAt.IsZero() {
+		t.Error("startedAt is zero")
+	}
+	// The answer is a copy: later checks don't change it.
+	st.FailOpen["limits"] = 9
+	if h.metrics.Status().FailOpen["limits"] != 0 {
+		t.Error("Status shares its map with the counters")
+	}
+}
 
 // At debug level each check logs the request's header names, never their
 // values.

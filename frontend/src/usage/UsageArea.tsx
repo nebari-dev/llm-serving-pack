@@ -14,6 +14,7 @@ import { Toaster } from '@/components/ui/toast'
 import { CommandPalette } from '@/usage/components/command-palette'
 import { Kbd } from '@/usage/components/page'
 import { ReceiptDrawer } from '@/usage/components/receipt-drawer'
+import { AgentsPage } from '@/usage/pages/agents'
 import { KeysPage } from '@/usage/pages/keys'
 import { OverviewPage } from '@/usage/pages/overview'
 import { PricingPage } from '@/usage/pages/pricing'
@@ -41,6 +42,7 @@ function UsageFrame() {
       <Routes>
         <Route index element={<OverviewPage />} />
         <Route path="traffic" element={<TrafficPage />} />
+        <Route path="traffic/agents" element={<AgentsPage />} />
         <Route path="spend" element={<SpendPage />} />
         <Route path="keys" element={<KeysPage />} />
         <Route path="pricing" element={<PricingPage />} />

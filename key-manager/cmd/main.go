@@ -190,6 +190,18 @@ func main() {
 			logger.Error("limits enabled without LLM_OPENMETER_URL: GET /api/limits/me answers 503")
 		}
 		limitsHandler = limits.NewHandler(store, costs, names, limitsAdminGroups, groupForm, time.Now)
+		if url := os.Getenv("LLM_OPENMETER_URL"); url != "" {
+			// Spend-limit refusals per person, from llm_requests' limit key.
+			limitsHandler.WithRefusals(limits.OpenMeterRefusals{OM: openmeterapi.New(url, os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second})})
+		}
+		// Each limit checker pod's counts, for GET /api/limits/checkers.
+		if addr := os.Getenv("LLM_LIMIT_CHECKER_STATUS"); addr != "" {
+			c, err := limits.NewDNSCheckers(addr)
+			if err != nil {
+				log.Fatalf("LLM_LIMIT_CHECKER_STATUS: %v", err)
+			}
+			limitsHandler.WithCheckers(c)
+		}
 		logger.Info("limits API enabled", "configMap", apiKeysNamespace+"/"+limitsConfigMap, "adminGroups", limitsAdminGroups)
 	} else {
 		logger.Info("limits API disabled: LLM_LIMITS_ENABLED is not true")
