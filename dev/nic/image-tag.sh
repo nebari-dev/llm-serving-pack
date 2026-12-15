@@ -39,7 +39,11 @@ trap 'rm -rf "$work"' EXIT
 diff_file="$work/diff"
 real_index="$(git -C "$root" rev-parse --path-format=absolute --git-path index)"
 if [ -f "$real_index" ]; then
-  cp "$real_index" "$work/index"
+  # -p keeps the index's own mtime. git rereads a file whose mtime is not
+  # older than the index's, since its cached stat may predate an edit made in
+  # the same clock tick. A copy with a new mtime would turn that check off,
+  # and a same-size edit right after a commit would read as clean.
+  cp -p "$real_index" "$work/index"
 fi
 GIT_INDEX_FILE="$work/index" git -C "$root" add -A -- "$(git -C "$root" rev-parse --show-toplevel)"
 GIT_INDEX_FILE="$work/index" git -C "$root" -c core.quotePath=true \
