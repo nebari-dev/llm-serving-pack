@@ -1,11 +1,12 @@
 # openmeter-pack
 
 A Nebari software pack that stores the LLM serving pack's usage in
-[OpenMeter](https://openmeter.io) and shows it in a read-only console: every
-model request's tokens and cost, by team, person, API key and model.
+[OpenMeter](https://openmeter.io) and answers a read-only usage API from it:
+every model request's tokens and cost, by team, person, API key and model.
+The pages that show it are in the LLM serving pack's web app.
 
 ```
-gateway access log --> usage collector (LLM serving pack) --> OpenMeter (this pack) --> console
+gateway access log --> usage collector (LLM serving pack) --> OpenMeter (this pack) --> usage API --> the pack's web app
 ```
 
 The chart (`nebari-openmeter`) deploys:
@@ -55,7 +56,14 @@ As part of the LLM serving pack, turn it on with `openmeter.enabled: true`
 chart adds a `NetworkPolicy` that admits the collector and the key-manager
 across to OpenMeter's API.
 
-On its own:
+On its own, the chart is OpenMeter and the usage API, with no pages. The LLM
+serving pack's web app shows the usage pages only with the bundled OpenMeter
+(`openmeter.enabled: true` there). A pack pointed at this chart through
+`usage.openmeter.url` still records usage and, with `limits.enabled`, enforces
+limits and shows My usage, but has no Overview, Traffic, Spend, Key usage or
+Pricing pages. A page
+request at the console's own address answers `404`, and the chart adds no
+tile to the Nebari landing page.
 
 ```bash
 helm install usage . -n openmeter --create-namespace \
@@ -135,15 +143,18 @@ To move to a new OpenMeter release:
 Drop the fork, and go back to `ghcr.io/openmeterio/openmeter`, once upstream
 OpenMeter encrypts app secrets itself.
 
-## What the console shows
+## What the usage API serves
 
-Overview, Traffic (one receipt per request, live), Spend (by team, person,
-project, key, model or provider, with the month-end projection) and Keys
-(each key's owner, team and last 24 hours). It has no pages for things this
-pack doesn't do (routing, guardrails, the model catalog, settings). Everyone
-who reaches the console is a viewer: there is nothing to edit.
+The data behind the web app's usage pages: Overview, Traffic (one receipt per
+request, live), Spend (by team, person, project, key, model or provider, with
+the month-end projection), Key usage (each key's owner, team and last 24
+hours) and Pricing. It is read-only, and everyone it answers is a viewer:
+there is nothing to edit. The pages themselves are in the LLM serving pack's
+web app (`frontend/src/usage`), which calls this API through the key-manager.
+The console serves none: in the pack, a page request at its address is
+redirected to the app, and on its own it answers `404`.
 
-People sign in with Keycloak at the gateway (the NebariApp's
+At the console's own address, people sign in with Keycloak at the gateway (the NebariApp's
 `auth.enforceAtGateway`). The gateway forwards each person's access token to
 the console (`nebariapp.auth.forwardAccessToken`), which checks it against
 Keycloak's published keys and shows who is signed in; Sign out goes to the

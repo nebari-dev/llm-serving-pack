@@ -260,6 +260,10 @@ nebariapp:
     # creates the groups; add the people who may see usage to them. Empty:
     # every user in the realm.
     groups: [llm-usage-admins]
+  # landingPage - the console's tile on the Nebari landing page. It opens the
+  # console's address, which redirects to the usage pages in the LLM serving
+  # pack's web app. Installed on its own the chart has no web app to redirect
+  # to, so it adds no tile whatever is set here.
   landingPage:
     enabled: true
     displayName: LLM usage
