@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatAmount, formatSpend } from "./format";
+import { formatAmount, formatLastUsed, formatSpend } from "./format";
 
 describe("formatAmount", () => {
   it.each([
@@ -27,5 +27,31 @@ describe("formatSpend", () => {
     expect(formatSpend("0")).toBe("$0.00");
     expect(formatSpend("0.004")).toBe("<$0.01");
     expect(formatSpend("not-a-number")).toBe("not-a-number");
+  });
+});
+
+describe("formatLastUsed", () => {
+  const now = Date.UTC(2026, 11, 14, 15, 30);
+  const tracked = { available: true, since: "2026-09-15T00:00:00Z" };
+  const key = (lastUsedAt: string | null, createdAt = "2026-01-01T00:00:00Z") => ({
+    lastUsedAt,
+    createdAt,
+  });
+
+  it("reads recent use to the hour and older use as a date", () => {
+    expect(formatLastUsed(key("2026-12-14T15:00:00Z"), tracked, now)).toBe("This hour");
+    expect(formatLastUsed(key("2026-12-14T12:00:00Z"), tracked, now)).toBe("3h ago");
+    expect(formatLastUsed(key("2026-12-01T00:00:00Z"), tracked, now)).toBe("Dec 1, 2026");
+  });
+
+  it("says never for a key made since the span began, else not since", () => {
+    expect(formatLastUsed(key(null, "2026-11-01T00:00:00Z"), tracked, now)).toBe("Never");
+    expect(formatLastUsed(key(null), tracked, now)).toBe("Not since Sep 15, 2026");
+  });
+
+  it("says unknown when usage can't be read", () => {
+    expect(
+      formatLastUsed(key("2026-12-14T15:00:00Z"), { available: false, since: null }, now),
+    ).toBe("Unknown");
   });
 });

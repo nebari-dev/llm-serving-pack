@@ -25,6 +25,10 @@ type KeyManager interface {
 	ListKeys(ctx context.Context, modelName string) ([]secrets.KeyInfo, error)
 	ListKeysForUser(ctx context.Context, username string) ([]secrets.KeyInfo, error)
 	RevokeKey(ctx context.Context, modelName, clientID string) error
+	// RenameKey replaces a live key's description.
+	RenameKey(ctx context.Context, modelName, clientID, description string) (secrets.KeyInfo, error)
+	// ListAllKeys lists every live key. Only the admin routes call it.
+	ListAllKeys(ctx context.Context) ([]secrets.KeyInfo, error)
 }
 
 // Handler provides HTTP handlers for the key manager API.
@@ -37,6 +41,11 @@ type Handler struct {
 	// nobody is an admin.
 	admins map[string]struct{}
 	form   oidc.GroupForm
+
+	// lastUsed, when set, gives each key its last use (WithLastUsed).
+	lastUsed LastUsedReader
+	// owners, when set, says when keys' owners were last seen (WithOwnerRecords).
+	owners OwnerRecords
 }
 
 // NewHandler creates a Handler with the given model lister and key manager.
@@ -85,8 +94,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/models", h.getModels)
 	mux.HandleFunc("GET /api/keys", h.getKeys)
 	mux.HandleFunc("POST /api/keys", h.createKey)
+	mux.HandleFunc("PATCH /api/keys/{namespace}/{model}/{clientID}", h.renameKey)
 	mux.HandleFunc("DELETE /api/keys/{namespace}/{model}/{clientID}", h.deleteKey)
 	mux.HandleFunc("GET /api/admin/models", h.admin(h.getAdminModels))
+	mux.HandleFunc("GET /api/admin/keys", h.admin(h.getAdminKeys))
+	mux.HandleFunc("DELETE /api/admin/keys/{namespace}/{model}/{clientID}", h.admin(h.adminRevokeKey))
 }
 
 // healthz is an unauthenticated liveness/readiness probe. It reports only that
@@ -163,12 +175,12 @@ func (h *Handler) getKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
-	if keys == nil {
-		keys = []secrets.KeyInfo{}
-	}
+	views, lastUsed := h.withLastUse(r.Context(), keys)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"keys": keys,
+		"keys": views,
+		// lastUsed is null when last use is not tracked.
+		"lastUsed": lastUsed,
 	})
 }
 

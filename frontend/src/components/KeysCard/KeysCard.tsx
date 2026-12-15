@@ -13,9 +13,9 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useAccess } from "@/hooks/useAccess";
-import { useApiKeys } from "@/hooks/useApiKeys";
+import { useApiKeys, useKeysLastUsed } from "@/hooks/useApiKeys";
 import { useMyUsage } from "@/hooks/useMyUsage";
-import { formatDate, formatSpend } from "@/lib/format";
+import { formatDate, formatLastUsed, formatSpend } from "@/lib/format";
 import { modelPath } from "@/lib/paths";
 import type { ModelRef } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -43,6 +43,9 @@ export function KeysCard({
   const spentBy = new Map(usage.data?.byKey.map((r) => [r.clientId, r.spent]));
   const spendCell = (clientId: string) =>
     usage.isSuccess ? formatSpend(spentBy.get(clientId) ?? "0") : usage.isError ? "—" : "…";
+
+  // Last use, where usage tracking is on: null hides the column.
+  const { data: lastUsed } = useKeysLastUsed();
 
   const keys = model
     ? allKeys?.filter((k) => k.namespace === model.namespace && k.modelName === model.name)
@@ -77,6 +80,7 @@ export function KeysCard({
               <TableHead>Client ID</TableHead>
               {model ? null : <TableHead>Model</TableHead>}
               <TableHead>Created</TableHead>
+              {lastUsed ? <TableHead>Last used</TableHead> : null}
               {myUsage ? <TableHead className="text-right">This month</TableHead> : null}
               <TableHead className="text-right">Action</TableHead>
             </TableRow>
@@ -97,6 +101,14 @@ export function KeysCard({
                   </TableCell>
                 )}
                 <TableCell className="text-muted-foreground">{formatDate(key.createdAt)}</TableCell>
+                {lastUsed ? (
+                  <TableCell
+                    className="text-muted-foreground"
+                    title={lastUsed.available ? undefined : "Usage can't be read right now."}
+                  >
+                    {formatLastUsed(key, lastUsed)}
+                  </TableCell>
+                ) : null}
                 {myUsage ? (
                   <TableCell className="text-right tabular-nums">
                     {spendCell(key.clientId)}

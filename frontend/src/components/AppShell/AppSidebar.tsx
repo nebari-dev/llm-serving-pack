@@ -6,6 +6,7 @@ import {
   Gauge,
   HeartPulse,
   KeyRound,
+  KeySquare,
   type LucideIcon,
   SlidersHorizontal,
   Tags,
@@ -39,7 +40,10 @@ export function AppSidebar() {
 
   const admin: Item[] = [];
   if (access.modelsAdmin) {
-    admin.push({ to: "/admin/models", label: "Model health", icon: HeartPulse });
+    admin.push(
+      { to: "/admin/models", label: "Model health", icon: HeartPulse },
+      { to: "/admin/keys", label: "All API keys", icon: KeySquare },
+    );
   }
   if (access.usage) {
     admin.push(

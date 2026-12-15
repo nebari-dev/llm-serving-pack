@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -535,6 +536,55 @@ func (m *Manager) backfillOnce(ctx context.Context, modelName, clientID, subject
 		return "", fmt.Errorf("backfilling key %s: updating ConfigMap for model %s: %w", clientID, modelName, err)
 	}
 	return subject, nil
+}
+
+// ErrKeyNotFound is returned for a key that is not live: never minted,
+// revoked, or with no readable metadata.
+var ErrKeyNotFound = errors.New("key not found")
+
+// MaxDescriptionLength is the longest description RenameKey stores, in bytes.
+const MaxDescriptionLength = 200
+
+// RenameKey replaces the description of the live key clientID of modelName.
+// Only the metadata ConfigMap is written, never the Secret holding the key,
+// so the key keeps working throughout. The update carries the
+// resourceVersion read and retries on a conflict.
+func (m *Manager) RenameKey(ctx context.Context, modelName, clientID, description string) (KeyInfo, error) {
+	if len(description) > MaxDescriptionLength {
+		return KeyInfo{}, fmt.Errorf("description is longer than %d bytes", MaxDescriptionLength)
+	}
+	const maxRetries = 3
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		info, err := m.renameOnce(ctx, modelName, clientID, description)
+		if err == nil || !isConflict(err) {
+			return info, err
+		}
+	}
+	return KeyInfo{}, fmt.Errorf("renaming key %s for model %s: too many conflicts", clientID, modelName)
+}
+
+func (m *Manager) renameOnce(ctx context.Context, modelName, clientID, description string) (KeyInfo, error) {
+	cm, err := m.getConfigMap(ctx, modelName)
+	if err != nil {
+		return KeyInfo{}, err
+	}
+	info, ok := parseConfigMapEntries(cm)[clientID]
+	if !ok || info.RevokedAt != nil {
+		return KeyInfo{}, ErrKeyNotFound
+	}
+	if info.Description == description {
+		return info, nil
+	}
+	info.Description = description
+	b, err := json.Marshal(info)
+	if err != nil {
+		return KeyInfo{}, fmt.Errorf("renaming key %s: encoding its metadata: %w", clientID, err)
+	}
+	cm.Data[clientID] = string(b)
+	if err := m.client.Update(ctx, cm); err != nil {
+		return KeyInfo{}, fmt.Errorf("renaming key %s: updating ConfigMap for model %s: %w", clientID, modelName, err)
+	}
+	return info, nil
 }
 
 // parseConfigMapKeys parses all KeyInfo entries, revoked ones included, from

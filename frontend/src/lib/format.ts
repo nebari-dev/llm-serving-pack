@@ -50,3 +50,45 @@ export function formatSpend(amount: string): string {
   }
   return /^\d/.test(shown) ? `$${shown}` : shown;
 }
+
+/**
+ * A key's last use as the key lists show it. `lastUsedAt` is the start of
+ * the hour (last 48 hours) or of the UTC day of its last request, so recent
+ * use reads to the hour and older use as a date. A key with none reads
+ * "Never" when it was created within the span looked at, else "Not since"
+ * that span's start. "Unknown" when OpenMeter could not be read.
+ */
+export function formatLastUsed(
+  key: { lastUsedAt?: string | null; createdAt: string },
+  lastUsed: { available: boolean; since: string | null },
+  now = Date.now(),
+): string {
+  if (!lastUsed.available) {
+    return "Unknown";
+  }
+  if (key.lastUsedAt) {
+    const at = new Date(key.lastUsedAt).getTime();
+    const hours = Math.floor((now - at) / 3_600_000);
+    if (hours < 1) {
+      return "This hour";
+    }
+    if (hours < 48) {
+      return `${hours}h ago`;
+    }
+    return utcDay(key.lastUsedAt);
+  }
+  if (!lastUsed.since || new Date(key.createdAt) >= new Date(lastUsed.since)) {
+    return "Never";
+  }
+  return `Not since ${utcDay(lastUsed.since)}`;
+}
+
+/** The UTC day of an ISO timestamp, as formatDate shows a date: usage is counted in UTC days. */
+function utcDay(iso: string): string {
+  return new Date(iso).toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}

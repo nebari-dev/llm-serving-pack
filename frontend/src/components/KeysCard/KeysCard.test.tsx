@@ -170,3 +170,56 @@ describe("KeysCard spend per key", () => {
     expect(fn.mock.calls.some(([p]) => String(p).startsWith("/api/usage/"))).toBe(false);
   });
 });
+
+describe("KeysCard last used", () => {
+  const key = (over: object) => ({
+    clientId: "k1",
+    creator: "jane",
+    description: "Notebook",
+    createdAt: "2026-01-02T00:00:00Z",
+    modelName: "llama-3",
+    namespace: "ns",
+    ...over,
+  });
+
+  it("hides the column when last use is not tracked", async () => {
+    stubKeys({ keys: [key({ lastUsedAt: null })], lastUsed: null });
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard />
+      </MemoryRouter>,
+    );
+    await screen.findByText("Notebook");
+    expect(screen.queryByRole("columnheader", { name: "Last used" })).not.toBeInTheDocument();
+  });
+
+  it("shows each key's last use, and keys unused since the span began", async () => {
+    stubKeys({
+      keys: [
+        key({ clientId: "used", description: "Used", lastUsedAt: "2026-03-04T00:00:00Z" }),
+        key({ clientId: "idle", description: "Idle", lastUsedAt: null }),
+      ],
+      lastUsed: { available: true, since: "2026-02-01T00:00:00Z" },
+    });
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("columnheader", { name: "Last used" })).toBeInTheDocument();
+    const used = screen.getByText("Used").closest("tr");
+    const idle = screen.getByText("Idle").closest("tr");
+    expect(used?.textContent).toContain("Mar 4, 2026");
+    expect(idle?.textContent).toContain("Not since Feb 1, 2026");
+  });
+
+  it("says unknown when usage can't be read", async () => {
+    stubKeys({ keys: [key({ lastUsedAt: null })], lastUsed: { available: false, since: null } });
+    renderWithProviders(
+      <MemoryRouter>
+        <KeysCard />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText("Unknown")).toBeInTheDocument();
+  });
+});
