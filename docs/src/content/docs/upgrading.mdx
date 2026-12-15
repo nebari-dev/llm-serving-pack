@@ -137,6 +137,22 @@ After the upgrade:
 There is no value that turns the admin routes off. To leave them to nobody,
 name a group that has no members.
 
+### Upgrading from 0.1.4 or earlier: a dev-mode usage console needs the key manager in dev mode
+
+This applies to installs with `openmeter.console.devMode: true`, which is for
+dev clusters only. The key manager now passes signed-in people's requests on
+to the usage API, and a console in dev mode checks no sign-in or groups. So
+the chart refuses to render a dev-mode console beside a key manager that has
+sign-in, with the key manager and the web app on.
+
+Before the upgrade, do one of these:
+
+- On a dev cluster, set `keyManager.devMode.enabled: true` as well.
+- Give the console sign-in: `openmeter.nebariapp.enabled`, or
+  `openmeter.console.oidc`, and drop `devMode`.
+- Set `openmeter.console.enabled: false` to install OpenMeter without the
+  usage API. The app then has no usage pages.
+
 ### Upgrading from 0.1.4 or earlier: the usage console's pages move into the web app
 
 This applies to installs with `openmeter.enabled`. For the `nebari-openmeter`

@@ -507,6 +507,26 @@ else
   echo "FAIL: limits with an external OpenMeter (usage.openmeter.url) failed to render" >&2; fail=1
 fi
 
+# A console in dev mode checks no sign-in or groups. Behind a key manager with
+# sign-in, which passes every signed-in person's request on to the usage API,
+# it would show everyone's usage to all of them: the chart refuses the pair,
+# and renders it when the key manager is in dev mode too.
+if out="$(helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" \
+     --set openmeter.nebariapp.enabled=false --set openmeter.console.devMode=true 2>&1)"; then
+  echo "FAIL: guard dev-mode console behind a key manager with sign-in: the render succeeded" >&2; fail=1
+elif grep -q -F 'openmeter.console.devMode' <<<"$out" && grep -q -F 'keyManager.devMode.enabled' <<<"$out"; then
+  echo "PASS: guard dev-mode console behind a key manager with sign-in"
+else
+  echo "FAIL: guard dev-mode console: the error does not name openmeter.console.devMode and keyManager.devMode.enabled: $out" >&2; fail=1
+fi
+if helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" \
+     --set openmeter.nebariapp.enabled=false --set openmeter.console.devMode=true \
+     --set keyManager.devMode.enabled=true >/dev/null 2>&1; then
+  echo "PASS: dev-mode console renders with the key manager in dev mode"
+else
+  echo "FAIL: dev-mode console with the key manager in dev mode failed to render" >&2; fail=1
+fi
+
 # Install notes (Q64): with limits on, the unpriced-model and catchAll
 # warnings; the empty-modelResources warning only when the list is empty.
 # helm template does not render NOTES.txt and helm install --dry-run needs a

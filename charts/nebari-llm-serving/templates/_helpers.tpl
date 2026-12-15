@@ -123,9 +123,17 @@ all take it from here, so they agree.
 "true" when the install has the usage API for the web app's usage pages: the
 bundled OpenMeter with its console API on, beside the key-manager and the
 app. Empty otherwise.
+
+The key-manager passes every signed-in person's request on to that API, and
+the API checks who may see everyone's usage. A console in dev mode checks
+nothing, so behind a key-manager with sign-in it would show everyone's usage
+to anyone who can sign in: the chart refuses that pair.
 */}}
 {{- define "nebari-llm-serving.usageAPIEnabled" -}}
 {{- if and .Values.keyManager.enabled .Values.frontend.enabled .Values.openmeter.enabled ((.Values.openmeter).console).enabled -}}
+{{- if and ((.Values.openmeter).console).devMode (not .Values.keyManager.devMode.enabled) -}}
+{{- fail "openmeter.console.devMode=true needs keyManager.devMode.enabled=true: the key manager passes signed-in people's requests on to the usage API, and a console in dev mode checks no sign-in or groups, so every signed-in person could read everyone's usage. On a dev cluster turn both on; otherwise give the console sign-in (openmeter.nebariapp.enabled or openmeter.console.oidc), or set openmeter.console.enabled=false" -}}
+{{- end -}}
 true
 {{- end -}}
 {{- end }}

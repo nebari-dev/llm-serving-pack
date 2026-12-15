@@ -608,7 +608,11 @@ the console with neither: set `openmeter.console.enabled: false` to install
 OpenMeter without it. On a dev cluster, `openmeter.console.devMode: true` runs
 the console with no sign-in, and everyone who reaches it (through
 `kubectl port-forward`, or the app when the key-manager runs in its own dev
-mode) is the same viewer. The console itself refuses to
+mode) is the same viewer. The chart refuses to render a dev-mode console
+beside a key-manager that has sign-in (`keyManager.devMode.enabled: false`,
+with the key manager and the web app on): the key-manager passes every
+signed-in person's request on to the usage API, and a console that checks
+nothing would show everyone's usage to all of them. The console itself refuses to
 start without an issuer and client ID unless it runs in dev mode.
 
 ### Traffic
