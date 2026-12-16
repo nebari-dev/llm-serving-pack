@@ -52,6 +52,8 @@
      registry literal oklch(47.01% 0.1577 311.26) — both render #77399a/#77379a,
      a difference of 2/255 on one channel. */
   --primary-hover: color-mix(in oklab, var(--primary), black 15%);
+  /* Link text. Not a registry token. */
+  --link: var(--primary);
 
   --secondary: oklch(95.04% 0.0042 236.5);
   --secondary-foreground: oklch(32.95% 0.0209 254.12);
@@ -151,6 +153,9 @@
      closest a mix toward white can get (white contributes no chroma).
      Kept in step with provenance-collector-pack, which shares this file. */
   --primary-hover: color-mix(in oklab, var(--primary), white 18%);
+  /* --primary is 3.0:1 as text on --card, under the 4.5:1 WCAG AA asks for.
+     35% white makes it 5.3:1, and keeps it over 4.5:1 on a hovered row. */
+  --link: color-mix(in oklab, var(--primary), white 35%);
 
   --secondary: oklch(40% 0.0269 250.57);
   --secondary-foreground: oklch(95.04% 0.0042 236.5);
@@ -198,7 +203,9 @@
      nebari-ui skill's header token contract. */
   --header-action-hover: #4a4a50;
   --notification-badge: #e00000;
-  --sign-out-foreground: #ff6b6b;
+  /* Not the contract's #ff6b6b: that is 4.4:1 on --popover and less on
+     --accent, the highlighted item. This is over 4.5:1 on both. */
+  --sign-out-foreground: color-mix(in oklab, var(--destructive-foreground), white 15%);
 
   /* App-specific tokens (not part of the Nebari theme) */
   --pill-category-fg: #ffffff;
@@ -293,6 +300,7 @@
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary-hover: var(--primary-hover);
+  --color-link: var(--link);
 
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -360,6 +368,11 @@
 
   body {
     @apply bg-canvas text-foreground;
+  }
+
+  /* A hovered row is lighter, which takes muted text in it down to 4.0:1. */
+  .dark [data-slot="table-row"]:hover {
+    --muted-foreground: var(--muted-foreground-strong);
   }
 
   html,

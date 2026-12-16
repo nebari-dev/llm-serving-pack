@@ -29,8 +29,8 @@ describe.each([
     expect(declarations).toContain(`${token}: ${source};`);
   });
 
-  it("derives --primary-hover from --primary", () => {
-    const declaration = /--primary-hover:([^;]*);/.exec(declarations)?.[1];
+  it.each(["--primary-hover", "--link"])("derives %s from --primary", (token) => {
+    const declaration = new RegExp(`${token}:([^;]*);`).exec(declarations)?.[1];
     expect(declaration).toBeDefined();
     expect(declaration).toContain("var(--primary)");
   });

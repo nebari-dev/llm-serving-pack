@@ -130,7 +130,7 @@ function KeyName({ row }: { row: MyUsage["byKey"][number] }) {
             {" · "}
             <Link
               to={modelPath({ namespace: row.namespace, name: row.modelName })}
-              className="font-sans text-primary underline-offset-2 hover:underline"
+              className="font-sans text-link underline-offset-2 hover:underline"
             >
               {row.modelName}
             </Link>

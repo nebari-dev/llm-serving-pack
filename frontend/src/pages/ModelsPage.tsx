@@ -86,7 +86,7 @@ function ModelRow({ model, keyCount }: { model: Model; keyCount: number | null }
   return (
     <TableRow>
       <TableCell className="font-medium">
-        <Link to={modelPath(model)} className="text-primary underline-offset-2 hover:underline">
+        <Link to={modelPath(model)} className="text-link underline-offset-2 hover:underline">
           {model.name}
         </Link>
       </TableCell>

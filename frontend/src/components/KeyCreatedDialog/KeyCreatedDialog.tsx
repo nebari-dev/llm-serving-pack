@@ -102,7 +102,7 @@ export function KeyCreatedDialog() {
           {showDetailLink ? (
             <p className="text-sm">
               Next, send a first request.{" "}
-              <Link to={detailPath} onClick={close} className="text-primary underline">
+              <Link to={detailPath} onClick={close} className="text-link underline">
                 See how to call {model?.name}
               </Link>
               . Copy the key first: it is not shown again.

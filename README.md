@@ -295,6 +295,7 @@ Run tests directly:
 cd operator && make test
 cd key-manager && go test ./...
 cd frontend && npm test
+cd frontend && npx playwright install chromium && npm run e2e
 ```
 
 ### Documentation site
