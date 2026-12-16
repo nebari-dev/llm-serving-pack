@@ -99,4 +99,45 @@ describe("CreateKeyDialog (Nebari Base UI Select)", () => {
       expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ modelName: "llama-3" });
     });
   });
+
+  it("sends no expiry by default, and one when a lifetime is chosen", async () => {
+    const fetchMock = stubFetch();
+    const user = userEvent.setup();
+    renderOpen();
+
+    await user.click(await screen.findByRole("combobox", { name: "Model" }));
+    await user.click(await within(await screen.findByRole("listbox")).findByText("team-a/llama-3"));
+    await user.click(screen.getByRole("combobox", { name: "Expires" }));
+    await user.click(await within(await screen.findByRole("listbox")).findByText("In 30 days"));
+    const before = Date.now();
+    await user.click(screen.getByRole("button", { name: "Create" }));
+
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(
+        ([url, opts]) => String(url).includes("/api/keys") && opts?.method === "POST",
+      );
+      expect(post).toBeDefined();
+      const body = JSON.parse(String(post?.[1]?.body));
+      const days = (new Date(body.expiresAt).getTime() - before) / 86_400_000;
+      expect(days).toBeGreaterThan(29.9);
+      expect(days).toBeLessThan(30.1);
+    });
+  });
+
+  it("leaves expiresAt out for a key that never expires", async () => {
+    const fetchMock = stubFetch();
+    const user = userEvent.setup();
+    renderOpen();
+    expect(screen.getByRole("combobox", { name: "Expires" })).toHaveTextContent("Never");
+    await user.click(await screen.findByRole("combobox", { name: "Model" }));
+    await user.click(await within(await screen.findByRole("listbox")).findByText("team-a/llama-3"));
+    await user.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => {
+      const post = fetchMock.mock.calls.find(
+        ([url, opts]) => String(url).includes("/api/keys") && opts?.method === "POST",
+      );
+      expect(post).toBeDefined();
+      expect(JSON.parse(String(post?.[1]?.body))).not.toHaveProperty("expiresAt");
+    });
+  });
 });

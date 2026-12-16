@@ -31,6 +31,10 @@ func (m *mockModelLister) FilterModelsForUser(groups []string) []models.ModelInf
 	return m.models
 }
 
+func (m *mockModelLister) ListModels() []models.ModelInfo {
+	return m.models
+}
+
 type mockKeyManager struct {
 	keys         []secrets.KeyInfo
 	createResult *secrets.CreateKeyResult
@@ -38,10 +42,14 @@ type mockKeyManager struct {
 	revokeErr    error
 	listUserErr  error
 	createdBy    secrets.Creator // the creator passed to the last CreateKey call
+	renameErr    error
+	createdUntil *time.Time // the expiry passed to the last CreateKeyUntil call
+	renamed      []string   // "<clientID>=<description>" per RenameKey call
 }
 
-func (m *mockKeyManager) CreateKey(ctx context.Context, modelName string, creator secrets.Creator, description string) (*secrets.CreateKeyResult, error) {
+func (m *mockKeyManager) CreateKeyUntil(ctx context.Context, modelName string, creator secrets.Creator, description string, expiresAt *time.Time) (*secrets.CreateKeyResult, error) {
 	m.createdBy = creator
+	m.createdUntil = expiresAt
 	return m.createResult, m.createErr
 }
 
@@ -58,6 +66,21 @@ func (m *mockKeyManager) ListKeysForUser(ctx context.Context, username string) (
 
 func (m *mockKeyManager) RevokeKey(ctx context.Context, modelName, clientID string) error {
 	return m.revokeErr
+}
+
+func (m *mockKeyManager) RenameKey(ctx context.Context, modelName, clientID, description string) (secrets.KeyInfo, error) {
+	m.renamed = append(m.renamed, clientID+"="+description)
+	for _, k := range m.keys {
+		if k.ClientID == clientID {
+			k.Description = description
+			return k, m.renameErr
+		}
+	}
+	return secrets.KeyInfo{}, secrets.ErrKeyNotFound
+}
+
+func (m *mockKeyManager) ListAllKeys(ctx context.Context) ([]secrets.KeyInfo, error) {
+	return m.keys, nil
 }
 
 // --- helpers ---
@@ -269,6 +292,49 @@ func TestGetModels(t *testing.T) {
 				t.Errorf("model count = %d, want %d", len(resp.Models), tc.wantModelCount)
 			}
 		})
+	}
+}
+
+// The model list's field names are a contract (docs/architecture/contracts.md):
+// the web app and other clients read them by name.
+func TestGetModelsFieldNames(t *testing.T) {
+	h := newHandlerWithMocks(
+		&mockModelLister{models: []models.ModelInfo{{
+			Name:            "llama",
+			Namespace:       "llm-serving",
+			ModelName:       "meta/llama",
+			Models:          []string{"meta/llama"},
+			Phase:           "Starting",
+			ReadyReplicas:   1,
+			DesiredReplicas: 2,
+		}}},
+		&mockKeyManager{},
+	)
+	rr := callHandler(t, h, http.MethodGet, "/api/models", nil, testUser)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body: %s)", rr.Code, rr.Body.String())
+	}
+
+	var resp struct {
+		Models []map[string]any `json:"models"`
+	}
+	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if len(resp.Models) != 1 {
+		t.Fatalf("model count = %d, want 1", len(resp.Models))
+	}
+	got := resp.Models[0]
+	for _, field := range []string{
+		"Name", "Namespace", "ModelName", "Public", "Groups", "Passthrough",
+		"Provider", "Models", "Phase", "ReadyReplicas", "DesiredReplicas",
+	} {
+		if _, ok := got[field]; !ok {
+			t.Errorf("field %q is missing from the model list", field)
+		}
+	}
+	if got["Phase"] != "Starting" || got["ReadyReplicas"] != float64(1) || got["DesiredReplicas"] != float64(2) {
+		t.Errorf("readiness = %v %v/%v, want Starting 1/2", got["Phase"], got["ReadyReplicas"], got["DesiredReplicas"])
 	}
 }
 

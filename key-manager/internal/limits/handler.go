@@ -50,6 +50,9 @@ type Handler struct {
 	logger *slog.Logger
 
 	spendTimeout time.Duration // bounds spend.Total; spendTimeout by default
+
+	refusals Refusals      // nil: refusals are answered as unknown
+	checkers CheckerStatus // nil: GET /api/limits/checkers answers 404
 }
 
 // NewHandler returns a Handler. costs nil answers GET /api/limits/me with
@@ -80,6 +83,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		{"DELETE /api/limits/groups", h.admin(h.deleteGroup)},
 		{"PUT /api/limits/people", h.admin(h.putPerson)},
 		{"DELETE /api/limits/people", h.admin(h.deletePerson)},
+		{"GET /api/limits/spend", h.admin(h.people)},
+		{"GET /api/limits/spend/{subject}", h.admin(h.person)},
+		{"GET /api/limits/checkers", h.admin(h.checkerStatus)},
 	}
 	for _, rt := range routes {
 		mux.Handle(rt.pattern, traced(rt.pattern, rt.fn))

@@ -1,5 +1,5 @@
 import { useSetAtom } from "jotai";
-import { MoreVertical, Trash2 } from "lucide-react";
+import { MoreVertical, Pencil, Trash2 } from "lucide-react";
 
 import {
   DropdownMenu,
@@ -13,7 +13,7 @@ import {
 import type { ApiKey } from "@/lib/types";
 import { dialogAtom } from "@/store/dialogAtoms";
 
-/** Per-row kebab menu exposing the destructive Revoke action. */
+/** Per-row kebab menu: Rename, and the destructive Revoke. */
 export function KeyRowActions({ apiKey }: { apiKey: ApiKey }) {
   const setDialog = useSetAtom(dialogAtom);
 
@@ -24,6 +24,9 @@ export function KeyRowActions({ apiKey }: { apiKey: ApiKey }) {
       </DropdownMenuTrigger>
       <DropdownMenuPortal>
         <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => setDialog({ type: "rename", key: apiKey })}>
+            <Pencil className="size-4" /> Rename
+          </DropdownMenuItem>
           <DropdownMenuGroup>
             <DropdownMenuGroupLabel>Danger</DropdownMenuGroupLabel>
             <DropdownMenuItem

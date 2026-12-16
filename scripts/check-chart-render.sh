@@ -190,10 +190,10 @@ meters_json() { # meters_json RENDER: both meters from OpenMeter's config, as so
 # stored meters.
 meters_json "$WORK/render-unset.yaml" > "$WORK/meters-off.json"
 for slug in llm_tokens llm_requests; do
-  extra="$(yq -p json -o json -I0 '[.[] | select(.slug == "'"$slug"'") | .groupBy | keys | .[] | select(. == "surface" or . == "agent" or . == "instance" or . == "subject")]' "$WORK/meters-off.json")"
+  extra="$(yq -p json -o json -I0 '[.[] | select(.slug == "'"$slug"'") | .groupBy | keys | .[] | select(. == "surface" or . == "agent" or . == "instance" or . == "subject" or . == "limit")]' "$WORK/meters-off.json")"
   base="$(yq -p json -o yaml '.[] | select(.slug == "'"$slug"'") | .groupBy | length' "$WORK/meters-off.json")"
   if [ "$extra" = "[]" ] && [ "$base" -gt 0 ]; then
-    echo "PASS: tagDimensions off: meter $slug groups by none of surface, agent, instance, subject"
+    echo "PASS: tagDimensions off: meter $slug groups by none of surface, agent, instance, subject, limit"
   else
     echo "FAIL: tagDimensions off: meter $slug is missing or groups by $extra" >&2
     fail=1
@@ -221,6 +221,20 @@ for slug in llm_tokens llm_requests; do
     fi
   done
 done
+# llm_requests also groups by limit (spend-limit refusals); llm_tokens does
+# not, since a refused call has no tokens.
+expect_meter_limit() { # expect_meter_limit SLUG WANT
+  local got
+  got="$(yq -p json -o yaml '.[] | select(.slug == "'"$1"'") | .groupBy.limit' "$WORK/meters-config.json")"
+  if [ "$got" = "$2" ]; then
+    echo "PASS: tagDimensions on: meter $1 groupBy.limit is [$2]"
+  else
+    echo "FAIL: tagDimensions on: meter $1 groupBy.limit is [$got], want [$2]" >&2
+    fail=1
+  fi
+}
+expect_meter_limit llm_requests '$.limit'
+expect_meter_limit llm_tokens 'null'
 dropped="$(jq -c -n --slurpfile off "$WORK/meters-off.json" --slurpfile on "$WORK/meters-config.json" \
   '[$off[0][] as $m | ($on[0][] | select(.slug == $m.slug)) as $n | $m.groupBy | to_entries[] | select($n.groupBy[.key] != .value) | "\($m.slug).\(.key)"]')"
 if [ "$dropped" = "[]" ]; then
@@ -317,8 +331,18 @@ env_of() { yq 'select(.kind == "Deployment" and .metadata.name == "'"$2"'") | .s
 # Limits off (the default and the usage-on render above): nothing of the checker.
 for f in "$WORK/render-unset.yaml" "$WORK/render-set.yaml"; do
   expect "limits off: no limit-checker object in $(basename "$f")" \
-    "$(count "$f" '.metadata.name == "'"$CHECKER"'" or .kind == "EnvoyExtensionPolicy" or .kind == "PodDisruptionBudget"')" "0"
+    "$(count "$f" '.metadata.name == "'"$CHECKER"'" or .metadata.name == "'"$CHECKER-pods"'" or .kind == "EnvoyExtensionPolicy" or .kind == "PodDisruptionBudget"')" "0"
+  expect "limits off: no LLM_LIMIT_CHECKER_STATUS in $(basename "$f")" \
+    "$(env_of "$f" "$KEY_MANAGER" LLM_LIMIT_CHECKER_STATUS)" ""
 done
+
+# The key manager reads each checker pod's counts through a headless
+# Service on the pods' health port.
+expect "headless Service: every checker pod's health port" \
+  "$(jq -c '{ns: .metadata.namespace, ip: .spec.clusterIP, sel: .spec.selector, ports: .spec.ports}' <<<"$(obj Service "$CHECKER-pods")")" \
+  '{"ns":"'"$NS"'","ip":"None","sel":{"app":"'"$CHECKER"'"},"ports":[{"name":"health","port":8081,"targetPort":"health"}]}'
+expect "key manager: LLM_LIMIT_CHECKER_STATUS names the headless Service" \
+  "$(env_of "$R" "$KEY_MANAGER" LLM_LIMIT_CHECKER_STATUS)" "$CHECKER-pods.$NS.svc:8081"
 
 POLICY="$(obj EnvoyExtensionPolicy "$CHECKER")"
 expect "policy: in the pack's namespace" "$(jq -r '.metadata.namespace' <<<"$POLICY")" "$NS"
@@ -481,6 +505,26 @@ if helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.ya
   echo "PASS: limits with an external OpenMeter render without tagDimensions"
 else
   echo "FAIL: limits with an external OpenMeter (usage.openmeter.url) failed to render" >&2; fail=1
+fi
+
+# A console in dev mode checks no sign-in or groups. Behind a key manager with
+# sign-in, which passes every signed-in person's request on to the usage API,
+# it would show everyone's usage to all of them: the chart refuses the pair,
+# and renders it when the key manager is in dev mode too.
+if out="$(helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" \
+     --set openmeter.nebariapp.enabled=false --set openmeter.console.devMode=true 2>&1)"; then
+  echo "FAIL: guard dev-mode console behind a key manager with sign-in: the render succeeded" >&2; fail=1
+elif grep -q -F 'openmeter.console.devMode' <<<"$out" && grep -q -F 'keyManager.devMode.enabled' <<<"$out"; then
+  echo "PASS: guard dev-mode console behind a key manager with sign-in"
+else
+  echo "FAIL: guard dev-mode console: the error does not name openmeter.console.devMode and keyManager.devMode.enabled: $out" >&2; fail=1
+fi
+if helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" \
+     --set openmeter.nebariapp.enabled=false --set openmeter.console.devMode=true \
+     --set keyManager.devMode.enabled=true >/dev/null 2>&1; then
+  echo "PASS: dev-mode console renders with the key manager in dev mode"
+else
+  echo "FAIL: dev-mode console with the key manager in dev mode failed to render" >&2; fail=1
 fi
 
 # Install notes (Q64): with limits on, the unpriced-model and catchAll

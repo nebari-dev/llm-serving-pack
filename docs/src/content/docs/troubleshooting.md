@@ -3,6 +3,8 @@ title: Troubleshooting
 ---
 This page covers concrete failure modes seen during production installs. Each section describes the symptom, the likely cause, and the exact commands to diagnose and fix it. For the full validation checklist, see the [installation runbook](/installation/).
 
+Before reaching for `kubectl`, an admin can open **Admin > Model health** in the pack's web app. It lists every model with its phase, replicas and the condition that needs a look, and each model's page shows all of its conditions with their reasons and messages. It is shown to members of `keyManager.adminGroups` (default `llm-usage-admins`). It does not show download progress: for that, read the logs of the model pod's init container.
+
 ---
 
 ## vLLM pod stuck in `Pending` - no GPU available

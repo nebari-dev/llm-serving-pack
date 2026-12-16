@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -36,6 +37,9 @@ type KeyInfo struct {
 	CreatedAt     time.Time `json:"createdAt"`
 	ModelName     string    `json:"modelName"`
 	Namespace     string    `json:"namespace"`
+	// ExpiresAt, when set, is when the key stops working: the key manager's
+	// expiry sweep revokes it then (RevokeExpired). Nil never expires.
+	ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	// RevokedAt is set on what a revoked key leaves in the metadata
 	// ConfigMap: who minted it, kept so usage recorded with the key can
 	// still be attributed after the key is gone. Key listings skip these.
@@ -227,13 +231,19 @@ func (m *Manager) getConfigMap(ctx context.Context, modelName string) (*corev1.C
 // CreateKey generates a new API key for a model, writes it to the Secret,
 // and stores metadata in the ConfigMap. Returns the key (only time it's shown).
 func (m *Manager) CreateKey(ctx context.Context, modelName string, creator Creator, description string) (*CreateKeyResult, error) {
+	return m.CreateKeyUntil(ctx, modelName, creator, description, nil)
+}
+
+// CreateKeyUntil is CreateKey for a key that expires at expiresAt (nil:
+// never). It does not check that expiresAt is in the future; callers do.
+func (m *Manager) CreateKeyUntil(ctx context.Context, modelName string, creator Creator, description string, expiresAt *time.Time) (*CreateKeyResult, error) {
 	if creator.Username == "" {
 		return nil, fmt.Errorf("username is required")
 	}
 	const maxRetries = 3
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		result, err := m.createKeyOnce(ctx, modelName, creator, description)
+		result, err := m.createKeyOnce(ctx, modelName, creator, description, expiresAt)
 		if err == nil {
 			return result, nil
 		}
@@ -245,7 +255,7 @@ func (m *Manager) CreateKey(ctx context.Context, modelName string, creator Creat
 	return nil, fmt.Errorf("creating key for model %s: too many conflicts", modelName)
 }
 
-func (m *Manager) createKeyOnce(ctx context.Context, modelName string, creator Creator, description string) (*CreateKeyResult, error) {
+func (m *Manager) createKeyOnce(ctx context.Context, modelName string, creator Creator, description string, expiresAt *time.Time) (*CreateKeyResult, error) {
 	username := creator.Username
 	secret, err := m.getSecret(ctx, modelName)
 	if err != nil {
@@ -321,6 +331,10 @@ func (m *Manager) createKeyOnce(ctx context.Context, modelName string, creator C
 		CreatedAt:      time.Now().UTC().Truncate(time.Second),
 		ModelName:      modelName,
 		Namespace:      m.namespace,
+	}
+	if expiresAt != nil {
+		at := expiresAt.UTC().Truncate(time.Second)
+		info.ExpiresAt = &at
 	}
 	infoJSON, err := json.Marshal(info)
 	if err != nil {
@@ -400,7 +414,11 @@ func (m *Manager) ListAllKeysIncludingRevoked(ctx context.Context) ([]KeyInfo, e
 	return result, nil
 }
 
-// RevokeKey removes a key from the Secret and its metadata from the ConfigMap.
+// RevokeKey removes a key from the Secret and marks its metadata in the
+// ConfigMap as revoked. The two writes are separate: a revoke that removed the
+// key from the Secret but failed to write the ConfigMap leaves a record that
+// still reads as live. Revoking that key again finishes the job, so a retry,
+// the owner, an admin or the next expiry sweep clears it.
 func (m *Manager) RevokeKey(ctx context.Context, modelName, clientID string) error {
 	const maxRetries = 3
 
@@ -426,21 +444,30 @@ func (m *Manager) revokeKeyOnce(ctx context.Context, modelName, clientID string)
 		return err
 	}
 
-	// Check the key exists before attempting removal.
-	if _, ok := secret.Data[clientID]; !ok {
-		return fmt.Errorf("key %q not found for model %s", clientID, modelName)
-	}
-
 	var keyInfo KeyInfo
+	// recordLive: the ConfigMap still lists the key as live.
+	recordLive := false
 	if v, ok := cm.Data[clientID]; ok {
 		// A key without readable metadata is still revoked; its owner is
 		// then unknown, as it already was.
-		_ = json.Unmarshal([]byte(v), &keyInfo)
+		err := json.Unmarshal([]byte(v), &keyInfo)
+		recordLive = err == nil && keyInfo.RevokedAt == nil
 	}
 
-	delete(secret.Data, clientID)
-	if err := m.client.Update(ctx, secret); err != nil {
-		return fmt.Errorf("updating Secret for model %s: %w", modelName, err)
+	// The key is live when the Secret holds it. With no key in the Secret
+	// but a live record, an earlier revoke got as far as the Secret: go on
+	// and write the record. A mint writes the Secret first, so this is
+	// never a key still being created.
+	_, inSecret := secret.Data[clientID]
+	if !inSecret && !recordLive {
+		return fmt.Errorf("key %q for model %s: %w", clientID, modelName, ErrKeyNotFound)
+	}
+
+	if inSecret {
+		delete(secret.Data, clientID)
+		if err := m.client.Update(ctx, secret); err != nil {
+			return fmt.Errorf("updating Secret for model %s: %w", modelName, err)
+		}
 	}
 
 	// Keep who minted the key, so usage recorded with it can still be
@@ -460,6 +487,7 @@ func (m *Manager) revokeKeyOnce(ctx context.Context, modelName, clientID string)
 		CreatedAt:       keyInfo.CreatedAt,
 		ModelName:       keyInfo.ModelName,
 		Namespace:       keyInfo.Namespace,
+		ExpiresAt:       keyInfo.ExpiresAt,
 		RevokedAt:       &now,
 	})
 	if err != nil {
@@ -537,6 +565,82 @@ func (m *Manager) backfillOnce(ctx context.Context, modelName, clientID, subject
 	return subject, nil
 }
 
+// RevokeExpired revokes every live key whose expiry is at or before now,
+// as RevokeKey does, and returns the keys it revoked. A key another replica
+// revoked first is skipped. A key that can't be revoked does not stop the
+// sweep: the others are still revoked, and the error returned joins every
+// failure.
+func (m *Manager) RevokeExpired(ctx context.Context, now time.Time) ([]KeyInfo, error) {
+	keys, err := m.ListAllKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var revoked []KeyInfo
+	var failed []error
+	for _, k := range keys {
+		if k.ExpiresAt == nil || k.ExpiresAt.After(now) {
+			continue
+		}
+		if err := m.RevokeKey(ctx, k.ModelName, k.ClientID); err != nil {
+			if !errors.Is(err, ErrKeyNotFound) {
+				failed = append(failed, err)
+			}
+			continue
+		}
+		revoked = append(revoked, k)
+	}
+	return revoked, errors.Join(failed...)
+}
+
+// ErrKeyNotFound is returned for a key that is not live: never minted,
+// revoked, or with no readable metadata.
+var ErrKeyNotFound = errors.New("key not found")
+
+// MaxDescriptionLength is the longest description RenameKey stores, in bytes.
+const MaxDescriptionLength = 200
+
+// RenameKey replaces the description of the live key clientID of modelName.
+// Only the metadata ConfigMap is written, never the Secret holding the key,
+// so the key keeps working throughout. The update carries the
+// resourceVersion read and retries on a conflict.
+func (m *Manager) RenameKey(ctx context.Context, modelName, clientID, description string) (KeyInfo, error) {
+	if len(description) > MaxDescriptionLength {
+		return KeyInfo{}, fmt.Errorf("description is longer than %d bytes", MaxDescriptionLength)
+	}
+	const maxRetries = 3
+	for attempt := 0; attempt < maxRetries; attempt++ {
+		info, err := m.renameOnce(ctx, modelName, clientID, description)
+		if err == nil || !isConflict(err) {
+			return info, err
+		}
+	}
+	return KeyInfo{}, fmt.Errorf("renaming key %s for model %s: too many conflicts", clientID, modelName)
+}
+
+func (m *Manager) renameOnce(ctx context.Context, modelName, clientID, description string) (KeyInfo, error) {
+	cm, err := m.getConfigMap(ctx, modelName)
+	if err != nil {
+		return KeyInfo{}, err
+	}
+	info, ok := parseConfigMapEntries(cm)[clientID]
+	if !ok || info.RevokedAt != nil {
+		return KeyInfo{}, ErrKeyNotFound
+	}
+	if info.Description == description {
+		return info, nil
+	}
+	info.Description = description
+	b, err := json.Marshal(info)
+	if err != nil {
+		return KeyInfo{}, fmt.Errorf("renaming key %s: encoding its metadata: %w", clientID, err)
+	}
+	cm.Data[clientID] = string(b)
+	if err := m.client.Update(ctx, cm); err != nil {
+		return KeyInfo{}, fmt.Errorf("renaming key %s: updating ConfigMap for model %s: %w", clientID, modelName, err)
+	}
+	return info, nil
+}
+
 // parseConfigMapKeys parses all KeyInfo entries, revoked ones included, from
 // a ConfigMap's data map.
 func parseConfigMapKeys(cm *corev1.ConfigMap) []KeyInfo {
@@ -572,11 +676,8 @@ func liveKeys(keys []KeyInfo) []KeyInfo {
 	return result
 }
 
-// isConflict returns true if the error is a Kubernetes conflict (409).
+// isConflict returns true if the error is, or wraps, a Kubernetes conflict
+// (409): an update that carried a stale resourceVersion.
 func isConflict(err error) bool {
-	if err == nil {
-		return false
-	}
-	return strings.Contains(err.Error(), "conflict") ||
-		strings.Contains(err.Error(), "409")
+	return apierrors.IsConflict(err)
 }

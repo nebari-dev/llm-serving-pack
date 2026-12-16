@@ -282,6 +282,9 @@ func TestAdminGroupCheck(t *testing.T) {
 		{"DELETE", "/api/limits/groups?group=/g", ""},
 		{"PUT", "/api/limits/people", `{"subject":"s","limit":"5"}`},
 		{"DELETE", "/api/limits/people?subject=s", ""},
+		{"GET", "/api/limits/spend", ""},
+		{"GET", "/api/limits/spend/s", ""},
+		{"GET", "/api/limits/checkers", ""},
 	}
 	tests := []struct {
 		name   string

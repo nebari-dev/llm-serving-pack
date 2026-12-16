@@ -52,7 +52,7 @@ token type that is not zero:
 
 | Event | `id` | Data |
 | --- | --- | --- |
-| `llm.request` | gateway request ID | model, model resource, access path, user, team, API key, `subject`, `surface`, `agent`, `instance`, whether usage was reported, status |
+| `llm.request` | gateway request ID | model, model resource, access path, user, team, API key, `subject`, `surface`, `agent`, `instance`, whether usage was reported, status, `limit` (`exceeded` for a spend-limit refusal, else empty) |
 | `llm.tokens` | request ID + `:` + token type | model, model resource, access path, user, team, API key, `subject`, `surface`, `agent`, `instance`, `token_type`, `tokens` |
 
 Token types are the ones OpenMeter's price table uses: `input` (uncached
@@ -122,8 +122,9 @@ With the bundled OpenMeter and `openmeter.meters.tagDimensions: true`, both
 meters, `llm_tokens` and `llm_requests`, also group by `surface`, `agent`,
 `instance` and `subject`, so usage and cost can be split by agent or by the
 person billed (for example a feature's cost query with
-`"group_by_dimensions": ["subject"]`). Usage recorded before that reports an
-empty value for all four; its totals are unchanged. Turning it on is one way
+`"group_by_dimensions": ["subject"]`), and `llm_requests` also groups by
+`limit`, so spend-limit refusals can be counted per person. Usage recorded
+before that reports an empty value for each; its totals are unchanged. Turning it on is one way
 and runs a Job before each upgrade: see [Meters on upgrade](#meters-on-upgrade).
 It is off by default, and then the meters group as before: the events still
 carry the four fields, and a meter ignores data fields it does not group by.
@@ -315,11 +316,12 @@ network plugin does not enforce `NetworkPolicy`, restrict it another way.
 
 ## Set up OpenMeter
 
-The bundled OpenMeter is set up this way already (the last four `groupBy`
-keys of each meter only with `openmeter.meters.tagDimensions: true`). For
-your own, the pipeline expects two meters; the `surface`, `agent`,
-`instance` and `subject` keys are needed only to split usage by agent tag or
-by the person billed:
+The bundled OpenMeter is set up this way already (the `surface`, `agent`,
+`instance`, `subject` and `limit` keys only with
+`openmeter.meters.tagDimensions: true`). For your own, the pipeline expects
+two meters; the `surface`, `agent`, `instance` and `subject` keys are needed
+only to split usage by agent tag or by the person billed, and `limit` only to
+count spend-limit refusals:
 
 ```yaml
 meters:
@@ -355,6 +357,7 @@ meters:
       agent: $.agent
       instance: $.instance
       subject: $.subject
+      limit: $.limit
 ```
 
 To price tokens, run OpenMeter's LLM price sync (`openmeter-jobs llm-cost
@@ -471,6 +474,10 @@ and the same for `llm_requests` with its old keys (`model`,
 `team`, `api_key`). Otherwise the older OpenMeter config does not match the
 stored meters and its API does not start.
 
+Rolling back with `openmeter.meters.tagDimensions` still on, to a release
+from before `llm_requests` grouped by `limit`, works the same way: put
+`llm_requests` back with every key it has now except `limit`.
+
 ## What the numbers mean
 
 - Token counts are what the provider reported to the gateway.
@@ -494,56 +501,88 @@ stored meters and its API does not start.
 
 Read the totals from OpenMeter's API: its meter queries
 (`GET /api/v1/meters/llm_requests/query?groupBy=user`, `groupBy=team`, ...)
-and the features' cost queries above, or in the usage console.
+and the features' cost queries above, or on the app's usage pages.
 
-## The usage console
+## The usage pages
 
-With `openmeter.enabled`, the usage console shows the usage read live from
-OpenMeter: an overview, every request (Traffic), spend by team, person,
-project (model resource), key, model or provider with a month-end projection,
-and each API key's owner and last day. It keeps no data of its own and is
-read-only: everyone who reaches it is a viewer. It is the Stargate gateway
-console (`usage-console/console`) on `openmeter-api`
-(`usage-console/server/cmd/openmeter-api`), cut down to the pages above. A
+With `openmeter.enabled`, the pack's web app (the key manager's address,
+`keyManager.nebariApp.hostname`) shows the usage read live from OpenMeter,
+under **Admin** in its left nav: an overview, every request (Traffic), spend
+by team, person, project (model resource), key, model or provider with a
+month-end projection, each API key's owner and last day (Key usage), and
+each model's price (Pricing). The
+pages keep no data of their own and are read-only. They read the usage API,
+`openmeter-api` (`usage-console/server/cmd/openmeter-api`), which the chart
+calls the console. Without `openmeter.enabled`, or with
+`openmeter.console.enabled: false`, the app shows no usage pages and never
+calls that API. A
 receipt shows its request at today's price, so receipts add up to the spend
 totals. With `openmeter.meters.tagDimensions: true`, Spend can also be grouped
 by surface, agent or instance, both Spend and Traffic filter by surface,
 agent, instance and user, and a receipt shows its tags (or "Source:
-untagged"); with it off the console shows none of these. Filters in the same
+untagged"); with it off the pages show none of these. Filters in the same
 box match any of their values, and different boxes must all match. Usage with
 no tag, including usage from before tags existed, shows as "untagged". The
 month to date and the projection always cover the whole tenant, so they do not
 change when a filter is on. Requests and tokens are counted for every model resource. A resource
 never added to `openmeter.modelResources` has no priced feature, so the
-console marks its requests that report tokens as having no price and leaves
+pages mark its requests that report tokens as having no price and leave
 them out of spend rather than counting them as free. Removing a resource from
 the list later keeps its feature, so its usage stays priced.
 
-### Signing in
+**Pricing** lists every model served in the last 30 days, per model resource,
+with the price OpenMeter applies to it now and whether that price is manual
+(`openmeter.prices`) or synced. Models with requests that have no price come
+first, each with the values that would price it: the resource's entry in
+`openmeter.modelResources` when the resource has no priced feature, or the
+model's entry in `openmeter.prices` when OpenMeter has no price for it. A
+catch-all `PassthroughModel` shows each model ID it was called with.
+OpenMeter prices past usage at the price in effect now, so a price set later
+also prices those requests.
 
-With `openmeter.nebariapp.enabled`, the console runs behind a NebariApp at
-`openmeter.nebariapp.hostname`, and the gateway signs people in with Keycloak
-before they reach it (`auth.enforceAtGateway`). The Nebari operator makes a
-Keycloak client for the console and keeps its issuer URL and client ID in the
-Secret `<release>-openmeter-console-oidc-client`, which the console reads.
+### Who may see usage
+
+The usage pages show everyone's usage, so the usage API decides who may read
+it, and the app offers the pages to the same people.
+
+- The app calls the usage API at its own address, under `/api/v1/`, with the
+  signed-in person's Keycloak access token. The key-manager checks the token
+  as it does for its own API and passes the request on to the console's
+  Service inside the cluster. The usage API is read-only, and only `GET`
+  requests are passed on.
+- The console checks the token itself: its signature against Keycloak's
+  published keys, the issuer, the client it was issued to, and its expiry. It
+  accepts tokens issued to its own Keycloak client and to the web app's
+  client. The chart tells it the web app's client in the ConfigMap
+  `<release>-openmeter-console-clients`.
+- A request without a valid token gets `401`; `503` means the console could
+  not read Keycloak's keys. If Keycloak is down when the keys are due a
+  refresh, the keys already read keep working. If the console cannot be
+  reached, the key-manager answers `502` and the app says usage is
+  unavailable; the rest of the app keeps working.
+- Only members of the Keycloak groups in `openmeter.nebariapp.auth.groups`
+  may read usage. The default is `llm-usage-admins`, which the Nebari
+  operator creates; add the people who may see usage to it. The console
+  checks the groups from the token's `groups` claim: anyone else signed in
+  gets `403`, and the app does not show them the pages. An empty list lets
+  everyone in the realm in.
+
+### The console's own address
+
+With `openmeter.nebariapp.enabled`, the console also has a NebariApp of its
+own at `openmeter.nebariapp.hostname`, and the gateway signs people in with
+Keycloak before they reach it (`auth.enforceAtGateway`). That address serves
+the usage API only. It has no pages of its own: opening it in a browser
+redirects to the same page in the web app, so `/traffic` there goes to
+`/usage/traffic` at the key manager's address. Without the key manager's
+NebariApp (`keyManager.nebariApp.enabled`) there is no app to send people
+to, and a page request answers `404`. The Nebari operator makes a Keycloak client for the console and keeps
+its issuer URL and client ID in the Secret
+`<release>-openmeter-console-oidc-client`, which the console reads.
 
 - The gateway forwards each signed-in person's access token to the console
-  (`openmeter.nebariapp.auth.forwardAccessToken`, on by default).
-- The console checks the token itself: its signature against Keycloak's
-  published keys, the issuer, the client it was issued to, and its expiry.
-  The header shows that person's name and email; they are still a viewer.
-- A request without a valid token gets `401`, so the console's data can't be
-  read by going around the gateway; `503` means it could not read Keycloak's
-  keys. If Keycloak is down when the keys are due a refresh, the keys already
-  read keep working.
-- Sign out goes to the gateway's `/logout`, which ends the gateway session
-  and the Keycloak one.
-- Only members of the Keycloak groups in `openmeter.nebariapp.auth.groups`
-  may open the console, since it shows everyone's usage. The default is
-  `llm-usage-admins`, which the Nebari operator creates; add the people who
-  may see usage to it. The gateway checks the groups, and so does the
-  console, from the token's `groups` claim: anyone else signed in gets `403`.
-  An empty list lets everyone in the realm in.
+  (`openmeter.nebariapp.auth.forwardAccessToken`, on by default), and checks
+  the groups in `openmeter.nebariapp.auth.groups` before the console does.
 - `openmeter.console.oidc.issuerURL` and `clientID` set the issuer and client
   by hand instead of the Secret; `discoveryURL` reads Keycloak's discovery
   document, and so its keys, from another address, such as an in-cluster one.
@@ -557,8 +596,9 @@ Secret `<release>-openmeter-console-oidc-client`, which the console reads.
 
 With `openmeter.networkPolicy.enabled` (the default), the console's Service
 takes connections only from the gateway's Envoy proxies in
-`openmeter.networkPolicy.gatewayNamespace` (`envoy-gateway-system`), so other
-pods in the cluster can't call it. `kubectl port-forward` still reaches it.
+`openmeter.networkPolicy.gatewayNamespace` (`envoy-gateway-system`) and from
+the key-manager, so other pods in the cluster can't call it.
+`kubectl port-forward` still reaches it.
 
 The chart refuses to render a NebariApp for the console without sign-in:
 with `openmeter.nebariapp.enabled`, keep `auth.enabled`, `enforceAtGateway`,
@@ -567,7 +607,12 @@ with `openmeter.nebariapp.enabled`, keep `auth.enabled`, `enforceAtGateway`,
 the console with neither: set `openmeter.console.enabled: false` to install
 OpenMeter without it. On a dev cluster, `openmeter.console.devMode: true` runs
 the console with no sign-in, and everyone who reaches it (through
-`kubectl port-forward`) is the same viewer. The console itself refuses to
+`kubectl port-forward`, or the app when the key-manager runs in its own dev
+mode) is the same viewer. The chart refuses to render a dev-mode console
+beside a key-manager that has sign-in (`keyManager.devMode.enabled: false`,
+with the key manager and the web app on): the key-manager passes every
+signed-in person's request on to the usage API, and a console that checks
+nothing would show everyone's usage to all of them. The console itself refuses to
 start without an issuer and client ID unless it runs in dev mode.
 
 ### Traffic
@@ -580,6 +625,39 @@ once for everyone watching, and reads up to 5,000 requests of the last two
 minutes. Consecutive reads overlap, so it keeps up until one 5-second
 interval holds more than 5,000 requests. Past that it says how many it
 missed, on every open view whatever its filters.
+
+With `openmeter.meters.tagDimensions: true`, Traffic also has an **Agents**
+view. It lists each agent tag with its requests, tokens and spend over the
+time range, the untagged calls included, and opens an agent to its instances.
+Each row links to its calls in the request list. The numbers are the Spend
+page's, grouped by agent and by instance. Only calls from a trusted client
+(`auth.trustedClients`) carry agent tags.
+
+## Keys' last use
+
+With `usage.enabled`, the Keys page shows when each key was last used, and
+Admin > All API keys shows it for every key. The key manager reads it from
+OpenMeter's `llm_requests` meter, to the hour for the last 48 hours and to the
+UTC day before that, looking back 90 days. A key unused in that time reads
+"Not since" that date, or "Never" when it is newer. When OpenMeter can't be
+read the column says "Unknown"; the keys still load. Without usage tracking
+the column is not shown.
+
+## My usage
+
+Every signed-in person can see their own spend this month on **Usage** in
+the web app's left nav, without being in a usage admin group. It shows the
+month's total (with their limit and where it comes from, when limits are on)
+and the spend by model, by API key and, on the bundled OpenMeter with
+`openmeter.meters.tagDimensions`, by agent. The Keys page gains a "This
+month" column with each key's spend.
+
+The key manager reads it from OpenMeter by the meters' `subject` key, for the
+signed-in person only. So My usage is on when `usage.enabled` and either
+`limits.enabled` is on or the bundled OpenMeter has
+`openmeter.meters.tagDimensions: true`. An external OpenMeter without limits
+leaves it off, because the chart can't tell whether its meters carry that
+key.
 
 ## Setting limits
 
@@ -598,6 +676,32 @@ Keycloak user id, and the list shows their username once they have signed in
 to the key manager. The chart passes `limits.adminGroups` to the page, which
 matches them against the person's groups in either name or path form. The
 server decides who may change limits, whatever the page shows.
+
+The Limits page has two more tabs for those admins:
+
+- **People** lists who has spent 80% or more of their limit this month, the
+  people over it first, with the limit that applies, where it comes from and
+  how many calls the limit checker refused them this month. "Show everyone"
+  lists everyone with spend this month or a personal limit. A person's limit
+  here follows the groups the key manager last saw on their token: a person
+  who never signed in to it shows "Groups not recorded", and a group limit
+  that applies to them may be missing. Refusals need the access log's `limit`
+  field and, on an external OpenMeter, the `limit` key on `llm_requests`
+  ([Set up OpenMeter](#set-up-openmeter)); without them they read as 0 or
+  "Unknown".
+- Opening a person shows their spend, every stored limit that could apply to
+  them and which one does, their recorded groups and when they were recorded,
+  their refusals and, for an admin of the key manager (`keyManager.adminGroups`),
+  their live API keys.
+- **Checker health** shows whether the limit checkers are working: the calls
+  they checked, refused and let through unchecked, why calls went through
+  unchecked, and, for each checker pod, when it started and how old its
+  spend is. It warns when a checker does not answer or has not read spend for
+  5 minutes. The key manager asks every ready checker pod each time the tab
+  loads and every 30 seconds after. The counts reset when a pod restarts, so
+  they cover the time since the oldest pod started. A checker's health port
+  serves these counts to any pod in the cluster; they name no person, key or
+  group.
 
 ### Which limit applies, and when it resets
 

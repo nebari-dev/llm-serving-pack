@@ -9,6 +9,7 @@ import (
 	"log"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -25,9 +26,12 @@ import (
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/api"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/audit"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/lastused"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/limits"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/myusage"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
+	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/usageproxy"
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
 	"github.com/nebari-dev/llm-serving-pack/shared/spend"
@@ -75,6 +79,24 @@ func main() {
 	limitsEnabled := strings.EqualFold(os.Getenv("LLM_LIMITS_ENABLED"), "true")
 	limitsAdminGroups := splitAndTrim(getEnvOrDefault("LLM_LIMITS_ADMIN_GROUPS", "llm-usage-admins"))
 	limitsConfigMap := os.Getenv("LLM_LIMITS_CONFIGMAP")
+	// Who may call the admin routes, such as GET /api/admin/models (the
+	// chart's keyManager.adminGroups). The default is the group the usage
+	// console and the limits admin routes use.
+	adminGroups := splitAndTrim(getEnvOrDefault("LLM_ADMIN_GROUPS", "llm-usage-admins"))
+	// My usage (GET /api/usage/me): each person's own spend this month, read
+	// from OpenMeter by the meters' subject key. The chart turns it on only
+	// where the meters carry that key; LLM_MY_USAGE_AGENTS says they also
+	// carry the agent key.
+	// Each key's last use, read from OpenMeter's llm_requests meter (#388).
+	keysLastUsed := strings.EqualFold(os.Getenv("LLM_KEYS_LAST_USED"), "true")
+	if keysLastUsed && os.Getenv("LLM_OPENMETER_URL") == "" {
+		log.Fatal("LLM_KEYS_LAST_USED=true needs LLM_OPENMETER_URL")
+	}
+	myUsageEnabled := strings.EqualFold(os.Getenv("LLM_MY_USAGE_ENABLED"), "true")
+	myUsageAgents := strings.EqualFold(os.Getenv("LLM_MY_USAGE_AGENTS"), "true")
+	if myUsageEnabled && os.Getenv("LLM_OPENMETER_URL") == "" {
+		log.Fatal("LLM_OPENMETER_URL is required when LLM_MY_USAGE_ENABLED=true")
+	}
 	if limitsEnabled && limitsConfigMap == "" {
 		log.Fatal("LLM_LIMITS_CONFIGMAP is required when LLM_LIMITS_ENABLED=true")
 	}
@@ -112,7 +134,11 @@ func main() {
 	// 3. Create components.
 	watcher := models.NewWatcher(k8sClient, models.WithGroupForm(groupForm))
 	secretsMgr := secrets.NewManager(k8sClient, apiKeysNamespace)
-	handler := api.NewHandler(watcher, secretsMgr, logger)
+	handler := api.NewHandler(watcher, secretsMgr, logger).WithAdminGroups(adminGroups, groupForm)
+	if keysLastUsed {
+		handler.WithLastUsed(lastused.NewOpenMeter(openmeterapi.New(os.Getenv("LLM_OPENMETER_URL"), os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second})))
+		logger.Info("keys' last use read from OpenMeter")
+	}
 
 	// 4. Set up context with signal handling for graceful shutdown.
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -144,10 +170,12 @@ func main() {
 	var names identity.Recorder
 	if identitiesConfigMap != "" {
 		names = identity.NewConfigMapRecorder(k8sClient, apiKeysNamespace, identitiesConfigMap, time.Now)
+		handler.WithOwnerRecords(names)
 		logger.Info("recording current groups and usernames", "configMap", apiKeysNamespace+"/"+identitiesConfigMap)
 	}
 
 	startCustomerSync(ctx, secretsMgr, logger)
+	startExpirySweep(ctx, secretsMgr, logger)
 	startIdentityLookup(ctx, secretsMgr, names, logger)
 
 	var limitsHandler *limits.Handler
@@ -162,6 +190,18 @@ func main() {
 			logger.Error("limits enabled without LLM_OPENMETER_URL: GET /api/limits/me answers 503")
 		}
 		limitsHandler = limits.NewHandler(store, costs, names, limitsAdminGroups, groupForm, time.Now)
+		if url := os.Getenv("LLM_OPENMETER_URL"); url != "" {
+			// Spend-limit refusals per person, from llm_requests' limit key.
+			limitsHandler.WithRefusals(limits.OpenMeterRefusals{OM: openmeterapi.New(url, os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second})})
+		}
+		// Each limit checker pod's counts, for GET /api/limits/checkers.
+		if addr := os.Getenv("LLM_LIMIT_CHECKER_STATUS"); addr != "" {
+			c, err := limits.NewDNSCheckers(addr)
+			if err != nil {
+				log.Fatalf("LLM_LIMIT_CHECKER_STATUS: %v", err)
+			}
+			limitsHandler.WithCheckers(c)
+		}
 		logger.Info("limits API enabled", "configMap", apiKeysNamespace+"/"+limitsConfigMap, "adminGroups", limitsAdminGroups)
 	} else {
 		logger.Info("limits API disabled: LLM_LIMITS_ENABLED is not true")
@@ -177,9 +217,29 @@ func main() {
 		logger.Info("audit loop disabled: LLM_OIDC_USERINFO_URL not set")
 	}
 
+	// The web app's usage pages call the usage API under /api/v1/ here.
+	var usageAPI http.Handler
+	if raw := os.Getenv("LLM_USAGE_API_URL"); raw != "" {
+		target, err := url.Parse(raw)
+		if err != nil || target.Host == "" || (target.Scheme != "http" && target.Scheme != "https") {
+			log.Fatalf("LLM_USAGE_API_URL %q is not an http(s) URL", raw)
+		}
+		usageAPI = usageproxy.New(target, logger)
+		logger.Info("usage API passed on", "prefix", usageproxy.Prefix, "target", raw)
+	} else {
+		logger.Info("no usage API: LLM_USAGE_API_URL not set")
+	}
+
 	// 8. Set up HTTP mux and routes. The key-manager is API-only; the React UI
 	// is served by a separate nginx image that reverse-proxies /api here.
-	mux := newMux(handler, limitsHandler)
+	var myUsageHandler *myusage.Handler
+	if myUsageEnabled {
+		om := spend.NewOpenMeter(openmeterapi.New(os.Getenv("LLM_OPENMETER_URL"), os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second}))
+		myUsageHandler = myusage.NewHandler(om, secretsMgr, myUsageAgents, time.Now)
+		logger.Info("my usage API enabled", "agents", myUsageAgents)
+	}
+
+	mux := newMux(handler, limitsHandler, myUsageHandler, usageAPI)
 
 	// Apply auth middleware only to /api/ routes.
 	authConfig := api.AuthConfig{
@@ -270,12 +330,21 @@ func main() {
 
 // newMux registers the key API and, when limitsHandler is not nil (limits
 // enabled), the limits API. With limits off the limits routes answer 404.
+// When usageAPI is not nil (the install has the usage API) it answers every
+// GET under usageproxy.Prefix; without it those are 404.
 // main serves every /api/ route of it behind api.AuthMiddleware.
-func newMux(handler *api.Handler, limitsHandler *limits.Handler) *http.ServeMux {
+func newMux(handler *api.Handler, limitsHandler *limits.Handler, myUsageHandler *myusage.Handler, usageAPI http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
 	if limitsHandler != nil {
 		limitsHandler.RegisterRoutes(mux)
+	}
+	if myUsageHandler != nil {
+		myUsageHandler.RegisterRoutes(mux)
+	}
+	if usageAPI != nil {
+		// The usage API is read-only.
+		mux.Handle("GET "+usageproxy.Prefix, usageAPI)
 	}
 	return mux
 }

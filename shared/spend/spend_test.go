@@ -249,3 +249,71 @@ func TestBySubjectAnswers(t *testing.T) {
 		})
 	}
 }
+
+type grouped struct {
+	features []spend.Feature
+	rows     map[string][]spend.Row
+	asked    [][]string
+}
+
+func (g *grouped) Features(context.Context) ([]spend.Feature, error) { return g.features, nil }
+func (g *grouped) Grouped(_ context.Context, id string, _, _ time.Time, dims []string) ([]spend.Row, error) {
+	g.asked = append(g.asked, dims)
+	return g.rows[id], nil
+}
+
+// TestSubject: only the subject's own rows of priced features come back,
+// grouped by subject first, and the empty subject is refused.
+func TestSubject(t *testing.T) {
+	row := func(subject, model, cost string) spend.Row {
+		return spend.Row{Dimensions: map[string]string{"subject": subject, "model": model}, Cost: amt(t, cost)}
+	}
+	g := &grouped{
+		features: []spend.Feature{{ID: "a", Priced: true}, {ID: "free", Priced: false}},
+		rows: map[string][]spend.Row{
+			"a":    {row("alice", "m1", "0.1"), row("bob", "m1", "9"), row("", "m1", "5"), row("alice", "m2", "0.2")},
+			"free": {row("alice", "m3", "100")},
+		},
+	}
+	rows, err := spend.Subject(context.Background(), g, "alice", from, to, []string{"model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum limits.Amount
+	for _, r := range rows {
+		if r.Dimensions["subject"] != "alice" {
+			t.Errorf("row of %q leaked", r.Dimensions["subject"])
+		}
+		sum = sum.Add(r.Cost)
+	}
+	if len(rows) != 2 || sum.Cmp(amt(t, "0.3")) != 0 {
+		t.Errorf("rows = %v, sum %s, want 2 rows summing 0.3", rows, sum)
+	}
+	if len(g.asked) != 1 || strings.Join(g.asked[0], ",") != "subject,model" {
+		t.Errorf("asked = %v, want one query by subject,model", g.asked)
+	}
+	if _, err := spend.Subject(context.Background(), g, "", from, to, nil); !errors.Is(err, spend.ErrNoSubject) {
+		t.Errorf("empty subject: err = %v, want ErrNoSubject", err)
+	}
+}
+
+func TestGroupedOpenMeter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(b), `"group_by_dimensions":["subject","model","api_key"]`) {
+			http.Error(w, "bad body "+string(b), 400)
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[
+			{"cost":"0.5","dimensions":{"subject":"alice","model":"m1","api_key":null}},
+			{"cost":null,"dimensions":{"subject":"alice","model":"m2","api_key":"k"}}]}`))
+	}))
+	defer srv.Close()
+	rows, err := spend.NewOpenMeter(openmeterapi.New(srv.URL, "", nil)).Grouped(context.Background(), "f", from, to, []string{"subject", "model", "api_key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Dimensions["model"] != "m1" || rows[0].Dimensions["api_key"] != "" || rows[0].Cost.Cmp(amt(t, "0.5")) != 0 {
+		t.Errorf("rows = %+v", rows)
+	}
+}

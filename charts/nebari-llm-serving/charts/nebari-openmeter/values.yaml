@@ -66,7 +66,8 @@ openmeter:
 # The meters llm_tokens and llm_requests (templates/config.yaml).
 meters:
   # tagDimensions - both meters also group by surface, agent, instance and
-  # subject (the agent tags and the person billed), the usage console groups
+  # subject (the agent tags and the person billed), llm_requests also by
+  # limit (spend-limit refusals), the usage console groups
   # and filters by them (env METERS_TAG_DIMENSIONS), and each upgrade first
   # runs the pre-upgrade meters Job (templates/meters-hook.yaml), which adds
   # those keys to the meters OpenMeter has already stored. One way: once
@@ -101,8 +102,10 @@ prices: []
 priceSync:
   schedule: "17 3 * * *"
 
-# The read-only usage console (Stargate's console on openmeter-api,
-# usage-console/ in this repository). It shows everyone's usage, so the chart
+# The read-only usage API (openmeter-api, usage-console/ in this repository),
+# which the chart calls the console. As part of the LLM serving pack, the
+# pack's web app shows its data on the usage pages and calls it through the
+# key-manager; it serves no pages itself. It shows everyone's usage, so the chart
 # refuses to render it without sign-in: turn on nebariapp (with its gateway
 # sign-in), set console.oidc, or, on a dev cluster only, set devMode. Set
 # enabled to false to install OpenMeter without the console.
@@ -257,6 +260,10 @@ nebariapp:
     # creates the groups; add the people who may see usage to them. Empty:
     # every user in the realm.
     groups: [llm-usage-admins]
+  # landingPage - the console's tile on the Nebari landing page. It opens the
+  # console's address, which redirects to the usage pages in the LLM serving
+  # pack's web app. Installed on its own the chart has no web app to redirect
+  # to, so it adds no tile whatever is set here.
   landingPage:
     enabled: true
     displayName: LLM usage

@@ -8,7 +8,8 @@ out. Only add groupBy keys here: removing or changing one, or changing
 anything else, makes that Job fail the upgrade.
 
 meters.tagDimensions adds surface, agent, instance and subject to both
-meters and renders that Job; off, the meters keep their earlier groupBy and
+meters, and limit (spend-limit refusals) to llm_requests, and renders that
+Job; off, the meters keep their earlier groupBy and
 there is no Job. Without the Job nothing adds keys to the stored meters, so
 a key added here outside tagDimensions makes OpenMeter refuse to start.
 */}}
@@ -51,6 +52,7 @@ meters:
       agent: $.agent
       instance: $.instance
       subject: $.subject
+      limit: $.limit
       {{- end }}
 {{- end -}}
 

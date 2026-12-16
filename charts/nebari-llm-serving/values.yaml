@@ -141,6 +141,14 @@ keyManager:
     pullPolicy: Always
   auditInterval: 5m
   oidcUserinfoURL: ""
+  # adminGroups - who sees the web app's Admin > Model health and Admin > All
+  # API keys pages and may call the key manager's admin routes: GET
+  # /api/admin/models, GET /api/admin/keys, and DELETE /api/admin/keys/...,
+  # which revokes anyone's key. Compared with the groups claim the way model
+  # access is. Empty means the default, llm-usage-admins, the group the usage
+  # pages and limits use: it does not mean nobody. To keep people who may
+  # only read usage from revoking keys, name another group here.
+  adminGroups: []
   # keycloak - how the key-manager validates the SPA's bearer token (Model B).
   # All three default to frontend.keycloak.* when left empty, so a typical
   # install only sets frontend.keycloak.{url,realm}. Override here only to point
@@ -240,9 +248,9 @@ keyManager:
 # gateway also has to send its access log to the collector: see
 # examples/usage-access-log.yaml and the Usage metering docs.
 
-# OpenMeter, the usage store, and the read-only usage console (Stargate's
-# console on OpenMeter), bundled as the nebari-openmeter subchart. Off by
-# default. With it on, usage.openmeter.url can stay empty: the collector and
+# OpenMeter, the usage store, and the read-only usage API (the console) that
+# the web app's usage pages read, bundled as the nebari-openmeter subchart.
+# Off by default. With it on, usage.openmeter.url can stay empty: the collector and
 # the key-manager use the bundled OpenMeter. It runs in the pack's namespace,
 # or openmeter.namespace when set; with usage.enabled the collector and the
 # key-manager (operator namespace) may call its API, and no other pod. Every
@@ -273,7 +281,8 @@ openmeter:
   meters:
     # tagDimensions - the meters llm_tokens and llm_requests also group by
     # surface, agent, instance and subject, so usage and cost split by agent
-    # tag and by the person billed, and the usage console groups and filters
+    # tag and by the person billed, llm_requests also by limit, so
+    # spend-limit refusals count per person, and the usage console groups and filters
     # by them. Needs a pre-upgrade hook: with it on, every
     # upgrade first runs the <release>-openmeter-meters Job (Argo CD: PreSync,
     # which on a first sync needs the CreateNamespace=true sync option or an

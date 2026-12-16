@@ -87,6 +87,118 @@ A release that changes a behavior listed on
 its heading here, says what changed, and says what a deployment that relies on
 it must do.
 
+### Upgrading from 0.2.0 or earlier: spend-limit refusals in the usage events
+
+This applies to installs with `limits.enabled`. The Limits page now counts
+each person's spend-limit refusals this month. The usage collector reads them
+from a new access-log field, `limit`, and records them on each `llm.request`
+event, and the `llm_requests` meter groups them by a new `limit` key.
+
+After the upgrade:
+
+- Add the `limit` field to your gateway's access-log entry, as the current
+  `examples/usage-access-log.yaml` has it
+  (`limit: "%RESP(X-LLM-LIMIT)%"`). Until then no refusal is recorded, and
+  the Limits page shows 0 refusals for everyone.
+- With the bundled OpenMeter, nothing else: the pre-upgrade meters Job adds
+  the `limit` key to the stored `llm_requests` meter, as it does for every
+  key `openmeter.meters.tagDimensions` adds. Rolling back to an earlier
+  release later means putting the old `groupBy` back by hand, as
+  [Meters on upgrade](/usage/#meters-on-upgrade) describes, now without
+  `limit` too.
+- With an external OpenMeter (`usage.openmeter.url`), add `limit: $.limit`
+  to the `groupBy` of your `llm_requests` meter. Until then the Limits page
+  shows refusals as unknown.
+
+Refusals from before the upgrade are not counted.
+
+### Upgrading from 0.2.0 or earlier: `llm-usage-admins` may list and revoke everyone's API keys
+
+This applies to every install with the key manager. The web app has two new
+admin pages, **Admin > Model health** and **Admin > All API keys**, and the
+key manager has the routes behind them: `GET /api/admin/models`,
+`GET /api/admin/keys` and `DELETE /api/admin/keys/{namespace}/{model}/{clientID}`.
+The last one revokes anyone's key.
+
+`keyManager.adminGroups` says who may use them. It is empty by default, and
+empty means `llm-usage-admins`, not nobody. Until this release the members of
+that group could only read usage and, with `limits.enabled`, change limits.
+After the upgrade they can also see every model's health, list every API key
+and revoke any of them, with no value changed.
+
+After the upgrade:
+
+- Check who is in `llm-usage-admins`. If all of them may revoke other
+  people's keys, nothing needs doing.
+- Otherwise set `keyManager.adminGroups` to the groups that may, such as
+  `[llm-key-admins]`, and add those people to them in Keycloak. The value is
+  compared in `auth.oidc.groupsClaimForm`, as model access is.
+
+There is no value that turns the admin routes off. To leave them to nobody,
+name a group that has no members.
+
+### Upgrading from 0.2.0 or earlier: a dev-mode usage console needs the key manager in dev mode
+
+This applies to installs with `openmeter.console.devMode: true`, which is for
+dev clusters only. The key manager now passes signed-in people's requests on
+to the usage API, and a console in dev mode checks no sign-in or groups. So
+the chart refuses to render a dev-mode console beside a key manager that has
+sign-in, with the key manager and the web app on.
+
+Before the upgrade, do one of these:
+
+- On a dev cluster, set `keyManager.devMode.enabled: true` as well.
+- Give the console sign-in: `openmeter.nebariapp.enabled`, or
+  `openmeter.console.oidc`, and drop `devMode`.
+- Set `openmeter.console.enabled: false` to install OpenMeter without the
+  usage API. The app then has no usage pages.
+
+### Upgrading from 0.2.0 or earlier: the usage console's pages move into the web app
+
+This applies to installs with `openmeter.enabled`. For the `nebari-openmeter`
+chart installed on its own, see the end of this entry. The usage console's pages
+(Overview, Traffic, Spend and Keys) are now part of the pack's web app, at
+the key manager's address (`keyManager.nebariApp.hostname`), under **Admin**
+in the left nav. The console's own address (`openmeter.nebariapp.hostname`)
+no longer serves pages: opening one redirects to the same page in the web
+app. It still serves the usage API.
+
+After the upgrade:
+
+- Old bookmarks and links to the console's address keep working through
+  the redirect. Replace them with the key manager's address when you can.
+  The pages keep their names; their paths are now under `/usage`
+  (`/usage/traffic`, `/usage/spend`, `/usage/keys`).
+- The console's tile on the Nebari landing page ("LLM usage") now opens the
+  app's usage pages. To leave one tile for the app, set
+  `openmeter.nebariapp.landingPage.enabled: false`.
+- Nothing changes in who may see usage: the members of
+  `openmeter.nebariapp.auth.groups` (default `llm-usage-admins`). The app
+  shows the pages only to them. What that group may do with API keys does
+  change: see the entry above.
+- The chart adds a ConfigMap, `<release>-openmeter-console-clients`, and a
+  NetworkPolicy, `<release>-openmeter-console-key-manager`, in OpenMeter's
+  namespace. With `openmeter.namespace` set and Argo CD, the Application
+  already creates resources there, so nothing needs doing.
+- The `usage-console` image no longer contains the pages. An install that
+  pins `openmeter.console.image.tag` to an older tag keeps serving the old
+  pages at the console's address, and the app's usage pages still work with
+  it only if that tag has the `OIDC_OTHER_CLIENT_IDS` setting (this release
+  or later): pin the tag this release ships.
+
+The `nebari-openmeter` chart installed on its own, with the pack pointed at
+it through `usage.openmeter.url`, has no usage pages after this upgrade. Its
+console serves the usage API only, and the web app shows the usage pages only
+with the bundled OpenMeter. The pack still records usage against it and,
+with `limits.enabled`, enforces limits and shows My usage. In that setup:
+
+- Bookmarks to the console's address answer `404`. There is no page to
+  redirect to.
+- The chart no longer adds the "LLM usage" tile to the Nebari landing page.
+- To keep the usage pages, move to the bundled OpenMeter
+  (`openmeter.enabled: true` in the pack), or stay on the release before
+  this one until you can.
+
 ### Upgrading from 0.1.4 or earlier: two more caller headers removed (C2)
 
 The operator's per-listener ClientTrafficPolicy now also removes

@@ -1,0 +1,52 @@
+{{- if include "nebari-llm-serving.usageAPIEnabled" . }}
+{{- $omNamespace := include "nebari-llm-serving.openmeterNamespace" . }}
+# The web app's usage pages call the usage API (the bundled OpenMeter's
+# console) through the key-manager, with the signed-in person's token. That
+# token is issued to the web app's Keycloak client, not the console's, so the
+# console is told to accept that client too. It is also told where the web
+# app is, so a page request at the console's own address (where the usage
+# pages were before they moved into the app) is redirected there. The console
+# reads this ConfigMap by name (charts/nebari-openmeter/templates/console.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "om.consoleClientsConfigMap" . }}
+  namespace: {{ $omNamespace }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+data:
+  client-ids: {{ include "nebari-llm-serving.webAppClientID" . | quote }}
+  {{- if and .Values.keyManager.nebariApp.enabled .Values.keyManager.nebariApp.hostname }}
+  web-app-url: {{ printf "https://%s" .Values.keyManager.nebariApp.hostname | quote }}
+  {{- end }}
+{{- if .Values.openmeter.networkPolicy.enabled }}
+---
+# The console takes connections from the gateway's proxies only (the
+# subchart's policy). This one adds the key-manager, which passes the web
+# app's usage API calls on to it. NetworkPolicies add up: the console stays
+# closed to every other pod.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "om.name" (dict "root" . "component" "console") }}-key-manager
+  namespace: {{ $omNamespace }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "om.selector" (dict "root" . "component" "console") | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        # One peer: both selectors must match (the pod AND the namespace).
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ include "nebari-llm-serving.operatorNamespace" . }}
+          podSelector:
+            matchLabels:
+              app: {{ include "nebari-llm-serving.fullname" . }}-key-manager
+      ports:
+        - {port: 8080}
+{{- end }}
+{{- end }}

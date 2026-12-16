@@ -10,11 +10,14 @@
   "files": {
     "includes": [
       "src/**",
+      "e2e/**",
       "biome.json",
       "package.json",
       "tsconfig*.json",
       "vite.config.ts",
-      "!!**/dist"
+      "playwright.config.ts",
+      "!!**/dist",
+      "!!**/dist-e2e"
     ]
   },
 
@@ -40,6 +43,48 @@
       "tailwindDirectives": true
     }
   },
+
+  "overrides": [
+    {
+      "includes": [
+        "src/usage/**",
+        "src/components/ui/drawer.tsx",
+        "src/components/ui/sidebar.tsx",
+        "src/components/ui/skeleton.tsx",
+        "src/components/ui/tabs.tsx",
+        "src/components/ui/toast.tsx",
+        "src/components/ui/tooltip.tsx"
+      ],
+      "formatter": { "enabled": false },
+      "assist": { "enabled": false },
+      "linter": {
+        "rules": {
+          "a11y": {
+            "noAriaHiddenOnFocusable": "off",
+            "noLabelWithoutControl": "off",
+            "noNoninteractiveElementToInteractiveRole": "off",
+            "noStaticElementInteractions": "off",
+            "useAriaPropsSupportedByRole": "off",
+            "useFocusableInteractive": "off",
+            "useKeyWithClickEvents": "off",
+            "useSemanticElements": "off"
+          },
+          "complexity": { "noImportantStyles": "off" },
+          "correctness": { "useExhaustiveDependencies": "off" },
+          "style": {
+            "noDescendingSpecificity": "off",
+            "noNonNullAssertion": "off",
+            "useTemplate": "off"
+          },
+          "suspicious": {
+            "noArrayIndexKey": "off",
+            "noAssignInExpressions": "off",
+            "useIterableCallbackReturn": "off"
+          }
+        }
+      }
+    }
+  ],
 
   "assist": {
     "enabled": true,

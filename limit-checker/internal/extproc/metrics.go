@@ -2,6 +2,8 @@ package extproc
 
 import (
 	"context"
+	"os"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -9,6 +11,8 @@ import (
 	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/trace"
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
+
+	"github.com/nebari-dev/llm-serving-pack/shared/checkerstatus"
 )
 
 // instrumentationName names the meter and tracer the checker's telemetry
@@ -35,11 +39,18 @@ type SpendAge func() (age time.Duration, ok bool)
 // Metrics holds the checker's instruments and its tracer: the counters
 // llm.limit.checks, llm.limit.refusals and llm.limit.fail_open (attribute
 // reason), the gauge llm.limit.spend_age in seconds, and one span per check.
+// It also keeps the same counts in the process, for Status.
 type Metrics struct {
 	checks   metric.Int64Counter
 	refusals metric.Int64Counter
 	failOpen metric.Int64Counter
 	tracer   trace.Tracer
+
+	age     SpendAge
+	started time.Time
+	pod     string
+	mu      sync.Mutex
+	counts  checkerstatus.Status
 }
 
 // NewMetrics creates the instruments on mp and the tracer on tp. A nil
@@ -53,7 +64,8 @@ func NewMetrics(mp metric.MeterProvider, tp trace.TracerProvider, age SpendAge) 
 		tp = tracenoop.NewTracerProvider()
 	}
 	meter := mp.Meter(instrumentationName)
-	m := &Metrics{tracer: tp.Tracer(instrumentationName)}
+	pod, _ := os.Hostname()
+	m := &Metrics{tracer: tp.Tracer(instrumentationName), age: age, started: time.Now().UTC(), pod: pod}
 	var err error
 	if m.checks, err = meter.Int64Counter(MetricChecks,
 		metric.WithDescription("Model calls the limit checker decided."),
@@ -89,6 +101,19 @@ func NewMetrics(mp metric.MeterProvider, tp trace.TracerProvider, age SpendAge) 
 
 // record counts one decided check.
 func (m *Metrics) record(ctx context.Context, refused bool, failOpenReason string) {
+	m.mu.Lock()
+	m.counts.Checks++
+	if refused {
+		m.counts.Refusals++
+	}
+	if failOpenReason != "" {
+		if m.counts.FailOpen == nil {
+			m.counts.FailOpen = map[string]int64{}
+		}
+		m.counts.FailOpen[failOpenReason]++
+	}
+	m.mu.Unlock()
+
 	m.checks.Add(ctx, 1)
 	if refused {
 		m.refusals.Add(ctx, 1)
@@ -96,4 +121,23 @@ func (m *Metrics) record(ctx context.Context, refused bool, failOpenReason strin
 	if failOpenReason != "" {
 		m.failOpen.Add(ctx, 1, metric.WithAttributes(attribute.String(AttrReason, failOpenReason)))
 	}
+}
+
+// Status is the counts since the process started, and the spend's age.
+func (m *Metrics) Status() checkerstatus.Status {
+	m.mu.Lock()
+	st := m.counts
+	st.FailOpen = make(map[string]int64, len(m.counts.FailOpen))
+	for k, v := range m.counts.FailOpen {
+		st.FailOpen[k] = v
+	}
+	m.mu.Unlock()
+	st.Pod, st.StartedAt = m.pod, m.started
+	if m.age != nil {
+		if a, ok := m.age(); ok {
+			secs := a.Seconds()
+			st.SpendAgeSeconds = &secs
+		}
+	}
+	return st
 }

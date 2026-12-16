@@ -10,7 +10,8 @@ rule is wrong for your change, change this file in the same PR and say why.
 |------|------------|
 | `operator/` | The LLMModel operator (Go, kubebuilder). `make test` |
 | `key-manager/` | The API key service (Go). `go test ./...` |
-| `frontend/` | The key manager SPA (React). `npm test`, `npm run check` |
+| `frontend/` | The pack's web app (React): API keys, limits, and the usage pages in `src/usage/`. `npm test`, `npm run check` |
+| `usage-console/` | The usage API the usage pages read (Go). `go test ./...` in `server/` |
 | `model-downloader/` | The image that pulls model weights into a PVC |
 | `charts/nebari-llm-serving/` | The Helm chart that installs the pack |
 | `examples/` | Manifests the docs embed and readers copy |
