@@ -199,7 +199,7 @@ function OwnerKeys({
               <TableCell>
                 <Link
                   to={modelPath({ namespace: k.namespace, name: k.modelName })}
-                  className="text-primary underline-offset-2 hover:underline"
+                  className="text-link underline-offset-2 hover:underline"
                 >
                   {k.modelName}
                 </Link>

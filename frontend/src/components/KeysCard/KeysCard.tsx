@@ -97,7 +97,7 @@ export function KeysCard({
                   <TableCell>
                     <Link
                       to={modelPath({ namespace: key.namespace, name: key.modelName })}
-                      className="text-primary underline-offset-2 hover:underline"
+                      className="text-link underline-offset-2 hover:underline"
                     >
                       {key.modelName}
                     </Link>

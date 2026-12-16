@@ -87,7 +87,40 @@ cd frontend
 npm run build   # tsc -b && vite build
 npm test        # vitest
 npm run check   # biome lint + format
+npm run e2e     # Playwright, in a real browser
 ```
+
+### Run the end-to-end tests
+
+The specs in `frontend/e2e/` drive the built app in Chromium. They need no
+cluster and no Keycloak: sign-in and every `/api` call are stubbed in
+`e2e/fixtures.ts`. Install the browser once, then run them:
+
+```bash
+cd frontend
+npx playwright install chromium
+npm run e2e       # headless
+npm run e2e:ui    # Playwright's UI, to step through a test
+```
+
+`npm run e2e` builds the app into `dist-e2e/` with `--mode e2e`, because a
+production build ignores the sign-in stub. Never deploy that directory.
+
+`e2e/a11y.spec.ts` scans the Models and Keys pages and each menu and dialog on
+them with [axe](https://github.com/dequelabs/axe-core), in the light and dark
+themes, and fails on any WCAG 2.1 A or AA violation it finds. Fix a violation
+rather than excluding it. One that can't be fixed here goes in that file's
+`EXCLUDED` list, with the reason and a date to review it.
+
+To test against a real key manager, start the local stack with `make run-dev`
+(it sets `VITE_DEV_NO_AUTH=true`), then point Playwright at it:
+
+```bash
+E2E_BASE_URL=http://localhost:5173 npm run e2e
+```
+
+That runs only `e2e/live.spec.ts`, with nothing stubbed. It creates a key for
+the first model in the list and revokes it.
 
 ## Shipping a change
 

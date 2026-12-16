@@ -87,7 +87,7 @@ function HealthRow({ model }: { model: ModelHealth }) {
         <div className="flex flex-col">
           <Link
             to={adminModelPath(model)}
-            className="whitespace-nowrap font-medium text-primary underline-offset-2 hover:underline"
+            className="whitespace-nowrap font-medium text-link underline-offset-2 hover:underline"
           >
             {model.name}
           </Link>

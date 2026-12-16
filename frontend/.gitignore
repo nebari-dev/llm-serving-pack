@@ -5,6 +5,13 @@ npm-debug.log*
 node_modules
 dist
 dist-ssr
+
+# Playwright: the sign-in-bypassed test build and its output
+dist-e2e
+playwright-report/
+test-results/
+blob-report/
+
 *.local
 
 .env
