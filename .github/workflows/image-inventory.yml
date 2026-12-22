@@ -1,0 +1,274 @@
+# Draft-PR inventory producer for llm-serving-pack (Phase 4 MVP).
+# Tracked by nebari-dev/nebari-infrastructure-core#852.
+# Writes inventory.json (schemaVersion "1.0") as a local run artifact named
+# `nebari-image-inventory` for nebari-dev/image-security to pull.
+name: Image Inventory (Draft MVP)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Pinned to full commit SHAs (same pins as the data-science-pack draft producer).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Render Helm chart, read values and Dockerfiles, and extract image references
+        run: |
+          set -euo pipefail
+          chart=charts/nebari-llm-serving
+
+          # The nebari-openmeter subchart is vendored under charts/, so no Helm
+          # repository needs to be registered and no dependency build is needed.
+
+          # The chart's defaults leave frontend.keycloak.url and
+          # keyManager.nebariApp.hostname empty, and both are required, so render
+          # with scripts/chart-render-values.yaml, the values file the repo's own
+          # chart-render workflow uses for the default render.
+          helm template llm "$chart" -f scripts/chart-render-values.yaml > rendered-default.yaml
+
+          # Optional features are off by default, so render them enabled too:
+          #   openmeter.enabled (bundled OpenMeter and its Kafka, ClickHouse, Redis, Postgres)
+          #   usage.enabled (usage collector)
+          #   limits.enabled (limit checker; needs usage and openmeter.meters.tagDimensions)
+          #   --is-upgrade (renders the OpenMeter meters pre-upgrade hook)
+          # The usage console needs sign-in to render, so it is rendered with its
+          # dev mode, which also requires keyManager.devMode.enabled.
+          # On main the setup and usage console image tags are empty until a release
+          # pins them, and the chart refuses to render without a tag or digest, so a
+          # placeholder tag is passed only while a tag is empty. References rendered
+          # with the placeholder are dropped below; those repositories are recorded
+          # from the values files instead.
+          placeholder=inventory-placeholder-tag
+          extra=()
+          for key in setup console; do
+            if python3 - "$key" "$chart/values.yaml" <<'PYCHECK'
+          import re, sys
+          key, path = sys.argv[1], sys.argv[2]
+          lines = open(path, encoding="utf-8").read().splitlines()
+          inside = in_openmeter = False
+          pinned = False
+          for line in lines:
+              if re.match(r"^openmeter:\s*$", line):
+                  in_openmeter = True
+                  continue
+              if in_openmeter and re.match(r"^\S", line):
+                  break
+              if in_openmeter and re.match(r"^  " + key + r":\s*$", line):
+                  inside = True
+                  continue
+              if inside and (re.match(r"^  [A-Za-z]", line) or re.match(r"^\S", line)):
+                  break
+              if inside:
+                  m = re.match(r"^\s*(tag|digest):\s*(.*?)\s*(#.*)?$", line)
+                  if m:
+                      m_val = m.group(2).strip().strip(chr(39)).strip(chr(34))
+                      if m_val:
+                          pinned = True
+          # Exit 0 when a tag or digest is pinned, 1 when both are empty.
+          sys.exit(0 if pinned else 1)
+          PYCHECK
+            then
+              :
+            else
+              extra+=(--set "openmeter.${key}.image.tag=${placeholder}")
+            fi
+          done
+          echo "placeholder overrides: ${extra[*]:-none}"
+
+          optional_flags=(
+            --set openmeter.enabled=true --set usage.enabled=true --set limits.enabled=true
+            --set openmeter.meters.tagDimensions=true
+            --set openmeter.console.devMode=true --set keyManager.devMode.enabled=true
+          )
+          helm template llm "$chart" -f scripts/chart-render-values.yaml \
+            "${optional_flags[@]}" "${extra[@]}" > rendered-optional.yaml
+          helm template llm "$chart" -f scripts/chart-render-values.yaml \
+            "${optional_flags[@]}" --is-upgrade "${extra[@]}" > rendered-optional-upgrade.yaml
+
+          python3 - <<'PY'
+          import json
+          import re
+          from collections import defaultdict
+          from pathlib import Path
+
+          PLACEHOLDER = "inventory-placeholder-tag"
+          locations_by_ref = defaultdict(list)
+
+          def add(ref: str, kind: str, path: str, **extra) -> None:
+              ref = ref.strip().strip('"').strip("'")
+              if not ref or ref.startswith("$") or "{{" in ref or ref.lower() == "scratch":
+                  return
+              if ref.endswith(":" + PLACEHOLDER):
+                  return
+              loc = {"kind": kind, "path": path, **extra}
+              if loc not in locations_by_ref[ref]:
+                  locations_by_ref[ref].append(loc)
+
+          # 1. Rendered Helm manifests (chart + vendored nebari-openmeter subchart).
+          # Documents rendered from this chart's own templates get a location pointing
+          # at the template file; subchart documents are recorded by rendered resource.
+          source_re = re.compile(r"^# Source:\s*(\S+)", re.M)
+          kind_re = re.compile(r"^kind:\s*(\S+)", re.M)
+          name_re = re.compile(r"^\s{2}name:\s*['\"]?([^'\"\s]+)", re.M)
+          img_re = re.compile(r"^\s*-?\s*(?:image|imageName):\s*['\"]?([^\s'\"#]+)['\"]?")
+          chart_prefix = "nebari-llm-serving/"
+
+          for filename in ("rendered-default.yaml", "rendered-optional.yaml", "rendered-optional-upgrade.yaml"):
+              rendered = Path(filename).read_text(encoding="utf-8", errors="replace")
+              for doc in rendered.split("\n---"):
+                  k_m = kind_re.search(doc)
+                  # CRD schemas define an "image" property; they are not container images.
+                  if k_m and k_m.group(1) == "CustomResourceDefinition":
+                      continue
+                  n_m = name_re.search(doc)
+                  res = f"{k_m.group(1)}/{n_m.group(1)}" if (k_m and n_m) else filename
+                  s_m = source_re.search(doc)
+                  src = s_m.group(1) if s_m else ""
+                  own_template = src.startswith(chart_prefix + "templates/")
+                  for line in doc.splitlines():
+                      m = img_re.match(line)
+                      if not m:
+                          continue
+                      if own_template:
+                          repo_file = "charts/nebari-llm-serving/" + src[len(chart_prefix):]
+                          add(m.group(1), "helm-template", f"{repo_file} ({res})")
+                      else:
+                          add(m.group(1), "helm-template", res)
+
+          # 2. Values files: chart values and the vendored subchart values.
+          # Captures images passed to the operator as environment values
+          # (defaults.serving.image, defaults.epp.image, modelDownloader) and
+          # repositories whose tag is empty until a release pins it.
+          val_img_re = re.compile(r"^\s*(?:-\s*)?(?:[A-Za-z]*[Ii]mage|imageName):\s*['\"]?([A-Za-z0-9._/-]+(?::[A-Za-z0-9._@-]+|@sha256:[0-9a-f]+))['\"]?\s*(?:#.*)?$")
+          repo_re = re.compile(r"^\s*repository:\s*['\"]?([A-Za-z0-9._/-]+/[A-Za-z0-9._/-]+)['\"]?\s*(?:#.*)?$")
+          tag_re = re.compile(r"^\s*tag:\s*['\"]?([^'\"\s#]*)['\"]?\s*(?:#.*)?$")
+          digest_re = re.compile(r"^\s*digest:\s*['\"]?(sha256:[0-9a-f]+)['\"]?\s*(?:#.*)?$")
+
+          subchart_repos = {}
+          for values_path in (
+              "charts/nebari-llm-serving/values.yaml",
+              "charts/nebari-llm-serving/charts/nebari-openmeter/values.yaml",
+          ):
+              val_lines = Path(values_path).read_text(encoding="utf-8", errors="replace").splitlines()
+              for idx, line in enumerate(val_lines):
+                  m = val_img_re.match(line)
+                  if m:
+                      add(m.group(1), "helm-values", f"{values_path}:{idx + 1}")
+                      continue
+                  rm = repo_re.match(line)
+                  if not rm:
+                      continue
+                  repo_val = rm.group(1)
+                  tag = digest = None
+                  for j in range(idx + 1, min(idx + 6, len(val_lines))):
+                      tm = tag_re.match(val_lines[j])
+                      if tm and tag is None:
+                          tag = tm.group(1)
+                          continue
+                      dm = digest_re.match(val_lines[j])
+                      if dm:
+                          digest = dm.group(1)
+                          continue
+                      if re.match(r"^\s*repository:", val_lines[j]):
+                          break
+                  if tag:
+                      ref = f"{repo_val}:{tag}" + (f"@{digest}" if digest and "@" not in tag else "")
+                  elif digest:
+                      ref = f"{repo_val}@{digest}"
+                  else:
+                      # No tag pinned in the repository (a release pins it).
+                      ref = repo_val
+                  add(ref, "helm-values", f"{values_path}:{idx + 1}")
+                  if "nebari-openmeter" in values_path:
+                      subchart_repos[repo_val.rsplit("/", 1)[-1]] = repo_val
+
+          # The parent chart sets openmeter.setup.image.tag and openmeter.console.image.tag
+          # (empty on main). Pair a non-empty parent tag with the subchart repository.
+          parent_path = "charts/nebari-llm-serving/values.yaml"
+          parent_lines = Path(parent_path).read_text(encoding="utf-8", errors="replace").splitlines()
+          section = None
+          for idx, line in enumerate(parent_lines):
+              sm = re.match(r"^\s{2}(setup|console):\s*$", line)
+              if sm:
+                  section = sm.group(1)
+                  continue
+              if re.match(r"^\S", line) or re.match(r"^\s{2}\S", line):
+                  section = None
+              tm = tag_re.match(line)
+              if section and tm and tm.group(1):
+                  repo_val = subchart_repos.get("openmeter-setup" if section == "setup" else "usage-console")
+                  if repo_val:
+                      add(f"{repo_val}:{tm.group(1)}", "helm-values", f"{parent_path}:{idx + 1}")
+
+          # 3. Dockerfile base and builder images (FROM lines), resolving ARG defaults.
+          arg_re = re.compile(r"^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)(?:=(.*))?$")
+          from_re = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+[Aa][Ss]\s+(\S+))?", re.I)
+          dockerfiles = sorted(
+              p for p in Path(".").rglob("*")
+              if p.is_file()
+              and ".git" not in p.parts
+              and (p.name == "Dockerfile" or p.name.startswith("Dockerfile.") or p.name.endswith(".Dockerfile"))
+              and not p.name.endswith(".dockerignore")
+          )
+          for df in dockerfiles:
+              rel = df.as_posix()
+              args, stages = {}, set()
+              for lineno, line in enumerate(df.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                  am = arg_re.match(line)
+                  if am:
+                      if am.group(2) is not None:
+                          args[am.group(1)] = am.group(2).strip().strip('"').strip("'")
+                      continue
+                  fm = from_re.match(line)
+                  if not fm:
+                      continue
+                  raw_ref, stage = fm.group(1), fm.group(2)
+
+                  def _sub(mv, args=args):
+                      var = mv.group(1) or mv.group(3)
+                      default = mv.group(2)
+                      val = args.get(var, "")
+                      return val if val else (default or "")
+
+                  ref = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)", _sub, raw_ref)
+                  # Skip scratch and references to earlier build stages in the same Dockerfile.
+                  if ref and ref.lower() != "scratch" and ref.lower() not in stages:
+                      add(ref, "dockerfile", f"{rel}:{lineno}", **({"stage": stage} if stage else {}))
+                  if stage:
+                      stages.add(stage.lower())
+
+          # A repository recorded without a tag (tag empty on main) is dropped once the
+          # same repository appears with a tag or digest, so a pinned release does not
+          # list the bare repository as a second image.
+          for ref in list(locations_by_ref):
+              if ":" not in ref.rsplit("/", 1)[-1] and "@" not in ref:
+                  if any(o != ref and (o.startswith(ref + ":") or o.startswith(ref + "@")) for o in locations_by_ref):
+                      del locations_by_ref[ref]
+
+          inventory = {
+              "schemaVersion": "1.0",
+              "images": [
+                  {"reference": ref, "locations": locs}
+                  for ref, locs in sorted(locations_by_ref.items())
+              ],
+          }
+          Path("inventory.json").write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
+          print(f"Wrote inventory.json with {len(inventory['images'])} unique images")
+          print(Path("inventory.json").read_text(encoding="utf-8"))
+          PY
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nebari-image-inventory
+          path: inventory.json
+          retention-days: 7
+          if-no-files-found: error
