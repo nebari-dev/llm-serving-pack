@@ -1,6 +1,6 @@
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { API_BASE, dataMode, type Receipt, seedReceipts } from '@/usage/data/catalog'
+import { API_BASE, apiReceipts, dataMode, type Receipt, seedReceipts } from '@/usage/data/catalog'
 import { makeReceipt } from '@/usage/data/mock'
 import { type EventStream, openEventStream } from './event-stream'
 
@@ -66,6 +66,9 @@ class ReceiptStream {
   private rows: Receipt[] = seedReceipts
   private listeners = new Set<Listener>()
   private started = false
+  /** Stopped at least once, so the rows may miss receipts. */
+  private stopped = false
+  private simTimer: number | undefined
   byId = new Map<string, Receipt>(seedReceipts.map((r) => [r.id, r]))
 
   subscribe = (l: Listener) => {
@@ -73,6 +76,7 @@ class ReceiptStream {
     this.start()
     return () => {
       this.listeners.delete(l)
+      this.stopIfUnused()
     }
   }
 
@@ -99,8 +103,50 @@ class ReceiptStream {
   private start() {
     if (this.started) return
     this.started = true
-    if (dataMode === 'api') this.connect()
-    else this.simulate()
+    if (dataMode !== 'api') {
+      this.simulate()
+      return
+    }
+    if (this.stopped) void this.catchUp()
+    this.connect()
+  }
+
+  /**
+   * Closes the stream once nothing reads it, such as after leaving /usage: it
+   * carries everyone's receipts. The next reader opens it again. Checked in a
+   * microtask, since a page change drops one reader and adds another at once.
+   */
+  private stopIfUnused() {
+    queueMicrotask(() => {
+      if (!this.started || this.tailer || this.listeners.size) return
+      this.started = false
+      this.stopped = true
+      this.flush()
+      this.es?.close()
+      this.es = undefined
+      this.query = ''
+      window.clearTimeout(this.simTimer)
+      this.setSampling(null)
+    })
+  }
+
+  /** Loads the newest receipts after a stop, in place of the rows from before the gap. */
+  private async catchUp() {
+    try {
+      const { rows: page } = await apiReceipts<Receipt>('/receipts?limit=240')
+      const oldest = page.at(-1)?.ts
+      if (oldest === undefined) return
+      const fetched = new Set(page.map((r) => r.id))
+      // The stream may have settled a receipt the page still has in flight.
+      const live = new Map(this.rows.filter((r) => !r.inFlight).map((r) => [r.id, r]))
+      for (const r of page) this.remember(live.get(r.id) ?? r)
+      this.rows = [...this.rows.filter((r) => r.ts >= oldest && !fetched.has(r.id)), ...page.map((r) => live.get(r.id) ?? r)]
+        .sort((a, b) => b.ts - a.ts)
+        .slice(0, 600)
+      this.emit()
+    } catch {
+      // The rows from before stay, and the stream adds to them.
+    }
   }
 
   private emit() {
@@ -174,10 +220,11 @@ class ReceiptStream {
       // A filter change untails and tails again in one commit; don't open
       // an unfiltered stream in between.
       queueMicrotask(() => {
-        if (this.tailer || !this.query) return
+        if (this.tailer || !this.listeners.size || !this.query) return
         this.query = ''
         this.connect()
       })
+      this.stopIfUnused()
     }
   }
 
@@ -201,9 +248,9 @@ class ReceiptStream {
           if (cur) this.upsert({ ...cur, inFlight: false })
         }, 1800 + Math.random() * 2600)
       }
-      window.setTimeout(tick, 700 + Math.random() * 1400)
+      this.simTimer = window.setTimeout(tick, 700 + Math.random() * 1400)
     }
-    window.setTimeout(tick, 900)
+    this.simTimer = window.setTimeout(tick, 900)
   }
 
   private upsert(r: Receipt) {

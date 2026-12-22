@@ -180,6 +180,17 @@ describe("sanitizeGatewayUrl", () => {
     expect(sanitizeGatewayUrl("https://llm.example.com/")).toBe("https://llm.example.com");
   });
 
+  it("keeps a port", () => {
+    expect(sanitizeGatewayUrl("https://llm.example.com:8443")).toBe("https://llm.example.com:8443");
+  });
+
+  it.each(["https://$(id).example.com", "https://a;b.example.com", "https://a&b.example.com"])(
+    "drops a host a shell would act on: %j",
+    (value) => {
+      expect(sanitizeGatewayUrl(value)).toBeUndefined();
+    },
+  );
+
   it.each([undefined, "", "llm.example.com", "javascript:alert(1)", "ftp://llm.example.com"])(
     "drops %s",
     (value) => {

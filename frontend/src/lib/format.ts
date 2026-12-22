@@ -57,14 +57,22 @@ export function formatAmount(amount: string): string {
 }
 
 /**
- * A dollar amount for a spend breakdown: "$1.20", or "<$0.01" for a cost
- * above zero that two decimals would show as $0.00, so no spend reads as
- * free.
+ * Spend above zero and under a cent, to four places ("$0.0030"), or
+ * "<$0.0001" below that, so no spend reads as free. The one rule for such
+ * amounts: formatSpend and the usage pages' money() both show them this way.
+ */
+export function formatSubCent(usd: number): string {
+  return usd < 0.0001 ? "<$0.0001" : `$${usd.toFixed(4)}`;
+}
+
+/**
+ * A dollar amount for a spend breakdown: "$1.20", or formatSubCent's form for
+ * a cost above zero that two decimals would show as $0.00.
  */
 export function formatSpend(amount: string): string {
   const shown = formatAmount(amount);
   if (shown === "0.00" && /[1-9]/.test(amount)) {
-    return "<$0.01";
+    return formatSubCent(Number(amount));
   }
   return /^\d/.test(shown) ? `$${shown}` : shown;
 }

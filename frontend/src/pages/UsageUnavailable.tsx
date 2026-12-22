@@ -5,13 +5,22 @@ import { Button } from "@/components/ui/button";
 /**
  * Shown in place of a usage page when its data could not be loaded: the usage
  * API is down, or it refused this person. The rest of the app keeps working.
+ * "Try again" calls `onRetry`, then renders the children again.
  */
-export class UsageBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+export class UsageBoundary extends Component<
+  { children: ReactNode; onRetry: () => void },
+  { error: Error | null }
+> {
   state: { error: Error | null } = { error: null };
 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
+
+  retry = () => {
+    this.props.onRetry();
+    this.setState({ error: null });
+  };
 
   render() {
     const { error } = this.state;
@@ -25,8 +34,8 @@ export class UsageBoundary extends Component<{ children: ReactNode }, { error: E
           The usage pages could not load their data: {error.message}
         </p>
         <div>
-          <Button variant="outline" onClick={() => window.location.reload()}>
-            Reload
+          <Button variant="outline" onClick={this.retry}>
+            Try again
           </Button>
         </div>
       </div>

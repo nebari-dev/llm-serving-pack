@@ -1,4 +1,4 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 
 import { AppShell } from "@/components/AppShell";
@@ -19,11 +19,34 @@ import { UsageBoundary } from "@/pages/UsageUnavailable";
 // modules derive data from it as they are imported. Nothing outside src/usage
 // imports from it except here, so an install without the usage API never
 // loads the pages or calls that API.
-const UsageArea = lazy(async () => {
-  const { hydrate } = await import("@/usage/data/catalog");
-  await hydrate();
-  return import("@/usage/UsageArea");
-});
+//
+// React keeps a lazy component's failed load for good, so a failure puts a
+// new one in place for the next visit or "Try again".
+let currentUsageArea = lazyUsageArea();
+
+function lazyUsageArea() {
+  return lazy(async () => {
+    try {
+      const { hydrate } = await import("@/usage/data/catalog");
+      await hydrate();
+      return await import("@/usage/UsageArea");
+    } catch (e) {
+      currentUsageArea = lazyUsageArea();
+      throw e;
+    }
+  });
+}
+
+function UsageRoute() {
+  const [UsageArea, setUsageArea] = useState(() => currentUsageArea);
+  return (
+    <UsageBoundary onRetry={() => setUsageArea(() => currentUsageArea)}>
+      <Suspense fallback={<PageLoading />}>
+        <UsageArea />
+      </Suspense>
+    </UsageBoundary>
+  );
+}
 
 export default function App() {
   return (
@@ -53,18 +76,7 @@ export function AppRoutes() {
         {access.limitsAdmin && (
           <Route path="admin/limits/people/:subject" element={<LimitsPersonPage />} />
         )}
-        {access.usage && (
-          <Route
-            path="usage/*"
-            element={
-              <UsageBoundary>
-                <Suspense fallback={<PageLoading />}>
-                  <UsageArea />
-                </Suspense>
-              </UsageBoundary>
-            }
-          />
-        )}
+        {access.usage && <Route path="usage/*" element={<UsageRoute />} />}
         {/* Any other path, such as a page this person is not offered, goes home:
             once their groups are known, so a reload of an admin page stays on it. */}
         <Route path="*" element={access.ready ? <Navigate to="/" replace /> : <PageLoading />} />

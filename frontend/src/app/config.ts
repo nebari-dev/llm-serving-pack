@@ -167,7 +167,8 @@ function sanitizeUrl(value: string | undefined): string | undefined {
 
 /**
  * The gateway URL as an http(s) origin with no trailing slash, or undefined.
- * It is pasted into commands the person copies, so anything else is dropped.
+ * It is pasted into commands the person copies, so anything else is dropped,
+ * a host with characters a shell acts on included: URL keeps `$(id)` in one.
  */
 export function sanitizeGatewayUrl(value: string | undefined): string | undefined {
   if (!value) {
@@ -175,7 +176,10 @@ export function sanitizeGatewayUrl(value: string | undefined): string | undefine
   }
   try {
     const url = new URL(value);
-    if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.host) {
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      !/^[a-z0-9.-]+$/i.test(url.hostname)
+    ) {
       return undefined;
     }
     return url.origin;

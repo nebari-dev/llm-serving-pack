@@ -43,7 +43,9 @@ export default defineConfig(({ mode }) => {
       css: true,
       include: ["src/**/*.{test,spec}.{ts,tsx}"],
       // The usage pages' tests run on their seeded fixtures, not the usage API.
-      env: { VITE_DATA: "mock" },
+      // A zone west of UTC, so a test that needs a UTC date fails when the code
+      // formats it in local time; CI's own zone is UTC, which would hide that.
+      env: { VITE_DATA: "mock", TZ: "America/Los_Angeles" },
     },
   };
 });

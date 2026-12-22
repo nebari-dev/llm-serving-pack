@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { money } from "@/usage/lib/format";
+
 import { formatAmount, formatExpiry, formatLastUsed, formatSpend, formatUtcDate } from "./format";
 
 describe("formatAmount", () => {
@@ -25,7 +27,8 @@ describe("formatSpend", () => {
   it("shows dollars to the cent, and a tiny cost as under a cent", () => {
     expect(formatSpend("1.5")).toBe("$1.50");
     expect(formatSpend("0")).toBe("$0.00");
-    expect(formatSpend("0.004")).toBe("<$0.01");
+    expect(formatSpend("0.004")).toBe("$0.0040");
+    expect(formatSpend("0.00004")).toBe("<$0.0001");
     expect(formatSpend("not-a-number")).toBe("not-a-number");
   });
 });
@@ -66,6 +69,12 @@ describe("formatExpiry", () => {
     expect(formatExpiry("2026-12-15T12:00:00Z", now)).toBe("In 1 day");
     expect(formatExpiry("2026-12-19T12:00:00Z", now)).toBe("In 5 days");
     expect(formatExpiry("2027-03-14T12:00:00Z", now)).toBe("Mar 14, 2027");
+  });
+});
+
+describe("formatSpend and the usage pages' money", () => {
+  it.each(["0", "0.00004", "0.0001", "0.003", "0.0099", "0.01", "1.5"])("agree on %s", (amount) => {
+    expect(formatSpend(amount)).toBe(money(Number(amount)));
   });
 });
 

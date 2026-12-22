@@ -92,7 +92,7 @@ describe("MyUsagePage", () => {
     );
     expect(within(signedIn).getByText("Signed-in calls (no key)")).toBeInTheDocument();
     // A cost that two decimals would show as $0.00 is never shown as free.
-    expect(within(signedIn).getByText("<$0.01")).toBeInTheDocument();
+    expect(within(signedIn).getByText("$0.0040")).toBeInTheDocument();
 
     const agents = screen.getByRole("table", { name: "By agent" });
     expect(within(agents).getByText("Untagged calls")).toBeInTheDocument();

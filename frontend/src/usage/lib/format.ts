@@ -1,9 +1,10 @@
 // Formatting helpers used by the Money / TokenCount / Duration primitives.
+import { formatSubCent } from '@/lib/format'
 
-/** Dollars to `digits` places, except that spend under a cent shows to four places (never "$0.00" for real spend). */
+/** Dollars to `digits` places, except that spend under a cent shows as formatSubCent has it (never "$0.00" for real spend). */
 export function money(usd: number, digits = 2) {
   const abs = Math.abs(usd)
-  if (digits === 2 && abs > 0 && abs < 0.01) return abs < 0.0001 ? '<$0.0001' : (usd < 0 ? '-$' : '$') + abs.toFixed(4)
+  if (digits === 2 && abs > 0 && abs < 0.01) return (usd < 0 && abs >= 0.0001 ? '-' : '') + formatSubCent(abs)
   return '$' + usd.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })
 }
 
