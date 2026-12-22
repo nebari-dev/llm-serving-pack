@@ -43,6 +43,14 @@ def _assert_issuer(token: Callable[[], str], want: str) -> None:
     assert iss == want, f"the token's iss {iss!r} is not {want}"
 
 
+def _wait_until_listed(keys: KeyManagerClient, name: str) -> None:
+    """Wait for the key manager's next listing of the models to hold `name` (bounded)."""
+    deadline = time.monotonic() + MODEL_RESYNC_TIMEOUT
+    while not (listed := any(entry["Name"] == name for entry in keys.models())) and time.monotonic() < deadline:
+        time.sleep(POLL_INTERVAL)
+    assert listed, f"{MODELS_PATH} does not list {name} after {MODEL_RESYNC_TIMEOUT} s"
+
+
 def _get_models(target, headers: dict) -> requests.Response:
     return requests.get(f"{target.key_manager.base_url}{MODELS_PATH}", headers=headers,
                         verify=target.key_manager.verify, timeout=REQUEST_TIMEOUT)
@@ -149,6 +157,8 @@ def test_ui_login_and_mint_key(target, scratch_model, scratch_user, user_token, 
     model = scratch_model()
     name, namespace = model["metadata"]["name"], model["metadata"]["namespace"]
     username, password = scratch_user(groups=[target.llm_group])
+    # The Models page asks for the list once, so it must hold the new model before the login.
+    _wait_until_listed(_client(target, user_token, (username, password)), name)
     ui_netloc = urlsplit(target.ui.base_url).netloc
     api_requests = []
 

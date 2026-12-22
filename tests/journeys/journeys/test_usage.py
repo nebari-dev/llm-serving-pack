@@ -233,9 +233,6 @@ def test_customer_synced(target, scratch_model, scratch_user, api_key, usage_sou
     assert found, f"no OpenMeter customer named {user[0]} {CUSTOMER_TIMEOUT} s after the key was minted"
 
 
-# --- F14 ------------------------------------------------------------------------
-
-
 # The usage API's spend view, as the app's Spend page asks for it.
 APP_USAGE_PATH = f"{usage.CONSOLE_API}/spend?" + urlencode({"range": usage.CONSOLE_RANGES[0][0], "by": "person"})
 REQUEST_TIMEOUT = 30
@@ -287,6 +284,9 @@ def test_console_page_redirects_to_the_app(target, request, scratch_user, login_
         assert response.url == f"{app}/usage/traffic?range=7d", f"the console's /traffic ended at {response.url}"
     finally:
         login.close()
+
+
+# --- F14 ------------------------------------------------------------------------
 
 
 class _Counted:

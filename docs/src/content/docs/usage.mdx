@@ -699,7 +699,9 @@ The Limits page has two more tabs for those admins:
   spend is. It warns when a checker does not answer or has not read spend for
   5 minutes. The key manager asks every ready checker pod each time the tab
   loads and every 30 seconds after. The counts reset when a pod restarts, so
-  they cover the time since the oldest pod started. A checker's health port
+  they cover the time since the oldest pod started. They won't match the
+  refusals under **People**, which come from the usage events in OpenMeter and
+  cover the whole month. A checker's health port
   serves these counts to any pod in the cluster; they name no person, key or
   group.
 
