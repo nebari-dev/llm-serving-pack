@@ -526,8 +526,22 @@ tests:
             "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
             "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
             "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream", "limit": "exceeded"}}}
+      # The gateway's own 429 for another reason, such as a rate limit.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-gateway-429", "start_time": "2026-01-15T11:00:11Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "response_code": "429", "response_code_details": "request_rate_limited"}}}
+      # The gateway's own 503, whatever the limit field says.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-gateway-503", "start_time": "2026-01-15T11:00:12Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "response_code": "503", "response_code_details": "no_healthy_upstream", "limit": "exceeded"}}}
     output_batches:
       - - json_contains: {id: req-refused, type: llm.request, subject: sub-bob, data: {response_code: "429", usage_reported: "false", limit: exceeded}}
         - json_contains: {id: req-provider-429, type: llm.request, data: {response_code: "429", limit: ""}}
         - json_contains: {id: req-ok, type: llm.request, data: {limit: ""}}
         - json_contains: {id: "req-ok:input", data: {tokens: 1}}
+        - json_contains: {id: req-gateway-429, type: llm.request, data: {response_code: "429", limit: ""}}
+        - json_contains: {id: req-gateway-503, type: llm.request, data: {response_code: "503", limit: ""}}

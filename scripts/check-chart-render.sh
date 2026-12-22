@@ -527,6 +527,17 @@ else
   echo "FAIL: dev-mode console with the key manager in dev mode failed to render" >&2; fail=1
 fi
 
+# A devMode left on beside sign-in is ignored by the console, so it renders.
+for signin in "openmeter.nebariapp.enabled=true,openmeter.nebariapp.hostname=usage.example.test" \
+  "openmeter.nebariapp.enabled=false,openmeter.console.oidc.issuerURL=https://kc.example.test/realms/r,openmeter.console.oidc.clientID=c"; do
+  if out="$(helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" \
+       --set openmeter.console.devMode=true --set "$signin" 2>&1)" && ! grep -q CONSOLE_DEV_MODE <<<"$out"; then
+    echo "PASS: leftover devMode renders with console sign-in (${signin%%,*})"
+  else
+    echo "FAIL: leftover devMode with console sign-in ($signin) failed to render, or turned dev mode on" >&2; fail=1
+  fi
+done
+
 # Install notes (Q64): with limits on, the unpriced-model and catchAll
 # warnings; the empty-modelResources warning only when the list is empty.
 # helm template does not render NOTES.txt and helm install --dry-run needs a
