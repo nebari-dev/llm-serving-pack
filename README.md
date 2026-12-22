@@ -50,7 +50,7 @@ spec:
     # Source 1: LLM serving pack Helm chart
     - repoURL: quay.io/nebari/charts
       chart: nebari-llm-serving
-      targetRevision: "0.2.0"
+      targetRevision: "0.3.0"
       helm:
         releaseName: nebari-llm-serving
         values: |

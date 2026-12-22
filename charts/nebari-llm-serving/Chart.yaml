@@ -2,8 +2,8 @@ apiVersion: v2
 name: nebari-llm-serving
 description: Nebari software pack for serving LLMs via llm-d
 type: application
-version: 0.3.0-rc.1
-appVersion: "0.3.0-rc.1"
+version: 0.3.0
+appVersion: "0.3.0"
 # OpenMeter and the usage console, shipped inside this chart (charts/), off
 # unless openmeter.enabled.
 dependencies:
