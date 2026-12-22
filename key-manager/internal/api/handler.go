@@ -3,24 +3,35 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/secrets"
+	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
 )
 
 // ModelLister provides model listing for the handler.
 type ModelLister interface {
 	FilterModelsForUser(groups []string) []models.ModelInfo
+	// ListModels returns every model, whoever may use it. Only the admin
+	// routes call it.
+	ListModels() []models.ModelInfo
 }
 
 // KeyManager provides key CRUD for the handler.
 type KeyManager interface {
-	CreateKey(ctx context.Context, modelName string, creator secrets.Creator, description string) (*secrets.CreateKeyResult, error)
+	// CreateKeyUntil mints a key that expires at expiresAt (nil: never).
+	CreateKeyUntil(ctx context.Context, modelName string, creator secrets.Creator, description string, expiresAt *time.Time) (*secrets.CreateKeyResult, error)
 	ListKeys(ctx context.Context, modelName string) ([]secrets.KeyInfo, error)
 	ListKeysForUser(ctx context.Context, username string) ([]secrets.KeyInfo, error)
 	RevokeKey(ctx context.Context, modelName, clientID string) error
+	// RenameKey replaces a live key's description.
+	RenameKey(ctx context.Context, modelName, clientID, description string) (secrets.KeyInfo, error)
+	// ListAllKeys lists every live key. Only the admin routes call it.
+	ListAllKeys(ctx context.Context) ([]secrets.KeyInfo, error)
 }
 
 // Handler provides HTTP handlers for the key manager API.
@@ -28,6 +39,14 @@ type Handler struct {
 	lister  ModelLister
 	secrets KeyManager
 	logger  *slog.Logger
+
+	// admins may call the admin routes. Empty means nobody is an admin.
+	admins AdminGroups
+
+	// lastUsed, when set, gives each key its last use (WithLastUsed).
+	lastUsed LastUsedReader
+	// owners, when set, says when keys' owners were last seen (WithOwnerRecords).
+	owners OwnerRecords
 }
 
 // NewHandler creates a Handler with the given model lister and key manager.
@@ -43,6 +62,14 @@ func NewHandler(w ModelLister, s KeyManager, logger *slog.Logger) *Handler {
 	}
 }
 
+// WithAdminGroups sets who may call the admin routes: a person in any of
+// groups, compared in form's normal form, the rule model access uses. With
+// none, every admin route answers 403. It returns h.
+func (h *Handler) WithAdminGroups(groups []string, form oidc.GroupForm) *Handler {
+	h.admins = NewAdminGroups(groups, form)
+	return h
+}
+
 // RegisterRoutes registers all API routes on the given mux.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// /healthz is intentionally outside /api/ so the auth middleware (which only
@@ -52,7 +79,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/models", h.getModels)
 	mux.HandleFunc("GET /api/keys", h.getKeys)
 	mux.HandleFunc("POST /api/keys", h.createKey)
+	mux.HandleFunc("PATCH /api/keys/{namespace}/{model}/{clientID}", h.renameKey)
 	mux.HandleFunc("DELETE /api/keys/{namespace}/{model}/{clientID}", h.deleteKey)
+	mux.HandleFunc("GET /api/admin/models", h.admins.Require(h.getAdminModels))
+	mux.HandleFunc("GET /api/admin/keys", h.admins.Require(h.getAdminKeys))
+	mux.HandleFunc("DELETE /api/admin/keys/{namespace}/{model}/{clientID}", h.admins.Require(h.adminRevokeKey))
 }
 
 // healthz is an unauthenticated liveness/readiness probe. It reports only that
@@ -91,6 +122,9 @@ func (h *Handler) getMe(w http.ResponseWriter, r *http.Request) {
 		"name":     user.Name,
 		"email":    user.Email,
 		"groups":   groups,
+		// admin says whether the admin routes answer this person, so the
+		// app offers its admin pages; those routes still check for themselves.
+		"admin": h.admins.Has(user),
 	})
 }
 
@@ -126,12 +160,12 @@ func (h *Handler) getKeys(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
-	if keys == nil {
-		keys = []secrets.KeyInfo{}
-	}
+	views, lastUsed := h.withLastUse(r.Context(), keys)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"keys": keys,
+		"keys": views,
+		// lastUsed is null when last use is not tracked.
+		"lastUsed": lastUsed,
 	})
 }
 
@@ -139,7 +173,14 @@ func (h *Handler) getKeys(w http.ResponseWriter, r *http.Request) {
 type createKeyRequest struct {
 	ModelName   string `json:"modelName"`
 	Description string `json:"description"`
+	// ExpiresAt (RFC 3339), when set, is when the key stops working. It must
+	// be at least MinKeyLifetime away.
+	ExpiresAt *time.Time `json:"expiresAt"`
 }
+
+// MinKeyLifetime is how soon a new key may expire, at the earliest. The
+// sweep runs every minute, so a shorter life would not be kept to.
+const MinKeyLifetime = 5 * time.Minute
 
 // createKey handles POST /api/keys.
 func (h *Handler) createKey(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +193,11 @@ func (h *Handler) createKey(w http.ResponseWriter, r *http.Request) {
 	var req createKeyRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "bad request: invalid JSON body", http.StatusBadRequest)
+		return
+	}
+
+	if req.ExpiresAt != nil && req.ExpiresAt.Before(time.Now().Add(MinKeyLifetime)) {
+		http.Error(w, "bad request: expiresAt must be at least 5 minutes from now", http.StatusBadRequest)
 		return
 	}
 
@@ -169,7 +215,7 @@ func (h *Handler) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.secrets.CreateKey(r.Context(), req.ModelName, secrets.Creator{Username: user.Username, Subject: user.Subject, Groups: user.Groups}, req.Description)
+	result, err := h.secrets.CreateKeyUntil(r.Context(), req.ModelName, secrets.Creator{Username: user.Username, Subject: user.Subject, Groups: user.Groups}, req.Description, req.ExpiresAt)
 	if err != nil {
 		h.logger.Error("createKey failed", "error", err, "user", user.Username, "model", req.ModelName)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
@@ -221,7 +267,13 @@ func (h *Handler) deleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.secrets.RevokeKey(r.Context(), modelName, clientID); err != nil {
+	err = h.secrets.RevokeKey(r.Context(), modelName, clientID)
+	if errors.Is(err, secrets.ErrKeyNotFound) {
+		// Revoked by someone else, or expired, since it was listed.
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
 		h.logger.Error("deleteKey: RevokeKey failed", "error", err, "user", user.Username, "model", modelName, "namespace", namespace, "clientID", clientID)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return

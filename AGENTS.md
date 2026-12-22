@@ -9,8 +9,9 @@ rule is wrong for your change, change this file in the same PR and say why.
 | Path | What it is |
 |------|------------|
 | `operator/` | The LLMModel operator (Go, kubebuilder). `make test` |
-| `key-manager/` | The API key service (Go). `go test ./...` |
-| `frontend/` | The key manager SPA (React). `npm test`, `npm run check` |
+| `key-manager/` | The web app's backend (Go): keys, models, limits and each person's usage, and it passes `/api/v1/` on to the usage API. New routes for the app go here. `go test ./...` |
+| `frontend/` | The pack's web app (React): API keys, limits, and the usage pages in `src/usage/`. `npm test`, `npm run check` |
+| `usage-console/` | The usage API the usage pages read (Go). `go test ./...` in `server/` |
 | `model-downloader/` | The image that pulls model weights into a PVC |
 | `charts/nebari-llm-serving/` | The Helm chart that installs the pack |
 | `examples/` | Manifests the docs embed and readers copy |
@@ -78,8 +79,9 @@ retrying.
 
 **New UIs sign in at the gateway.** A new UI uses the NebariApp's gateway
 sign-in and reads the user from the gateway's headers. Don't add another
-browser-side keycloak-js client. The key manager SPA moves to gateway sign-in
-in #222.
+browser-side keycloak-js client. The web app in `frontend/` still signs in with
+keycloak-js until #222 moves it to the gateway. Pages may join that app before
+then, since they use its one sign-in and move with it.
 
 **Shared code stays shared.** Token validation and API clients that more than
 one module needs live in one shared module that each module imports. Don't

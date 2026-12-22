@@ -82,6 +82,27 @@ check "binary edits: dirty tags" bash -c "[[ '$bin1' == '$sha-dirty-'* && '$bin2
 check "two binary edits: two tags" ne "$bin1" "$bin2"
 g reset -q --hard
 
+# --- a same-size edit in the index's own clock tick counts. The file, the
+# index and the edit all carry one mtime, as they do when a commit and an edit
+# land in one tick of a coarse clock; ctime is left out, since a test can't
+# set it.
+g config core.trustctime false
+touch -t 202001010000.00 "$work/stamp"
+printf '\x00\x01one' >"$repo/src/tick.dat"
+touch -r "$work/stamp" "$repo/src/tick.dat"
+g add src/tick.dat
+g commit -q -m tick
+sha="$(g rev-parse HEAD)"
+tick_index="$(g rev-parse --git-path index)"
+case "$tick_index" in /*) ;; *) tick_index="$repo/$tick_index" ;; esac
+touch -r "$work/stamp" "$tick_index"
+printf '\x00\x01two' >"$repo/src/tick.dat"
+touch -r "$work/stamp" "$repo/src/tick.dat"
+tick="$(tag)"
+check "same-size edit in the index's tick: dirty tag" bash -c "[[ '$tick' == '$sha-dirty-'* ]]"
+g reset -q --hard
+g config --unset core.trustctime
+
 # --- an untracked, non-ignored file is built into the images, so it makes the
 # tag dirty (spec "Images", Q81: a rebuild of changed code never reuses a tag)
 index="$(g rev-parse --git-path index)"

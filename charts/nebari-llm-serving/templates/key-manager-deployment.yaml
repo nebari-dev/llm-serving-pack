@@ -66,6 +66,26 @@ spec:
               value: {{ .Values.limits.adminGroups | default list | join "," | quote }}
             - name: LLM_LIMITS_CONFIGMAP
               value: {{ printf "%s-limits" (include "nebari-llm-serving.fullname" .) | quote }}
+            # Each limit checker pod's counts, for the Checker health page:
+            # the headless Service's name and the pods' health port.
+            - name: LLM_LIMIT_CHECKER_STATUS
+              value: "{{ include "nebari-llm-serving.limitCheckerName" . }}-pods.{{ include "nebari-llm-serving.operatorNamespace" . }}.svc:8081"
+            {{- end }}
+            {{- if include "nebari-llm-serving.myUsageEnabled" . }}
+            # My usage: GET /api/usage/me, each person's own spend this month.
+            - name: LLM_MY_USAGE_ENABLED
+              value: "true"
+            {{- if include "nebari-llm-serving.bundledTagDimensions" . }}
+            # The meters also carry the agent key, so spend splits by agent.
+            - name: LLM_MY_USAGE_AGENTS
+              value: "true"
+            {{- end }}
+            {{- end }}
+            {{- with .Values.keyManager.adminGroups }}
+            # Who may call the admin routes, such as GET /api/admin/models.
+            # Unset, nobody may.
+            - name: LLM_ADMIN_GROUPS
+              value: {{ join "," . | quote }}
             {{- end }}
             {{- if not .Values.keyManager.devMode.enabled }}
             # Model B: the key-manager validates the SPA's bearer token against
@@ -85,7 +105,7 @@ spec:
             # rejected. Derived from the same client ID the SPA logs in with, so
             # the two always agree.
             - name: LLM_KEYCLOAK_SPA_CLIENT_ID
-              value: {{ .Values.frontend.keycloak.clientId | default (printf "%s-%s-key-manager-spa" (include "nebari-llm-serving.operatorNamespace" .) (include "nebari-llm-serving.fullname" .)) | quote }}
+              value: {{ include "nebari-llm-serving.webAppClientID" . | quote }}
             {{- end }}
             {{- with .Values.auth.trustedClients }}
             # Further clients (auth.trustedClients) whose tokens are accepted, by
@@ -108,16 +128,19 @@ spec:
             - name: LLM_INTERNAL_LISTEN_ADDR
               value: ":{{ .Values.usage.keyOwnerLookup.port }}"
             {{- end }}
-            {{- if and .Values.usage.enabled (or .Values.usage.customerSync.enabled .Values.limits.enabled) }}
-            # Attach API keys to their creators' OpenMeter customers, and read
-            # each person's spend for the limits API.
+            {{- if .Values.usage.enabled }}
+            # Attach API keys to their creators' OpenMeter customers, read
+            # each person's spend for the limits API and My usage, and read
+            # each key's last use.
             - name: LLM_OPENMETER_URL
               value: {{ include "nebari-llm-serving.openmeterURL" . | quote }}
+            - name: LLM_KEYS_LAST_USED
+              value: "true"
             {{- if .Values.usage.customerSync.enabled }}
             - name: LLM_OPENMETER_SYNC_INTERVAL
               value: {{ .Values.usage.customerSync.interval | quote }}
             {{- else }}
-            # The URL is here for the limits API only.
+            # The URL is here for the limits API, My usage and keys' last use only.
             - name: LLM_OPENMETER_CUSTOMER_SYNC
               value: "false"
             {{- end }}
@@ -128,6 +151,12 @@ spec:
                   name: {{ .Values.usage.openmeter.existingSecret }}
                   key: token
             {{- end }}
+            {{- end }}
+            {{- if include "nebari-llm-serving.usageAPIEnabled" . }}
+            # The web app's usage pages call the usage API (the bundled
+            # OpenMeter's console) through the key-manager, under /api/v1/.
+            - name: LLM_USAGE_API_URL
+              value: {{ include "nebari-llm-serving.usageAPIURL" . | quote }}
             {{- end }}
             {{- if .Values.keyManager.devMode.enabled }}
             # Dev mode: bypasses auth and injects a fixed identity so the UI

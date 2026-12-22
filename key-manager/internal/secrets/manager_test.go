@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,8 +13,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -1077,5 +1080,224 @@ func TestRevokeKey_KeepsTheSubjects(t *testing.T) {
 				t.Errorf("revoked key = %+v, want creatorSubject %q inferredSubject %q", k, tc.creator, tc.inferred)
 			}
 		})
+	}
+}
+
+func TestRenameKey(t *testing.T) {
+	live := "user-ada-m-1"
+	revoked := "user-ada-m-2"
+	secret := makeSecret("m", testNamespace)
+	secret.Data = map[string][]byte{live: []byte("sk-live")}
+	cm := makeConfigMap("m", testNamespace)
+	cm.Data = map[string]string{
+		live:    `{"clientId":"` + live + `","creator":"ada","creatorSubject":"sub-ada","description":"old","createdAt":"2026-01-01T00:00:00Z","modelName":"m","namespace":"llm-api-keys"}`,
+		revoked: `{"clientId":"` + revoked + `","creator":"ada","description":"","createdAt":"2026-01-01T00:00:00Z","modelName":"m","namespace":"llm-api-keys","revokedAt":"2026-02-01T00:00:00Z"}`,
+	}
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(secret, cm).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+
+	info, err := m.RenameKey(ctx, "m", live, "Research notebook")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Description != "Research notebook" || info.CreatorSubject != "sub-ada" || info.Creator != "ada" {
+		t.Fatalf("renamed %+v", info)
+	}
+	keys, err := m.ListKeys(ctx, "m")
+	if err != nil || len(keys) != 1 || keys[0].Description != "Research notebook" || !keys[0].CreatedAt.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("listed %+v, %v", keys, err)
+	}
+	// The key itself is untouched.
+	var s corev1.Secret
+	if err := c.Get(ctx, client.ObjectKeyFromObject(secret), &s); err != nil || string(s.Data[live]) != "sk-live" {
+		t.Fatalf("secret %+v, %v", s.Data, err)
+	}
+
+	for _, id := range []string{revoked, "user-nobody"} {
+		if _, err := m.RenameKey(ctx, "m", id, "x"); !errors.Is(err, secrets.ErrKeyNotFound) {
+			t.Fatalf("rename %s: %v, want ErrKeyNotFound", id, err)
+		}
+	}
+	if _, err := m.RenameKey(ctx, "m", live, strings.Repeat("x", secrets.MaxDescriptionLength+1)); err == nil {
+		t.Fatal("a description over the limit was stored")
+	}
+}
+
+func TestRevokeExpired(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(makeSecret("m", testNamespace), makeConfigMap("m", testNamespace)).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+	past, future := now.Add(-time.Minute), now.Add(time.Hour)
+	expired, err := m.CreateKeyUntil(ctx, "m", secrets.Creator{Username: "ada"}, "expired", &past)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateKeyUntil(ctx, "m", secrets.Creator{Username: "ada"}, "later", &future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateKey(ctx, "m", secrets.Creator{Username: "ada"}, "never"); err != nil {
+		t.Fatal(err)
+	}
+
+	revoked, err := m.RevokeExpired(ctx, now)
+	if err != nil || len(revoked) != 1 || revoked[0].ClientID != expired.ClientID {
+		t.Fatalf("revoked %+v, %v; want only the expired key", revoked, err)
+	}
+	var s corev1.Secret
+	if err := c.Get(ctx, client.ObjectKeyFromObject(makeSecret("m", testNamespace)), &s); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Data[expired.ClientID]; ok || len(s.Data) != 2 {
+		t.Fatalf("secret still holds the expired key, or lost another: %d keys", len(s.Data))
+	}
+	live, _ := m.ListKeys(ctx, "m")
+	for _, k := range live {
+		if k.Description == "later" && (k.ExpiresAt == nil || !k.ExpiresAt.Equal(future)) {
+			t.Fatalf("expiry not stored: %+v", k)
+		}
+	}
+	// A second sweep finds nothing to do.
+	if again, err := m.RevokeExpired(ctx, now); err != nil || len(again) != 0 {
+		t.Fatalf("second sweep %+v, %v", again, err)
+	}
+}
+
+// conflictOnce answers the first ConfigMap update with a Kubernetes conflict,
+// as the API server does for a stale resourceVersion, and counts the tries.
+func conflictOnce(tries *int) interceptor.Funcs {
+	return interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if cm, ok := obj.(*corev1.ConfigMap); ok {
+				*tries++
+				if *tries == 1 {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "configmaps"}, cm.Name, errors.New("the object has been modified"))
+				}
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	}
+}
+
+func TestRenameKey_RetriesOnAConflict(t *testing.T) {
+	tries := 0
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).
+		WithObjects(makeSecret("m", testNamespace), makeConfigMap("m", testNamespace)).
+		WithInterceptorFuncs(conflictOnce(&tries)).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+	k, err := m.CreateKey(ctx, "m", secrets.Creator{Username: "ada"}, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tries = 0
+	info, err := m.RenameKey(ctx, "m", k.ClientID, "new")
+	if err != nil || info.Description != "new" || tries != 2 {
+		t.Fatalf("rename after one conflict: %+v, %v, %d ConfigMap updates; want the new name on the second", info, err, tries)
+	}
+}
+
+// The first try removes the key from the Secret and then conflicts on the
+// ConfigMap. The retry has to finish the record, not answer "not found".
+func TestRevokeKey_RetriesOnAConflict(t *testing.T) {
+	tries := 0
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).
+		WithObjects(makeSecret("m", testNamespace), makeConfigMap("m", testNamespace)).
+		WithInterceptorFuncs(conflictOnce(&tries)).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+	k, err := m.CreateKey(ctx, "m", secrets.Creator{Username: "ada"}, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tries = 0
+	if err := m.RevokeKey(ctx, "m", k.ClientID); err != nil || tries != 2 {
+		t.Fatalf("revoke after one conflict: %v, %d ConfigMap updates; want success on the second", err, tries)
+	}
+	if live, err := m.ListKeys(ctx, "m"); err != nil || len(live) != 0 {
+		t.Fatalf("live keys after the revoke: %+v, %v", live, err)
+	}
+}
+
+// A revoke that removed the key from the Secret and then failed to write the
+// ConfigMap leaves a record that reads as live. The next revoke finishes it.
+func TestRevokeKey_FinishesARevokeThatStoppedHalfway(t *testing.T) {
+	failing := true
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).
+		WithObjects(makeSecret("m", testNamespace), makeConfigMap("m", testNamespace)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if _, ok := obj.(*corev1.ConfigMap); ok && failing {
+					return errors.New("the API server is away")
+				}
+				return c.Update(ctx, obj, opts...)
+			},
+		}).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+	past := time.Now().Add(-time.Minute)
+	failing = false
+	k, err := m.CreateKeyUntil(ctx, "m", secrets.Creator{Username: "ada"}, "expired", &past)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	failing = true
+	if err := m.RevokeKey(ctx, "m", k.ClientID); err == nil {
+		t.Fatal("the revoke succeeded though the ConfigMap write failed")
+	}
+	var s corev1.Secret
+	if err := c.Get(ctx, client.ObjectKeyFromObject(makeSecret("m", testNamespace)), &s); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Data[k.ClientID]; ok {
+		t.Fatal("setup: the key is still in the Secret")
+	}
+	if live, _ := m.ListKeys(ctx, "m"); len(live) != 1 {
+		t.Fatalf("setup: want the record still listed as live, got %d", len(live))
+	}
+
+	// The next sweep finishes the revoke and reports the key.
+	failing = false
+	revoked, err := m.RevokeExpired(ctx, time.Now())
+	if err != nil || len(revoked) != 1 || revoked[0].ClientID != k.ClientID {
+		t.Fatalf("sweep after a half revoke: %+v, %v; want the key revoked", revoked, err)
+	}
+	if live, _ := m.ListKeys(ctx, "m"); len(live) != 0 {
+		t.Fatalf("the key is still listed as live: %+v", live)
+	}
+	// Now that both are done, it is gone.
+	if err := m.RevokeKey(ctx, "m", k.ClientID); !errors.Is(err, secrets.ErrKeyNotFound) {
+		t.Fatalf("revoking it again: %v; want ErrKeyNotFound", err)
+	}
+}
+
+// One model whose Secret is gone does not keep the sweep from the others.
+func TestRevokeExpired_GoesOnPastAModelItCannotRevokeFor(t *testing.T) {
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).WithObjects(
+		makeSecret("a", testNamespace), makeConfigMap("a", testNamespace),
+		makeSecret("b", testNamespace), makeConfigMap("b", testNamespace),
+	).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+	past := time.Now().Add(-time.Minute)
+	if _, err := m.CreateKeyUntil(ctx, "a", secrets.Creator{Username: "ada"}, "a", &past); err != nil {
+		t.Fatal(err)
+	}
+	onB, err := m.CreateKeyUntil(ctx, "b", secrets.Creator{Username: "ada"}, "b", &past)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, makeSecret("a", testNamespace)); err != nil {
+		t.Fatal(err)
+	}
+
+	revoked, err := m.RevokeExpired(ctx, time.Now())
+	if err == nil {
+		t.Fatal("want the failure for model a reported")
+	}
+	if len(revoked) != 1 || revoked[0].ClientID != onB.ClientID {
+		t.Fatalf("revoked %+v; want model b's key", revoked)
 	}
 }

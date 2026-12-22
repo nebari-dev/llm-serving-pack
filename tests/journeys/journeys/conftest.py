@@ -510,15 +510,17 @@ def probe_pod(target, request):
 def usage_source(target, request, scratch_user, login_retries) -> usage.UsageSource:
     """How F10 reads recorded usage: the console where the target publishes one, else OpenMeter's API (Q53, Q65).
 
-    The console is read in a browser context signed in at the console as a
-    scratch user in target.usage_admin_group; it is closed at teardown.
+    The console is read in a browser context signed in at the console's API
+    (its pages redirect to the web app) as a scratch user in
+    target.usage_admin_group; it is closed at teardown.
     A target with neither (the Q32 benchmark run without OpenMeter) fails here.
     """
     if target.usage_console is not None:
         username, password = scratch_user(groups=[target.usage_admin_group])
         login = BrowserLogin(target.ui, _login_contexts(request), retries=login_retries)
         try:
-            context = login.context(target.usage_console.base_url, username, password)
+            sign_in = f"{target.usage_console.base_url}{usage.CONSOLE_SIGN_IN_PATH}"
+            context = login.context(sign_in, username, password)
             yield usage.ConsoleUsage(target.usage_console, context, username=username, retries=login_retries)
         finally:
             login.close()

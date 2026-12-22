@@ -76,6 +76,32 @@ export type AppConfig = {
    * for real (403); this only decides whether the admin page is shown.
    */
   limitsAdminGroups?: string[];
+  /**
+   * Set when the install has the usage API (the chart's bundled OpenMeter with
+   * its console API on): the app shows the usage pages. Absent: no usage
+   * pages, and the app never calls that API.
+   */
+  usage?: {
+    /**
+     * Keycloak groups whose members may see everyone's usage, matching the
+     * chart's `openmeter.nebariapp.auth.groups`. Empty or absent: every
+     * signed-in person. The usage API decides for real (403); this only
+     * decides whether the pages are offered.
+     */
+    groups?: string[];
+  };
+  /**
+   * The shared external endpoint models are called at with an API key, such
+   * as `https://llm.example.com`. The chart writes it from
+   * `platform.baseDomain`. Absent: Model detail shows a placeholder.
+   */
+  gatewayUrl?: string;
+  /**
+   * True when the key manager serves GET /api/usage/me (the chart's
+   * My usage, on where OpenMeter records each person's spend): the app shows
+   * My usage and spend per key. Anything but `true` reads as off.
+   */
+  myUsage?: boolean;
 } & Branding;
 
 // Block CSS injection vectors: rule terminators, braces, HTML chars, quotes,
@@ -139,6 +165,29 @@ function sanitizeUrl(value: string | undefined): string | undefined {
   }
 }
 
+/**
+ * The gateway URL as an http(s) origin with no trailing slash, or undefined.
+ * It is pasted into commands the person copies, so anything else is dropped,
+ * a host with characters a shell acts on included: URL keeps `$(id)` in one.
+ */
+export function sanitizeGatewayUrl(value: string | undefined): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  try {
+    const url = new URL(value);
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      !/^[a-z0-9.-]+$/i.test(url.hostname)
+    ) {
+      return undefined;
+    }
+    return url.origin;
+  } catch {
+    return undefined;
+  }
+}
+
 let _config: AppConfig | null = null;
 
 /** Fetch and cache /config.json. The network request happens at most once. */
@@ -156,6 +205,8 @@ export async function loadAppConfig(): Promise<AppConfig> {
   config.logoUrl = sanitizeUrl(config.logoUrl);
   config.logoUrlDark = sanitizeUrl(config.logoUrlDark);
   config.faviconUrl = sanitizeUrl(config.faviconUrl);
+  config.gatewayUrl = sanitizeGatewayUrl(config.gatewayUrl);
+  config.myUsage = config.myUsage === true;
   _config = config;
   return _config;
 }

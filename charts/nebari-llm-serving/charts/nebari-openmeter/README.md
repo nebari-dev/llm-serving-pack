@@ -1,11 +1,12 @@
 # openmeter-pack
 
 A Nebari software pack that stores the LLM serving pack's usage in
-[OpenMeter](https://openmeter.io) and shows it in a read-only console: every
-model request's tokens and cost, by team, person, API key and model.
+[OpenMeter](https://openmeter.io) and answers a read-only usage API from it:
+every model request's tokens and cost, by team, person, API key and model.
+The pages that show it are in the LLM serving pack's web app.
 
 ```
-gateway access log --> usage collector (LLM serving pack) --> OpenMeter (this pack) --> console
+gateway access log --> usage collector (LLM serving pack) --> OpenMeter (this pack) --> usage API --> the pack's web app
 ```
 
 The chart (`nebari-openmeter`) deploys:
@@ -31,16 +32,20 @@ The chart (`nebari-openmeter`) deploys:
   this repository): `bootstrap` creates the features and prices after each
   install or upgrade, `ensure-secret` makes the ClickHouse password and the encryption key
   once, and, only with `meters.tagDimensions` (which adds `surface`, `agent`,
-  `instance` and `subject` to both meters' `groupBy`, one way), `meters`, a
+  `instance` and `subject` to both meters' `groupBy`, and `limit` to
+  `llm_requests`, one way), `meters`, a
   pre-upgrade hook, adds new `groupBy` keys to the
   stored meters before the new config reaches OpenMeter, which otherwise
   refuses to start (`group by mismatch`). It fails the upgrade if a stored
   meter differs in any other way, does nothing when there is no API yet, and
   warns, without failing, when the API does not answer for most of its timeout.
-- **The console**: Stargate's console (`usage-console/console`) on
-  `openmeter-api` (`usage-console/server/cmd/openmeter-api`), which answers
-  the console's read API from OpenMeter. It keeps no data of its own.
-  Optionally it runs behind a NebariApp with Keycloak sign-in.
+- **The console**: `openmeter-api` (`usage-console/server/cmd/openmeter-api`),
+  which answers the usage pages' read API from OpenMeter. It keeps no data of
+  its own and serves no pages: those are in the LLM serving pack's web app
+  (`frontend/src/usage`), which calls this API through the key-manager.
+  Optionally it runs behind a NebariApp with Keycloak sign-in. In the pack,
+  a page request at that address is redirected to the app's usage pages
+  (`WEB_APP_URL`, which the pack's chart sets).
 
 ## Install
 
@@ -51,7 +56,14 @@ As part of the LLM serving pack, turn it on with `openmeter.enabled: true`
 chart adds a `NetworkPolicy` that admits the collector and the key-manager
 across to OpenMeter's API.
 
-On its own:
+On its own, the chart is OpenMeter and the usage API, with no pages. The LLM
+serving pack's web app shows the usage pages only with the bundled OpenMeter
+(`openmeter.enabled: true` there). A pack pointed at this chart through
+`usage.openmeter.url` still records usage and, with `limits.enabled`, enforces
+limits and shows My usage, but has no Overview, Traffic, Spend, Key usage or
+Pricing pages. A page
+request at the console's own address answers `404`, and the chart adds no
+tile to the Nebari landing page.
 
 ```bash
 helm install usage . -n openmeter --create-namespace \
@@ -131,15 +143,18 @@ To move to a new OpenMeter release:
 Drop the fork, and go back to `ghcr.io/openmeterio/openmeter`, once upstream
 OpenMeter encrypts app secrets itself.
 
-## What the console shows
+## What the usage API serves
 
-Overview, Traffic (one receipt per request, live), Spend (by team, person,
-project, key, model or provider, with the month-end projection) and Keys
-(each key's owner, team and last 24 hours). It has no pages for things this
-pack doesn't do (routing, guardrails, the model catalog, settings). Everyone
-who reaches the console is a viewer: there is nothing to edit.
+The data behind the web app's usage pages: Overview, Traffic (one receipt per
+request, live), Spend (by team, person, project, key, model or provider, with
+the month-end projection), Key usage (each key's owner, team and last 24
+hours) and Pricing. It is read-only, and everyone it answers is a viewer:
+there is nothing to edit. The pages themselves are in the LLM serving pack's
+web app (`frontend/src/usage`), which calls this API through the key-manager.
+The console serves none: in the pack, a page request at its address is
+redirected to the app, and on its own it answers `404`.
 
-People sign in with Keycloak at the gateway (the NebariApp's
+At the console's own address, people sign in with Keycloak at the gateway (the NebariApp's
 `auth.enforceAtGateway`). The gateway forwards each person's access token to
 the console (`nebariapp.auth.forwardAccessToken`), which checks it against
 Keycloak's published keys and shows who is signed in; Sign out goes to the
@@ -241,7 +256,7 @@ second command matches; Postgres's volume goes with its `Cluster`.
 ```bash
 cd openmeter-setup && go test ./...   # bootstrap, ensure-secret and meters against fakes
 cd usage-console/server && go test ./internal/openmeter/   # the console API against a fake OpenMeter
-cd usage-console/console && npm ci --ignore-scripts && npx vitest run
+cd frontend && npm ci --ignore-scripts && npx vitest run src/usage   # the usage pages
 cd dev && make usage-e2e              # on the kind cluster: the integration profile, then the journey suite's usage features (F10, F12)
 ```
 

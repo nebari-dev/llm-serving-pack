@@ -27,6 +27,30 @@ spec:
           env:
             - {name: OPENMETER_URL, value: {{ printf "http://%s" (include "om.name" (dict "root" . "component" "api")) | quote }}}
             {{- with include "om.consoleOIDCEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- if .Values.inPack }}
+            # Further clients whose tokens the console accepts: the pack's web
+            # app calls this API, through the key-manager, with tokens issued
+            # to its own client. The pack's chart writes the ConfigMap
+            # (templates/usage-api.yaml there); without it, none. A change to
+            # it needs a restart of this Deployment (configuration.mdx says
+            # so): the values it comes from are the parent chart's, which this
+            # chart can't see to put a checksum of them on the pod.
+            - name: OIDC_OTHER_CLIENT_IDS
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "om.consoleClientsConfigMap" . }}
+                  key: client-ids
+                  optional: true
+            # Where the pack's web app is: a page request at the console's
+            # own address is redirected to the app's usage pages. Without
+            # the key, such a request gets a 404.
+            - name: WEB_APP_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "om.consoleClientsConfigMap" . }}
+                  key: web-app-url
+                  optional: true
+            {{- end }}
             {{- if .Values.meters.tagDimensions }}
             # The meters group by surface, agent and instance (config.yaml):
             # the console may query and offer them.
@@ -88,8 +112,11 @@ spec:
     {{- end }}
   {{- end }}
   {{- end }}
+  {{- /* The tile opens the console's address, which serves pages only by
+         redirecting to the pack's web app. On its own the chart has no web
+         app to send people to, so it has no tile. */}}
   {{- with .Values.nebariapp.landingPage }}
-  {{- if .enabled }}
+  {{- if and .enabled $.Values.inPack }}
   landingPage:
     enabled: true
     displayName: {{ .displayName | quote }}

@@ -110,6 +110,75 @@ operator Deployment reads issuer-url from that Secret by default.
 {{- end }}
 
 {{/*
+The Keycloak client the web app signs people in with: frontend.keycloak.clientId,
+else the Nebari operator's name for the NebariApp's SPA client. The app's
+config.json, the key-manager's azp pin and the usage API's accepted clients
+all take it from here, so they agree.
+*/}}
+{{- define "nebari-llm-serving.webAppClientID" -}}
+{{- .Values.frontend.keycloak.clientId | default (printf "%s-%s-key-manager-spa" (include "nebari-llm-serving.operatorNamespace" .) (include "nebari-llm-serving.fullname" .)) -}}
+{{- end }}
+
+{{/*
+"true" when the install has the usage API for the web app's usage pages: the
+bundled OpenMeter with its console API on, beside the key-manager and the
+app. Empty otherwise.
+
+The key-manager passes every signed-in person's request on to that API, and
+the API checks who may see everyone's usage. A console in dev mode checks
+nothing, so behind a key-manager with sign-in it would show everyone's usage
+to anyone who can sign in: the chart refuses that pair. The console ignores
+devMode once it has sign-in (om.consoleOIDCEnv), so a leftover devMode is fine
+then.
+*/}}
+{{- define "nebari-llm-serving.usageAPIEnabled" -}}
+{{- if and .Values.keyManager.enabled .Values.frontend.enabled .Values.openmeter.enabled ((.Values.openmeter).console).enabled -}}
+{{- $signIn := or (((.Values.openmeter).console).oidc).issuerURL ((.Values.openmeter).nebariapp).enabled -}}
+{{- if and ((.Values.openmeter).console).devMode (not $signIn) (not .Values.keyManager.devMode.enabled) -}}
+{{- fail "openmeter.console.devMode=true needs keyManager.devMode.enabled=true: the key manager passes signed-in people's requests on to the usage API, and a console in dev mode checks no sign-in or groups, so every signed-in person could read everyone's usage. On a dev cluster turn both on; otherwise give the console sign-in (openmeter.nebariapp.enabled or openmeter.console.oidc), or set openmeter.console.enabled=false" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+My usage (GET /api/usage/me on the key manager, the web app's My usage page):
+on only where OpenMeter's meters carry the subject key, which a person's
+spend is read by. limits.enabled already requires that key (see limitsChecks);
+without limits, the bundled OpenMeter has it with meters.tagDimensions. An
+external OpenMeter without limits is left off: the chart can't see its
+meters.
+*/}}
+{{- define "nebari-llm-serving.bundledTagDimensions" -}}
+{{- if and .Values.openmeter.enabled (not .Values.usage.openmeter.url) ((.Values.openmeter).meters).tagDimensions -}}
+true
+{{- end -}}
+{{- end }}
+
+{{- define "nebari-llm-serving.myUsageEnabled" -}}
+{{- if and .Values.keyManager.enabled .Values.usage.enabled (or .Values.limits.enabled (include "nebari-llm-serving.bundledTagDimensions" .)) -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+The usage API's base URL inside the cluster: the bundled OpenMeter's console
+Service.
+*/}}
+{{- define "nebari-llm-serving.usageAPIURL" -}}
+{{ printf "http://%s.%s.svc" (include "om.name" (dict "root" . "component" "console")) (include "nebari-llm-serving.openmeterNamespace" .) }}
+{{- end }}
+
+{{/*
+The ConfigMap that tells the usage API which clients' tokens to accept
+beside its own (key client-ids). The parent chart writes it; the openmeter
+subchart's console reads it by this name, which both can work out.
+*/}}
+{{- define "om.consoleClientsConfigMap" -}}
+{{ include "om.name" (dict "root" . "component" "console") }}-clients
+{{- end }}
+
+{{/*
 The limit checker's name: its Deployment, Service, ServiceAccount, Role,
 RoleBinding, PodDisruptionBudget, NetworkPolicy and EnvoyExtensionPolicy,
 and its pods' app label.

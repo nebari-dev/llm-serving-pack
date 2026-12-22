@@ -34,7 +34,7 @@ tests:
             data: {model: "us.anthropic.claude-haiku-4-5-20251001-v1:0", model_resource: bedrock, access_path: api_key,
                    user: alice, team: team-a, api_key: user-alice-bedrock-0123-1,
                    surface: "", agent: "", instance: "", subject: sub-alice,
-                   usage_reported: "true", response_code: "200", response_flags: "", duration_ms: 1807}
+                   usage_reported: "true", response_code: "200", response_flags: "", duration_ms: 1807, limit: ""}
         - json_contains: {id: "req-1:cache_read", subject: sub-alice, data: {token_type: cache_read, tokens: 5, team: team-a}}
         - json_contains: {id: "req-1:input", subject: sub-alice, data: {token_type: input, tokens: 6}}
         - json_contains: {id: "req-1:output", subject: sub-alice, data: {token_type: output, tokens: 6, api_key: user-alice-bedrock-0123-1}}
@@ -507,3 +507,41 @@ tests:
     output_batches:
       - - json_contains: {id: req-subj-unknown, subject: user-old-key-2, data: {subject: user-old-key-2, surface: "", agent: "", instance: ""}}
         - json_contains: {id: "req-subj-unknown:input", subject: user-old-key-2, data: {subject: user-old-key-2}}
+
+  - name: A spend-limit refusal is marked on its request event; a model's own 429 is not
+    target_processors: /pipeline/processors
+    input_batch:
+      - content: |
+          {"record": {"attributes": {"request_id": "req-refused", "start_time": "2026-01-15T11:00:08Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "response_code": "429", "response_code_details": "spend_limit_exceeded", "limit": "exceeded"}}}
+      - content: |
+          {"record": {"attributes": {"request_id": "req-provider-429", "start_time": "2026-01-15T11:00:09Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "response_code": "429", "response_code_details": "via_upstream", "limit": "exceeded"}}}
+      - content: |
+          {"record": {"attributes": {"request_id": "req-ok", "start_time": "2026-01-15T11:00:10Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "input_tokens": "1", "response_code": "200", "response_code_details": "via_upstream", "limit": "exceeded"}}}
+      # The gateway's own 429 for another reason, such as a rate limit.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-gateway-429", "start_time": "2026-01-15T11:00:11Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "response_code": "429", "response_code_details": "request_rate_limited"}}}
+      # The gateway's own 503, whatever the limit field says.
+      - content: |
+          {"record": {"attributes": {"request_id": "req-gateway-503", "start_time": "2026-01-15T11:00:12Z",
+            "route": "httproute/llm-system/m-internal/rule/0/match/0/h",
+            "auth_user": "bob", "auth_subject": "sub-bob", "model": "m",
+            "response_code": "503", "response_code_details": "no_healthy_upstream", "limit": "exceeded"}}}
+    output_batches:
+      - - json_contains: {id: req-refused, type: llm.request, subject: sub-bob, data: {response_code: "429", usage_reported: "false", limit: exceeded}}
+        - json_contains: {id: req-provider-429, type: llm.request, data: {response_code: "429", limit: ""}}
+        - json_contains: {id: req-ok, type: llm.request, data: {limit: ""}}
+        - json_contains: {id: "req-ok:input", data: {tokens: 1}}
+        - json_contains: {id: req-gateway-429, type: llm.request, data: {response_code: "429", limit: ""}}
+        - json_contains: {id: req-gateway-503, type: llm.request, data: {response_code: "503", limit: ""}}

@@ -18,3 +18,24 @@ spec:
       # external processor whatever this says).
       appProtocol: kubernetes.io/h2c
 {{- end }}
+{{- if .Values.limits.enabled }}
+---
+# One DNS record per ready checker pod, so the key manager can read each
+# pod's counts from its health port (GET /status) for the Checker health
+# page. Headless: nothing is load-balanced through it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "nebari-llm-serving.limitCheckerName" . }}-pods
+  namespace: {{ include "nebari-llm-serving.operatorNamespace" . }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    app: {{ include "nebari-llm-serving.limitCheckerName" . }}
+  ports:
+    - name: health
+      port: 8081
+      targetPort: health
+{{- end }}

@@ -175,7 +175,7 @@ All models on the cluster share one hostname pair. Clients select a model via th
 
 ### External access (API key)
 
-Generate a key via the key manager UI, served at the hostname you set in `keyManager.nebariApp.hostname` (e.g. `https://keys.llm.<baseDomain>/`). Then:
+Generate a key in the web app, served at the hostname you set in `keyManager.nebariApp.hostname` (e.g. `https://keys.llm.<baseDomain>/`). Its Models page lists the models you can call; open one to see its endpoint, example requests and a button that creates a key for it. Then:
 
 ```bash
 curl https://llm.your-cluster.example.com/v1/chat/completions \
@@ -194,7 +194,7 @@ curl -X POST https://keys.llm.<baseDomain>/api/keys \
   -d '{"modelName": "Qwen/Qwen3.5-35B-A3B-GPTQ-Int4"}'
 ```
 
-To revoke a key, delete it in the key manager UI, or call `DELETE /api/keys/{namespace}/{model}/{clientID}` with the same bearer token (the `namespace`, `model`, and `clientID` come from the mint response, or from `GET /api/keys`). A revoked key immediately returns 401 on the external route.
+To revoke a key, delete it on the web app's Keys page, or call `DELETE /api/keys/{namespace}/{model}/{clientID}` with the same bearer token (the `namespace`, `model`, and `clientID` come from the mint response, or from `GET /api/keys`). A revoked key immediately returns 401 on the external route.
 
 ### Internal access (Keycloak JWT)
 

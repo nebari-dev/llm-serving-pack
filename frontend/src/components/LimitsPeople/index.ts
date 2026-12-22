@@ -1,0 +1,1 @@
+export { LimitsPeople } from "./LimitsPeople";

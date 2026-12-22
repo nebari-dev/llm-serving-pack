@@ -55,7 +55,7 @@ Installing the chart (pack install) deploys:
 3. **Key manager** (conditional, `keyManager.enabled`) - a React SPA served by an nginx **frontend** image plus an API-only Go service, fronted by a `NebariApp` with SPA-managed Keycloak/OIDC auth
 4. **Envoy AI Gateway** (conditional, `envoyAIGateway.install`) - the controller and CRDs; when `false`, assumes pre-installed
 5. **Usage collector** (conditional, `usage.enabled`) - OpenMeter's collector, receiving the gateway's access log over OTLP and sending one usage event per request and token type to OpenMeter, billed to the API key's creator or the token's subject; see [Usage metering](/usage/)
-6. **Bundled OpenMeter** (conditional, `openmeter.enabled`) - OpenMeter (API, sink worker, Kafka, ClickHouse, Redis, a CloudNativePG Postgres) with the pack's meters, priced features and manual prices, and the read-only **usage console** behind its own `NebariApp`; installed into the pack's namespace, or `openmeter.namespace` when set
+6. **Bundled OpenMeter** (conditional, `openmeter.enabled`) - OpenMeter (API, sink worker, Kafka, ClickHouse, Redis, a CloudNativePG Postgres) with the pack's meters, priced features and manual prices, and the read-only **usage API** (the chart's console) that the web app's usage pages read; installed into the pack's namespace, or `openmeter.namespace` when set
 
 The chart creates the operator namespace and labels it `nebari.dev/managed=true` (gated on `createNamespace: true`, default on).
 
@@ -392,6 +392,17 @@ data:
   user-alice-phi4-mini-9ff3446b2a77eb12a73cb5d5919a1e63-1: c2stZGVmNDU2Nzg5MGFiY2RlZjEyMzQ1Njc4OTBhYmNk
 ```
 
+### Key expiry
+
+A key can be created with an expiry: Never (the default), or 30 days, 90 days
+or a year from now in the web app (`expiresAt` on `POST /api/keys`, at least
+5 minutes away). The gateway checks a key only against the Secret, so expiry
+is kept by removing the key: every key-manager replica sweeps once a minute
+and revokes each key past its expiry, as Revoke does, logging the owner,
+model and client ID. A key therefore keeps working up to a minute past its
+expiry, and for as long as no key manager runs. Keys created before expiry
+existed never expire.
+
 ### Key manager RBAC
 
 The key manager runs with a dedicated ServiceAccount. Its RBAC covers two areas:
@@ -444,14 +455,13 @@ There is no gateway `SecurityPolicy`, no oauth2-proxy sidecar, no cookie login, 
 
 ---
 
-### UIs: key manager and usage console
+### One web app: keys, limits and usage
 
-The pack's two UIs sign people in differently. Both use the same Keycloak realm, so one login covers both.
+The pack has one UI, the React app in `frontend/`, at the key manager's address. Its left nav holds each person's own pages (API keys, where each key can be renamed and shows its last use when usage tracking is on) and an **Admin** group for the pages about everyone: model health and every API key by owner, for the key manager's admin groups (`keyManager.adminGroups`), the usage pages (Overview, Traffic, Spend, Key usage, Pricing), when the install has the bundled OpenMeter, and Limits, when `limits.enabled`. The Admin group lists only the pages the signed-in person may use.
 
-- **Key manager (Model B, above):** JavaScript in the page (`keycloak-js`) sends the browser to Keycloak, keeps the token, and sends it on every API call; the gateway does not enforce sign-in.
-- **Usage console:** Nebari's standard gateway sign-in. The gateway sends the browser to Keycloak, keeps the session, and forwards the token (`forwardAccessToken: true`); the console's Go server checks it and the admin group, and serves the built SPA itself. No login code in the page and no separate nginx image.
-
-Moving the key manager to gateway sign-in would make the two consistent.
+- **Sign-in (Model B, above):** JavaScript in the page (`keycloak-js`) sends the browser to Keycloak, keeps the token, and sends it on every API call; the gateway does not enforce sign-in. Moving the app to gateway sign-in is tracked in #222.
+- **The usage pages' data:** the app calls the usage API under `/api/v1/` at its own address. The key-manager checks the token and passes the request on to the usage API (`usage-console/server`, the chart's console) inside the cluster, which checks the token and the admin group itself. See [Usage](/usage/#the-usage-pages).
+- **The console's own address:** with `openmeter.nebariapp.enabled` the usage API is also reachable at its own `NebariApp`, behind Nebari's gateway sign-in (`forwardAccessToken: true`). It has no pages of its own: a page request there is redirected to the same page in the web app, under `/usage`.
 
 ## Envoy AI Gateway
 

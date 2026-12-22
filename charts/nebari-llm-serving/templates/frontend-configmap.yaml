@@ -20,7 +20,7 @@ data:
       "keycloak": {
         "url":      {{ required "frontend.keycloak.url is required when frontend.enabled=true" .Values.frontend.keycloak.url | quote }},
         "realm":    {{ .Values.frontend.keycloak.realm | quote }},
-        "clientId": {{ default (printf "%s-%s-key-manager-spa" (include "nebari-llm-serving.operatorNamespace" .) (include "nebari-llm-serving.fullname" .)) .Values.frontend.keycloak.clientId | quote }}
+        "clientId": {{ include "nebari-llm-serving.webAppClientID" . | quote }}
       },
       "title":       {{ .Values.frontend.title | quote }},
       "logoUrl":     {{ .Values.frontend.branding.logoUrl | quote }},
@@ -28,6 +28,24 @@ data:
       "faviconUrl":  {{ .Values.frontend.branding.faviconUrl | quote }},
       {{- if .Values.limits.enabled }}
       "limitsAdminGroups": {{ .Values.limits.adminGroups | default (list "llm-usage-admins") | toJson }},
+      {{- end }}
+      {{- if include "nebari-llm-serving.usageAPIEnabled" . }}
+      {{- /* Written only when the install has the usage API (the bundled
+             OpenMeter with its console on): the SPA then shows the usage
+             pages, to the members of these groups or, with none, to every
+             signed-in person. The usage API checks the same groups itself. */}}
+      "usage":       {{ dict "groups" ((((.Values.openmeter).nebariapp).auth).groups | default list) | toJson }},
+      {{- end }}
+      {{- if include "nebari-llm-serving.myUsageEnabled" . }}
+      {{- /* The key manager serves GET /api/usage/me: the app shows My usage. */}}
+      "myUsage":     true,
+      {{- end }}
+      {{- with .Values.platform.baseDomain }}
+      {{- /* The shared external endpoint every model is called at with an API
+             key: the hostname the operator gives the external route
+             (reconcilers.SharedExternalHostname). The app shows it on Model
+             detail; without it the app shows a placeholder. */}}
+      "gatewayUrl":  {{ printf "https://llm.%s" . | quote }},
       {{- end }}
       "theme":       {{ .Values.frontend.branding.theme | toJson }}
     }
@@ -87,6 +105,10 @@ data:
             gzip_min_length 1024;
 
             # Proxy /api/* to the key-manager ClusterIP - never exposed publicly.
+            {{- /* The key-manager passes /api/v1/* on to the usage API; its
+                   live traffic stream asks nginx not to buffer
+                   (X-Accel-Buffering: no) and sends a line every 15s, inside
+                   nginx's default read timeout. */}}
             location /api/ {
                 proxy_pass         http://{{ include "nebari-llm-serving.fullname" . }}-key-manager.{{ include "nebari-llm-serving.operatorNamespace" . }}.svc.cluster.local:8080/api/;
                 proxy_set_header   Authorization   $http_authorization;

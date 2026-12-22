@@ -11,6 +11,12 @@ As in the script (usage-e2e.sh:267-283,290), what was sent counts each
 warm-up's final 200 and the cancelled stream. "At least": a warm-up's
 rejected attempts may be metered too.
 
+F10 also covers how people reach recorded usage on nebari, where the usage
+pages are part of the web app: the app's address serves the usage API under
+/api/v1/, passed on by the key-manager with the token of the person signed
+in to the app (test_usage_api_at_the_app_*), and a page request at the
+console's own address is redirected to the app (test_console_page_redirects_to_the_app).
+
 F17 (agent tags) is at the end of the file.
 
 F14 ports dev/usage-forgery-check.sh. Each case sends every forged identity
@@ -36,13 +42,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import pytest
+import requests
 from kubernetes import client
 from nebari_journeys import constants
 
 from llm_journeys import checker, gateway, limits, usage
+from llm_journeys.tokens import BrowserLogin
 
 CONVERGE_TIMEOUT = 240  # see test_models.CONVERGE_TIMEOUT
 USAGE_TIMEOUT = 240  # collector, OpenMeter's Kafka and sink, ClickHouse (usage-e2e.sh waited 180 s)
@@ -223,6 +231,59 @@ def test_customer_synced(target, scratch_model, scratch_user, api_key, usage_sou
     while not (found := usage_source.has_customer(user[0])) and time.monotonic() < deadline:
         time.sleep(POLL)
     assert found, f"no OpenMeter customer named {user[0]} {CUSTOMER_TIMEOUT} s after the key was minted"
+
+
+# The usage API's spend view, as the app's Spend page asks for it.
+APP_USAGE_PATH = f"{usage.CONSOLE_API}/spend?" + urlencode({"range": usage.CONSOLE_RANGES[0][0], "by": "person"})
+REQUEST_TIMEOUT = 30
+
+
+def _app_usage_status(target, bearer: Callable[[], str] | None) -> int:
+    """The status of the usage API at the web app's address, with the bearer's token or with none."""
+    headers = {"Authorization": f"Bearer {bearer()}"} if bearer is not None else {}
+    response = requests.get(
+        f"{target.ui.base_url}{APP_USAGE_PATH}", headers=headers, verify=target.ui.verify, timeout=REQUEST_TIMEOUT
+    )
+    return response.status_code
+
+
+@pytest.mark.feature("F10")
+@pytest.mark.journey
+def test_usage_api_at_the_app_for_a_usage_admin(target, scratch_user, user_token):
+    """A member of the usage admin group reads usage at the app's address with the app's own token."""
+    admin = scratch_user(groups=[target.usage_admin_group])
+    status = _app_usage_status(target, lambda: user_token(*admin))
+    assert status == 200, f"GET {APP_USAGE_PATH} at the app as a member of {target.usage_admin_group}: HTTP {status}"
+
+
+@pytest.mark.feature("F10")
+@pytest.mark.journey
+def test_usage_api_at_the_app_refuses_others(target, scratch_user, user_token):
+    """Someone outside the usage admin group gets 403, and a request with no token 401."""
+    outsider = scratch_user(groups=[target.llm_group])
+    status = _app_usage_status(target, lambda: user_token(*outsider))
+    assert status == 403, f"GET {APP_USAGE_PATH} at the app outside {target.usage_admin_group}: HTTP {status}"
+    status = _app_usage_status(target, None)
+    assert status == 401, f"GET {APP_USAGE_PATH} at the app with no token: HTTP {status}"
+
+
+@pytest.mark.feature("F10")
+@pytest.mark.journey
+def test_console_page_redirects_to_the_app(target, request, scratch_user, login_retries):
+    """A page at the console's own address goes to the same page under the app's /usage, query kept."""
+    username, password = scratch_user(groups=[target.usage_admin_group])
+    console, app = target.usage_console.base_url, target.ui.base_url
+    login = BrowserLogin(target.ui, lambda: request.getfixturevalue("new_login_context")(), retries=login_retries)
+    try:
+        # Signed in at the console's API first: the gateway asks for sign-in before the console answers.
+        context = login.context(f"{console}{usage.CONSOLE_SIGN_IN_PATH}", username, password)
+        page = context.new_page()
+        # "commit": the answer to the redirected request, before the app's own sign-in runs.
+        response = page.goto(f"{console}/traffic?range=7d", wait_until="commit")
+        assert response is not None, "the console's /traffic gave no response"
+        assert response.url == f"{app}/usage/traffic?range=7d", f"the console's /traffic ended at {response.url}"
+    finally:
+        login.close()
 
 
 # --- F14 ------------------------------------------------------------------------

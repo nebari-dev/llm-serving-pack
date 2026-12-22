@@ -40,6 +40,11 @@
 # [A-Za-z0-9._:/-] is dropped on its own. Otherwise the three are empty
 # strings; the usage is billed the same either way.
 #
+# Spend-limit refusals: the llm.request event's data carries `limit`,
+# "exceeded" when the limit checker refused the call (the gateway answered
+# 429 itself, with the checker's x-llm-limit header) and "" otherwise. A
+# model's own 429 is never a refusal, whatever headers it sends.
+#
 # Token types match OpenMeter's LLM price table: input, cache_read,
 # cache_write, output. The gateway's input count includes cache reads and
 # cache writes for every provider (Envoy AI Gateway v1.1.0 adds them for
@@ -81,6 +86,7 @@ pipeline:
         # "via_upstream". Without that field (an older access-log format) a
         # 401 or 403 is taken as the gateway's.
         let rejected = ["401", "403"].contains($val.response_code.or("")) && $val.response_code_details.or("") != "via_upstream"
+        let refused = $val.response_code.or("") == "429" && $val.response_code_details.or("") != "via_upstream" && $val.limit.or("") == "exceeded"
 
         # Agent tags are kept only from a trusted client's token: one
         # LLM_TRUSTED_CLIENTS entry must match both the token's azp and one of
@@ -118,6 +124,7 @@ pipeline:
             "response_code": $val.response_code.or(""),
             "response_flags": $val.response_flags.or(""),
             "duration_ms": $val.duration_ms.number().catch(null),
+            "limit": if $refused { "exceeded" } else { "" },
             "surface": if $tagged { $val.usage_surface.or("").apply("tag_value") } else { "" },
             "agent": if $tagged { $val.usage_agent.or("").apply("tag_value") } else { "" },
             "instance": if $tagged { $val.usage_instance.or("").apply("tag_value") } else { "" },
@@ -203,6 +210,7 @@ pipeline:
             "response_code": this.response_code,
             "response_flags": this.response_flags,
             "duration_ms": this.duration_ms,
+            "limit": this.limit.or(""),
           }),
         })
         let tokens = {

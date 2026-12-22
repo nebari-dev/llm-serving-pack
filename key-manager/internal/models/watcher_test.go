@@ -431,3 +431,99 @@ func TestWatcher_ModelsListsServedIDs(t *testing.T) {
 		})
 	}
 }
+
+// Readiness is the operator's status copied as is: the phase for both kinds,
+// and the replica counts for an LLMModel.
+func TestWatcher_SyncCopiesReadiness(t *testing.T) {
+	scheme := buildScheme(t)
+
+	ready := makeLLMModel("ready", "default", "org/ready", boolPtr(true), nil)
+	ready.Status.Phase = llmv1alpha1.PhaseReady
+	ready.Status.Replicas = llmv1alpha1.ReplicaStatus{Ready: 2, Desired: 2}
+
+	downloading := makeLLMModel("downloading", "default", "org/downloading", boolPtr(true), nil)
+	downloading.Status.Phase = llmv1alpha1.PhaseDownloading
+	downloading.Status.Replicas = llmv1alpha1.ReplicaStatus{Ready: 0, Desired: 1}
+
+	// Not reconciled yet: no status at all.
+	fresh := makeLLMModel("fresh", "default", "org/fresh", boolPtr(true), nil)
+
+	provider := makePassthroughModel("openrouter", "default", "openrouter.ai", boolPtr(true), nil)
+	provider.Status.Phase = llmv1alpha1.PassthroughPhaseError
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(ready, downloading, fresh, provider).Build()
+
+	w := models.NewWatcher(fakeClient)
+	if err := w.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync error: %v", err)
+	}
+
+	type readiness struct {
+		phase          string
+		ready, desired int32
+	}
+	got := map[string]readiness{}
+	for _, m := range w.ListModels() {
+		got[m.Name] = readiness{m.Phase, m.ReadyReplicas, m.DesiredReplicas}
+	}
+	want := map[string]readiness{
+		"ready":       {"Ready", 2, 2},
+		"downloading": {"Downloading", 0, 1},
+		"fresh":       {"", 0, 0},
+		"openrouter":  {"Error", 0, 0},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("readiness = %+v, want %+v", got, want)
+	}
+}
+
+// TestWatcher_SyncCopiesHealth: the admin-only health fields come from the
+// CR as the operator last wrote it, conditions included, for both kinds.
+func TestWatcher_SyncCopiesHealth(t *testing.T) {
+	scheme := buildScheme(t)
+	when := metav1.NewTime(metav1.Now().Rfc3339Copy().Time)
+
+	served := makeLLMModel("served", "default", "org/served", boolPtr(true), nil)
+	served.Generation = 3
+	served.CreationTimestamp = when // the fake client does not set it
+	served.Status.ObservedGeneration = 2
+	served.Status.ModelSize = "15Gi"
+	served.Status.Conditions = []metav1.Condition{{
+		Type: "ExternalEndpointReady", Status: metav1.ConditionFalse,
+		Reason: "RouteNotAccepted", Message: "route not accepted", LastTransitionTime: when,
+	}}
+
+	provider := makePassthroughModel("openrouter", "default", "openrouter.ai", boolPtr(true), nil)
+	provider.Status.Conditions = []metav1.Condition{{
+		Type: "BackendConfigured", Status: metav1.ConditionTrue, Reason: "Applied", LastTransitionTime: when,
+	}}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(served, provider).Build()
+	w := models.NewWatcher(fakeClient)
+	if err := w.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync error: %v", err)
+	}
+
+	byName := map[string]models.ModelInfo{}
+	for _, m := range w.ListModels() {
+		byName[m.Name] = m
+	}
+	s := byName["served"]
+	if s.ModelSize != "15Gi" || s.ObservedGeneration != 2 || s.Generation == 0 {
+		t.Errorf("served health = size %q, observed %d, generation %d", s.ModelSize, s.ObservedGeneration, s.Generation)
+	}
+	if len(s.Conditions) != 1 || s.Conditions[0].Reason != "RouteNotAccepted" || s.Conditions[0].Message != "route not accepted" {
+		t.Errorf("served conditions = %+v", s.Conditions)
+	}
+	if s.CreatedAt.IsZero() {
+		t.Error("served CreatedAt is zero")
+	}
+	p := byName["openrouter"]
+	if len(p.Conditions) != 1 || p.Conditions[0].Type != "BackendConfigured" {
+		t.Errorf("provider conditions = %+v", p.Conditions)
+	}
+	if p.ModelSize != "" {
+		t.Errorf("provider ModelSize = %q, want empty", p.ModelSize)
+	}
+}

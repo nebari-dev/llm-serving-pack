@@ -1,6 +1,7 @@
 import { useAtom } from "jotai";
 import { AlertTriangle, Check, Copy, Download } from "lucide-react";
 import { useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { modelPath } from "@/lib/paths";
 import { dialogAtom } from "@/store/dialogAtoms";
 
 export function KeyCreatedDialog() {
@@ -22,6 +24,11 @@ export function KeyCreatedDialog() {
   const open = dialog.type === "created";
   const clientId = dialog.type === "created" ? dialog.clientId : "";
   const apiKey = dialog.type === "created" ? dialog.apiKey : "";
+  const model = dialog.type === "created" ? dialog.model : undefined;
+  const { pathname } = useLocation();
+  // Model detail shows how to call the model; link to it unless already there.
+  const detailPath = model ? modelPath(model) : undefined;
+  const showDetailLink = detailPath !== undefined && detailPath !== pathname;
 
   function close() {
     setDialog({ type: "none" });
@@ -91,6 +98,16 @@ export function KeyCreatedDialog() {
             For security reasons, this key is only displayed once and cannot be retrieved later. If
             you lose it, you'll need to create a new one.
           </p>
+
+          {showDetailLink ? (
+            <p className="text-sm">
+              Next, send a first request.{" "}
+              <Link to={detailPath} onClick={close} className="text-link underline">
+                See how to call {model?.name}
+              </Link>
+              . Copy the key first: it is not shown again.
+            </p>
+          ) : null}
         </div>
 
         <DialogFooter>

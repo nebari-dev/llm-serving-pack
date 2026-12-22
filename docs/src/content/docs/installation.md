@@ -2204,7 +2204,7 @@ not on this model's allow-list.
   SecurityPolicy allow-list - typically seconds, within about a minute;
   retry before digging deeper
 
-### Key-manager UI shows "No models available" for a user who should have access
+### The web app says "No models are available to you yet" for a user who should have access
 
 - Confirm the user is in the correct Keycloak group (`llm` or
   whichever group is in the LLMModel's `spec.access.groups`)

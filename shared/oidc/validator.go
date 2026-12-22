@@ -120,6 +120,8 @@ type Validator struct {
 	// would accept a token minted for any client in the realm.
 	clientID       string
 	acceptAudience bool
+	// otherClientIDs are further clients accepted as clientID is, by azp.
+	otherClientIDs []string
 	// trusted are further clients accepted beside clientID, each only when
 	// the token's azp and aud both match the entry; see AcceptedAsTrusted.
 	trusted    []TrustedClient
@@ -172,6 +174,14 @@ type Config struct {
 	// token whose `aud` names it is accepted too. Empty: any client.
 	ClientID       string
 	AcceptAudience bool
+	// OtherClientIDs are further clients whose tokens are accepted as
+	// ClientID's own are: a token whose `azp` is one of them. For a service
+	// that more than one app calls with its users' tokens, such as the usage
+	// API, which the pack's web app calls with tokens issued to the app's
+	// client. Unlike Trusted, such a token is held to no fewer routes. Empty
+	// entries never match; with ClientID empty every client is accepted
+	// anyway.
+	OtherClientIDs []string
 	// Trusted are further accepted clients, each by azp and aud together: a
 	// token whose azp is an entry's ClientID and whose aud names that same
 	// entry's Audience is accepted even when ClientID is set to another
@@ -209,6 +219,7 @@ func New(cfg Config) *Validator {
 		issuer:              cfg.Issuer,
 		clientID:            cfg.ClientID,
 		acceptAudience:      cfg.AcceptAudience,
+		otherClientIDs:      slices.Clone(cfg.OtherClientIDs),
 		trusted:             slices.Clone(cfg.Trusted),
 		publicKeys:          make(map[string]*rsa.PublicKey),
 		retryMaxAttempts:    defaultRetryMaxAttempts,
@@ -409,11 +420,12 @@ func (v *Validator) ValidateToken(ctx context.Context, tokenString string) (map[
 	return claims, nil
 }
 
-// pinnedClient reports whether claims belong to the pinned client: azp is
-// clientID or, with acceptAudience, aud names it.
+// pinnedClient reports whether claims belong to a pinned client: azp is
+// clientID or one of otherClientIDs or, with acceptAudience, aud names
+// clientID.
 func (v *Validator) pinnedClient(claims jwt.MapClaims) bool {
 	azp, _ := claims["azp"].(string)
-	if azp == v.clientID {
+	if azp == v.clientID || (azp != "" && slices.Contains(v.otherClientIDs, azp)) {
 		return true
 	}
 	aud, _ := claims.GetAudience()

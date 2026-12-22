@@ -1,8 +1,10 @@
 ---
 title: Key-manager UI development
 ---
-A one-command local environment for working on the key-manager web UI, with a
-populated model list and hot reload. You do not need to understand the operator,
+A one-command local environment for working on the pack's web app, with a
+populated model list and hot reload. The app holds the Models pages, Keys,
+Usage, the admin pages (Model health, All API keys, Limits) and the usage
+pages under `src/usage/`. You do not need to understand the operator,
 the gateway, or Kubernetes to use it.
 
 ## What you get
@@ -85,7 +87,40 @@ cd frontend
 npm run build   # tsc -b && vite build
 npm test        # vitest
 npm run check   # biome lint + format
+npm run e2e     # Playwright, in a real browser
 ```
+
+### Run the end-to-end tests
+
+The specs in `frontend/e2e/` drive the built app in Chromium. They need no
+cluster and no Keycloak: sign-in and every `/api` call are stubbed in
+`e2e/fixtures.ts`. Install the browser once, then run them:
+
+```bash
+cd frontend
+npx playwright install chromium
+npm run e2e       # headless
+npm run e2e:ui    # Playwright's UI, to step through a test
+```
+
+`npm run e2e` builds the app into `dist-e2e/` with `--mode e2e`, because a
+production build ignores the sign-in stub. Never deploy that directory.
+
+`e2e/a11y.spec.ts` scans the Models and Keys pages and each menu and dialog on
+them with [axe](https://github.com/dequelabs/axe-core), in the light and dark
+themes, and fails on any WCAG 2.1 A or AA violation it finds. Fix a violation
+rather than excluding it. One that can't be fixed here goes in that file's
+`EXCLUDED` list, with the reason and a date to review it.
+
+To test against a real key manager, start the local stack with `make run-dev`
+(it sets `VITE_DEV_NO_AUTH=true`), then point Playwright at it:
+
+```bash
+E2E_BASE_URL=http://localhost:5173 npm run e2e
+```
+
+That runs only `e2e/live.spec.ts`, with nothing stubbed. It creates a key for
+the first model in the list and revokes it.
 
 ## Shipping a change
 
@@ -103,15 +138,24 @@ mock-vllm images.)
 
 ## API reference (what the UI calls)
 
-All under `/api`, all gated by auth (bypassed in dev mode):
+All under `/api`, all gated by auth (bypassed in dev mode). Each route's full
+contract is in `docs/architecture/contracts.md`.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/me` | Current user identity (username, groups). |
-| GET | `/api/models` | Models the user may mint keys for. |
+| GET | `/api/models` | Models the user may mint keys for, each with its access, the model IDs it serves and its readiness (`Phase`, `ReadyReplicas`, `DesiredReplicas`). |
 | GET | `/api/keys` | The user's existing keys. |
-| POST | `/api/keys` | Mint a key. Body: `{"modelName": "<model>"}`. |
+| POST | `/api/keys` | Mint a key. Body: `{"modelName": "<model>"}`, with an optional `description` and `expiresAt`. |
+| PATCH | `/api/keys/{namespace}/{model}/{clientID}` | Rename a key. |
 | DELETE | `/api/keys/{namespace}/{model}/{clientID}` | Revoke a key. |
+| GET | `/api/usage/me` | The user's spend this month and per key (`usage.enabled`, with `limits.enabled` or tag dimensions). |
+| GET | `/api/limits/me` | The user's spend limit (`limits.enabled`). |
+| GET | `/api/admin/models`, `/api/admin/keys` | Model health and every key (`keyManager.adminGroups`). |
+| DELETE | `/api/admin/keys/{namespace}/{model}/{clientID}` | Revoke anyone's key (`keyManager.adminGroups`). |
+| GET, PUT, DELETE | `/api/limits`, `/api/limits/default`, `/api/limits/groups`, `/api/limits/people` | Read and set limits (limits admins). |
+| GET | `/api/limits/spend`, `/api/limits/spend/{subject}`, `/api/limits/checkers` | People near their limit, one person, checker health (limits admins). |
+| GET | `/api/v1/...` | The usage pages' data, passed on to the usage API (`openmeter.enabled`). |
 
 ## Troubleshooting
 

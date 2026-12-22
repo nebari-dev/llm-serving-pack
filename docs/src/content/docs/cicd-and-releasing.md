@@ -11,7 +11,7 @@ This section covers the workflows in `.github/workflows/` relevant to CI and rel
 
 **Triggers:** push to `main`, pull requests (any base branch), and merge queue entries (`merge_group`).
 
-Runs eight parallel jobs:
+Runs these jobs in parallel, among others:
 
 | Job | Component | Command |
 |-----|-----------|---------|
@@ -19,10 +19,11 @@ Runs eight parallel jobs:
 | `test-operator` | `operator/` | `make test` |
 | `test-key-manager` | `key-manager/` | `go test ./...` |
 | `test-shared` | `shared/` | `go test -race ./...` |
-| `test-usage-console` | `usage-console/` | `go test ./...` in `server/`; `npm run build`, `npm test` and `npm run lint` in `console/` |
+| `test-usage-console` | `usage-console/` | `go test ./...` in `server/` (the usage pages are tested with `frontend/`) |
 | `test-openmeter-setup` | `openmeter-setup/` | `go test ./...` |
 | `test-usage-collector` | `dev/` | `make test-usage-collector` (the collector pipeline's tests, run in the pinned collector image) |
 | `test-frontend` | `frontend/` | `npm test` (vitest) |
+| `e2e-frontend` | `frontend/` | `npm run e2e` (Playwright in Chromium, with the API stubbed, plus axe accessibility checks). A failed run uploads its report as `playwright-report-<run attempt>`, kept for 7 days. |
 
 The Go jobs set up Go from each module's own `go.mod`, so each module pins its own Go version. The versions are coupled, though: a module that `replace`s `shared` or `operator` (`key-manager`, `usage-console/server` and `openmeter-setup` use `shared`; `key-manager` also uses `operator`) needs a `go` line at least as high as that module's, or the build fails with `go: updates to go.mod needed`. Raise them together. The image builds are coupled too: the `golang` builder images in `key-manager/Dockerfile`, `usage-console/Dockerfile` and `openmeter-setup/Dockerfile` run with `GOTOOLCHAIN=local`, so a `go` line above the builder's Go version fails the image build with `go.mod requires go >= …`, even though the unit-test jobs (which take Go from `go.mod`) still pass. Raise the builder pins with the `go` lines. The `key-manager`, `shared`, `usage-console` and `openmeter-setup` jobs also fail on an untidy module (`go mod tidy -diff`), and all but `key-manager` run `go vet`. The `test-frontend` job runs on Node with the `frontend/` npm lockfile.
 
@@ -86,7 +87,7 @@ On a pull request and in the merge queue the job reports as `User journeys`, the
 
 ### Merge queue and landing a change
 
-`main` has a merge queue (squash merges, one entry at a time). Merging a pull request, or running `gh pr merge --auto` on it, puts it in the queue instead of merging it directly. The queue builds a merge commit of the pull request on top of `main` and runs `Lint`, `Test` and `Journeys` on it, the journey tier included; one entry takes about 45 minutes. A docs-only change skips the integration and journey jobs (see the verdict table above), so its entry is much faster. When every required check passes, the entry lands as one squashed commit. A failed entry is removed from the queue; fix the cause, push, and queue the pull request again. The required checks are 14 of the jobs of `lint.yaml` and `test.yaml` (all but `AI Gateway chart render determinism`) and `User journeys`.
+`main` has a merge queue (squash merges, one entry at a time). Merging a pull request, or running `gh pr merge --auto` on it, puts it in the queue instead of merging it directly. The queue builds a merge commit of the pull request on top of `main` and runs `Lint`, `Test` and `Journeys` on it, the journey tier included; one entry takes about 45 minutes. A docs-only change skips the integration and journey jobs (see the verdict table above), so its entry is much faster. When every required check passes, the entry lands as one squashed commit. A failed entry is removed from the queue; fix the cause, push, and queue the pull request again. The required checks are 14 of the jobs of `lint.yaml` and `test.yaml` (all but `AI Gateway chart render determinism`, `End-to-end test frontend` and the limit-checker jobs) and `User journeys`.
 
 Auto-merge is enabled on the repository, so `gh pr merge --auto` waits for the required checks and approvals and then queues the pull request.
 
@@ -181,7 +182,7 @@ The six images built by `build-images.yaml` and their roles in the pack:
 | `ghcr.io/nebari-dev/llm-serving-pack/model-downloader` | Init container that downloads model weights into a PVC before the serving pod starts |
 | `ghcr.io/nebari-dev/llm-serving-pack/key-manager` | Key manager REST API for managing per-user API keys |
 | `ghcr.io/nebari-dev/llm-serving-pack/frontend` | LLM serving pack React UI (nginx) - serves the SPA and proxies `/api` to the key-manager |
-| `ghcr.io/nebari-dev/llm-serving-pack/usage-console` | Read-only usage console and its OpenMeter API server, deployed by the bundled OpenMeter subchart |
+| `ghcr.io/nebari-dev/llm-serving-pack/usage-console` | The read-only usage API over OpenMeter, deployed by the bundled OpenMeter subchart; the web app's usage pages read it |
 | `ghcr.io/nebari-dev/llm-serving-pack/openmeter-setup` | The OpenMeter subchart's setup Jobs: the ClickHouse password Secret, and the bootstrap that creates a priced feature per model and the manual price overrides |
 
 A seventh image, `ghcr.io/llm-d/llm-d-cuda`, is the upstream llm-d GPU serving image. Its version is set in `values.yaml` under `defaults.serving.image` and is not built by this repository. See the [llm-d project](https://github.com/llm-d/llm-d) for its release history.

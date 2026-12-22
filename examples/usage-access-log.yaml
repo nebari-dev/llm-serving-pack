@@ -105,6 +105,10 @@ spec:
               # gateway answered for (e.g. a rejected key or token).
               response_code_details: "%RESPONSE_CODE_DETAILS%"
               duration_ms: "%DURATION%"
+              # "exceeded" when the pack's limit checker refused the call
+              # over a spend limit (limits.enabled); the collector counts it
+              # only on a 429 the gateway answered itself.
+              limit: "%RESP(X-LLM-LIMIT)%"
           sinks:
             # The pack's usage collector (chart: <release>-usage-collector in
             # the pack's namespace, port usage.collector.port).
