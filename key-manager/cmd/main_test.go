@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nebari-dev/llm-serving-pack/shared/oidc"
@@ -62,5 +63,20 @@ func TestCustomerSyncURL(t *testing.T) {
 				t.Errorf("got (%q, %q), want url %q, off %v", got, off, tc.want, tc.off)
 			}
 		})
+	}
+}
+
+// Nobody is an admin until the install names a group: the admin routes list
+// and revoke everyone's keys.
+func TestAdminGroupsFromEnv(t *testing.T) {
+	for value, want := range map[string][]string{
+		"":                 {},
+		" , ":              {},
+		"key-admins, /ops": {"key-admins", "/ops"},
+	} {
+		t.Setenv("LLM_ADMIN_GROUPS", value)
+		if got := adminGroupsFromEnv(); !slices.Equal(got, want) {
+			t.Errorf("LLM_ADMIN_GROUPS=%q: %v, want %v", value, got, want)
+		}
 	}
 }

@@ -2,11 +2,14 @@ package lastused
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
 )
 
 var now = time.Date(2026, 12, 14, 15, 30, 0, 0, time.UTC)
@@ -16,7 +19,7 @@ type fakeOM struct {
 	calls []url.Values
 	err   error
 	// rows by windowSize
-	rows map[string][]meterRow
+	rows map[string][]openmeterapi.MeterRow
 }
 
 func (f *fakeOM) Get(_ context.Context, path string, q url.Values, out any) error {
@@ -29,19 +32,20 @@ func (f *fakeOM) Get(_ context.Context, path string, q url.Values, out any) erro
 	if f.err != nil {
 		return f.err
 	}
-	out.(*struct {
-		Data []meterRow `json:"data"`
-	}).Data = f.rows[q.Get("windowSize")]
-	return nil
+	b, err := json.Marshal(map[string]any{"data": f.rows[q.Get("windowSize")]})
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, out)
 }
 
-func row(key string, at time.Time, n float64) meterRow {
-	return meterRow{GroupBy: map[string]*string{"api_key": &key}, Value: n, WindowStart: at}
+func row(key string, at time.Time, n float64) openmeterapi.MeterRow {
+	return openmeterapi.MeterRow{GroupBy: map[string]string{"api_key": key}, Value: n, WindowStart: at}
 }
 
 func TestLastUseIsTheNewestWindowWithRequests(t *testing.T) {
 	day := func(d int) time.Time { return now.Truncate(24*time.Hour).AddDate(0, 0, -d) }
-	om := &fakeOM{rows: map[string][]meterRow{
+	om := &fakeOM{rows: map[string][]openmeterapi.MeterRow{
 		"DAY": {
 			row("old", day(40), 3),
 			row("old", day(60), 9),

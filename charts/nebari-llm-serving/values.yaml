@@ -145,9 +145,8 @@ keyManager:
   # API keys pages and may call the key manager's admin routes: GET
   # /api/admin/models, GET /api/admin/keys, and DELETE /api/admin/keys/...,
   # which revokes anyone's key. Compared with the groups claim the way model
-  # access is. Empty means the default, llm-usage-admins, the group the usage
-  # pages and limits use: it does not mean nobody. To keep people who may
-  # only read usage from revoking keys, name another group here.
+  # access is. Empty means nobody: the pages are hidden and the routes answer
+  # 403. The usage pages and limits have their own groups.
   adminGroups: []
   # keycloak - how the key-manager validates the SPA's bearer token (Model B).
   # All three default to frontend.keycloak.* when left empty, so a typical

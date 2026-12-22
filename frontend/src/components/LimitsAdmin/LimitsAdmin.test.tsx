@@ -233,7 +233,7 @@ describe("LimitsAdmin", () => {
   it("hides itself when the server says the caller is not an admin (403)", async () => {
     stub({
       "GET /api/me": { status: 200, body: admin },
-      "GET /api/limits": { status: 403, text: "forbidden: not a limits admin" },
+      "GET /api/limits": { status: 403, text: "forbidden: not an admin" },
     });
     const { container } = renderWithProviders(<LimitsAdmin />);
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -207,6 +208,11 @@ func TestAdminRevokesAnyonesKey(t *testing.T) {
 	}
 	if rec := callHandler(t, h, "DELETE", "/api/admin/keys/ns/m/k-none", nil, admin); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown key: %d", rec.Code)
+	}
+	// Revoked by someone else between the list and the revoke.
+	h = adminHandler(&mockKeyManager{keys: lifecycleKeys(), revokeErr: fmt.Errorf("key k-bob: %w", secrets.ErrKeyNotFound)})
+	if rec := callHandler(t, h, "DELETE", "/api/admin/keys/ns/m/k-bob", nil, admin); rec.Code != http.StatusNotFound {
+		t.Fatalf("a key already revoked: %d", rec.Code)
 	}
 }
 

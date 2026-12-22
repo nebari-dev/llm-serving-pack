@@ -9,23 +9,6 @@ import (
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/models"
 )
 
-// admin wraps next so only a person in one of the admin groups reaches it.
-// Anyone else signed in gets 403.
-func (h *Handler) admin(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := UserFromContext(r.Context())
-		if !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		if !h.isAdmin(user) {
-			http.Error(w, "forbidden: not an admin", http.StatusForbidden)
-			return
-		}
-		next(w, r)
-	}
-}
-
 // modelHealth is one model in GET /api/admin/models: the CR's status as the
 // operator last wrote it, at most one resync old.
 type modelHealth struct {

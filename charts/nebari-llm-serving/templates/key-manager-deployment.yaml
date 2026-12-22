@@ -83,7 +83,7 @@ spec:
             {{- end }}
             {{- with .Values.keyManager.adminGroups }}
             # Who may call the admin routes, such as GET /api/admin/models.
-            # Unset, the key manager uses llm-usage-admins.
+            # Unset, nobody may.
             - name: LLM_ADMIN_GROUPS
               value: {{ join "," . | quote }}
             {{- end }}

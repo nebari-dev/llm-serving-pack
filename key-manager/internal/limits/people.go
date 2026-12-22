@@ -3,13 +3,13 @@ package limits
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/nebari-dev/llm-serving-pack/key-manager/internal/identity"
 	sharedlimits "github.com/nebari-dev/llm-serving-pack/shared/limits"
+	"github.com/nebari-dev/llm-serving-pack/shared/openmeterapi"
 	"github.com/nebari-dev/llm-serving-pack/shared/spend"
 )
 
@@ -22,42 +22,28 @@ type Refusals interface {
 	BySubject(ctx context.Context, from, to time.Time) (map[string]int64, error)
 }
 
-// Getter is the OpenMeter call OpenMeterRefusals makes;
-// *openmeterapi.Client is one.
-type Getter interface {
-	Get(ctx context.Context, path string, q url.Values, out any) error
-}
-
 // OpenMeterRefusals reads refusals from OpenMeter's llm_requests meter,
 // which needs the `limit` and `subject` groupBy keys (the chart's
 // openmeter.meters.tagDimensions).
-type OpenMeterRefusals struct{ OM Getter }
+type OpenMeterRefusals struct{ OM openmeterapi.Getter }
 
 // BySubject queries llm_requests in [from, to), grouped by subject and
 // filtered to limit=exceeded, as one total per subject.
 func (o OpenMeterRefusals) BySubject(ctx context.Context, from, to time.Time) (map[string]int64, error) {
-	var resp struct {
-		Data []struct {
-			GroupBy map[string]*string `json:"groupBy"`
-			Value   float64            `json:"value"`
-		} `json:"data"`
-	}
-	q := url.Values{
-		"from":                 {from.UTC().Format(time.RFC3339)},
-		"to":                   {to.UTC().Format(time.RFC3339)},
-		"groupBy":              {"subject"},
-		"filterGroupBy[limit]": {LimitExceeded},
-	}
-	if err := o.OM.Get(ctx, "/api/v1/meters/llm_requests/query", q, &resp); err != nil {
+	rows, err := openmeterapi.QueryMeter(ctx, o.OM, openmeterapi.RequestsMeter, openmeterapi.MeterQuery{
+		From:    from,
+		To:      to,
+		GroupBy: []string{"subject"},
+		Filter:  map[string]string{"limit": LimitExceeded},
+	})
+	if err != nil {
 		return nil, err
 	}
 	out := map[string]int64{}
-	for _, row := range resp.Data {
-		s := row.GroupBy["subject"]
-		if s == nil || *s == "" || row.Value <= 0 {
-			continue
+	for _, row := range rows {
+		if s := row.GroupBy["subject"]; s != "" && row.Value > 0 {
+			out[s] += int64(row.Value)
 		}
-		out[*s] += int64(row.Value)
 	}
 	return out, nil
 }

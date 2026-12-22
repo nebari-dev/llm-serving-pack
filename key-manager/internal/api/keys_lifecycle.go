@@ -245,7 +245,13 @@ func (h *Handler) adminRevokeKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	if err := h.secrets.RevokeKey(r.Context(), model, clientID); err != nil {
+	err = h.secrets.RevokeKey(r.Context(), model, clientID)
+	if errors.Is(err, secrets.ErrKeyNotFound) {
+		// Revoked by someone else, or expired, since it was listed.
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
 		h.logger.Error("adminRevokeKey failed", "error", err, "model", model, "clientID", clientID)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return

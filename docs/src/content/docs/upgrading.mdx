@@ -112,7 +112,7 @@ After the upgrade:
 
 Refusals from before the upgrade are not counted.
 
-### Upgrading from 0.2.0 or earlier: `llm-usage-admins` may list and revoke everyone's API keys
+### Upgrading from 0.2.0 or earlier: Model health and All API keys need `keyManager.adminGroups`
 
 This applies to every install with the key manager. The web app has two new
 admin pages, **Admin > Model health** and **Admin > All API keys**, and the
@@ -120,30 +120,27 @@ key manager has the routes behind them: `GET /api/admin/models`,
 `GET /api/admin/keys` and `DELETE /api/admin/keys/{namespace}/{model}/{clientID}`.
 The last one revokes anyone's key.
 
-`keyManager.adminGroups` says who may use them. It is empty by default, and
-empty means `llm-usage-admins`, not nobody. Until this release the members of
-that group could only read usage and, with `limits.enabled`, change limits.
-After the upgrade they can also see every model's health, list every API key
-and revoke any of them, with no value changed.
+They are off after the upgrade: `keyManager.adminGroups` says who may use
+them, it is empty by default, and empty means nobody. Nothing needs doing to
+leave them off. The members of `llm-usage-admins` get no access to them unless
+you name that group.
 
-After the upgrade:
-
-- Check who is in `llm-usage-admins`. If all of them may revoke other
-  people's keys, nothing needs doing.
-- Otherwise set `keyManager.adminGroups` to the groups that may, such as
-  `[llm-key-admins]`, and add those people to them in Keycloak. The value is
-  compared in `auth.oidc.groupsClaimForm`, as model access is.
-
-There is no value that turns the admin routes off. To leave them to nobody,
-name a group that has no members.
+To turn them on, set `keyManager.adminGroups` to the groups that may see every
+model's health and list and revoke everyone's keys, such as
+`[llm-key-admins]`, and add those people to them in Keycloak. The value is
+compared in `auth.oidc.groupsClaimForm`, as model access is.
 
 ### Upgrading from 0.2.0 or earlier: a dev-mode usage console needs the key manager in dev mode
 
 This applies to installs with `openmeter.console.devMode: true`, which is for
-dev clusters only. The key manager now passes signed-in people's requests on
-to the usage API, and a console in dev mode checks no sign-in or groups. So
-the chart refuses to render a dev-mode console beside a key manager that has
-sign-in, with the key manager and the web app on.
+dev clusters only, and no sign-in for the console. With
+`openmeter.nebariapp.enabled` or `openmeter.console.oidc.issuerURL` set, the
+console ignores `devMode` and nothing needs doing.
+
+The key manager now passes signed-in people's requests on to the usage API,
+and a console in dev mode checks no sign-in or groups. So the chart refuses to
+render a dev-mode console beside a key manager that has sign-in, with the key
+manager and the web app on.
 
 Before the upgrade, do one of these:
 
@@ -174,8 +171,7 @@ After the upgrade:
   `openmeter.nebariapp.landingPage.enabled: false`.
 - Nothing changes in who may see usage: the members of
   `openmeter.nebariapp.auth.groups` (default `llm-usage-admins`). The app
-  shows the pages only to them. What that group may do with API keys does
-  change: see the entry above.
+  shows the pages only to them.
 - The chart adds a ConfigMap, `<release>-openmeter-console-clients`, and a
   NetworkPolicy, `<release>-openmeter-console-key-manager`, in OpenMeter's
   namespace. With `openmeter.namespace` set and Argo CD, the Application

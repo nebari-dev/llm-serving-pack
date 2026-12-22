@@ -79,22 +79,24 @@ func main() {
 	limitsEnabled := strings.EqualFold(os.Getenv("LLM_LIMITS_ENABLED"), "true")
 	limitsAdminGroups := splitAndTrim(getEnvOrDefault("LLM_LIMITS_ADMIN_GROUPS", "llm-usage-admins"))
 	limitsConfigMap := os.Getenv("LLM_LIMITS_CONFIGMAP")
-	// Who may call the admin routes, such as GET /api/admin/models (the
-	// chart's keyManager.adminGroups). The default is the group the usage
-	// console and the limits admin routes use.
-	adminGroups := splitAndTrim(getEnvOrDefault("LLM_ADMIN_GROUPS", "llm-usage-admins"))
+	adminGroups := adminGroupsFromEnv()
+	// OpenMeter's API, for last use, spend and refusals. om is nil with no URL.
+	var om *openmeterapi.Client
+	if url := os.Getenv("LLM_OPENMETER_URL"); url != "" {
+		om = openmeterapi.New(url, os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second})
+	}
+	// Each key's last use, read from OpenMeter's llm_requests meter (#388).
+	keysLastUsed := strings.EqualFold(os.Getenv("LLM_KEYS_LAST_USED"), "true")
+	if keysLastUsed && om == nil {
+		log.Fatal("LLM_KEYS_LAST_USED=true needs LLM_OPENMETER_URL")
+	}
 	// My usage (GET /api/usage/me): each person's own spend this month, read
 	// from OpenMeter by the meters' subject key. The chart turns it on only
 	// where the meters carry that key; LLM_MY_USAGE_AGENTS says they also
 	// carry the agent key.
-	// Each key's last use, read from OpenMeter's llm_requests meter (#388).
-	keysLastUsed := strings.EqualFold(os.Getenv("LLM_KEYS_LAST_USED"), "true")
-	if keysLastUsed && os.Getenv("LLM_OPENMETER_URL") == "" {
-		log.Fatal("LLM_KEYS_LAST_USED=true needs LLM_OPENMETER_URL")
-	}
 	myUsageEnabled := strings.EqualFold(os.Getenv("LLM_MY_USAGE_ENABLED"), "true")
 	myUsageAgents := strings.EqualFold(os.Getenv("LLM_MY_USAGE_AGENTS"), "true")
-	if myUsageEnabled && os.Getenv("LLM_OPENMETER_URL") == "" {
+	if myUsageEnabled && om == nil {
 		log.Fatal("LLM_OPENMETER_URL is required when LLM_MY_USAGE_ENABLED=true")
 	}
 	if limitsEnabled && limitsConfigMap == "" {
@@ -136,7 +138,7 @@ func main() {
 	secretsMgr := secrets.NewManager(k8sClient, apiKeysNamespace)
 	handler := api.NewHandler(watcher, secretsMgr, logger).WithAdminGroups(adminGroups, groupForm)
 	if keysLastUsed {
-		handler.WithLastUsed(lastused.NewOpenMeter(openmeterapi.New(os.Getenv("LLM_OPENMETER_URL"), os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second})))
+		handler.WithLastUsed(lastused.NewOpenMeter(om))
 		logger.Info("keys' last use read from OpenMeter")
 	}
 
@@ -184,15 +186,15 @@ func main() {
 		// read back at once.
 		store := limits.NewConfigMapStore(k8sClient, apiKeysNamespace, limitsConfigMap)
 		var costs spend.Costs
-		if url := os.Getenv("LLM_OPENMETER_URL"); url != "" {
-			costs = spend.NewOpenMeter(openmeterapi.New(url, os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second}))
+		if om != nil {
+			costs = spend.NewOpenMeter(om)
 		} else {
 			logger.Error("limits enabled without LLM_OPENMETER_URL: GET /api/limits/me answers 503")
 		}
 		limitsHandler = limits.NewHandler(store, costs, names, limitsAdminGroups, groupForm, time.Now)
-		if url := os.Getenv("LLM_OPENMETER_URL"); url != "" {
+		if om != nil {
 			// Spend-limit refusals per person, from llm_requests' limit key.
-			limitsHandler.WithRefusals(limits.OpenMeterRefusals{OM: openmeterapi.New(url, os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second})})
+			limitsHandler.WithRefusals(limits.OpenMeterRefusals{OM: om})
 		}
 		// Each limit checker pod's counts, for GET /api/limits/checkers.
 		if addr := os.Getenv("LLM_LIMIT_CHECKER_STATUS"); addr != "" {
@@ -230,12 +232,12 @@ func main() {
 		logger.Info("no usage API: LLM_USAGE_API_URL not set")
 	}
 
-	// 8. Set up HTTP mux and routes. The key-manager is API-only; the React UI
-	// is served by a separate nginx image that reverse-proxies /api here.
+	// 8. Set up HTTP mux and routes. The key-manager is the web app's backend:
+	// it serves every /api route the app calls. The app's own files come from
+	// a separate nginx image that reverse-proxies /api here.
 	var myUsageHandler *myusage.Handler
 	if myUsageEnabled {
-		om := spend.NewOpenMeter(openmeterapi.New(os.Getenv("LLM_OPENMETER_URL"), os.Getenv("LLM_OPENMETER_TOKEN"), &http.Client{Timeout: 10 * time.Second}))
-		myUsageHandler = myusage.NewHandler(om, secretsMgr, myUsageAgents, time.Now)
+		myUsageHandler = myusage.NewHandler(spend.NewOpenMeter(om), secretsMgr, myUsageAgents, time.Now)
 		logger.Info("my usage API enabled", "agents", myUsageAgents)
 	}
 
@@ -356,6 +358,14 @@ func getEnvOrDefault(key, defaultVal string) string {
 		return v
 	}
 	return defaultVal
+}
+
+// adminGroupsFromEnv reads LLM_ADMIN_GROUPS (the chart's
+// keyManager.adminGroups): who may call the admin routes, such as
+// GET /api/admin/models. Unset means nobody: these routes list and revoke
+// everyone's keys, so no group gets them by default.
+func adminGroupsFromEnv() []string {
+	return splitAndTrim(os.Getenv("LLM_ADMIN_GROUPS"))
 }
 
 // parseTrustedClients reads LLM_TRUSTED_CLIENTS: the JSON of the chart's

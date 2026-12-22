@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"time"
@@ -39,10 +40,8 @@ type Handler struct {
 	secrets KeyManager
 	logger  *slog.Logger
 
-	// admins holds the admin groups in form's normal form. Empty means
-	// nobody is an admin.
-	admins map[string]struct{}
-	form   oidc.GroupForm
+	// admins may call the admin routes. Empty means nobody is an admin.
+	admins AdminGroups
 
 	// lastUsed, when set, gives each key its last use (WithLastUsed).
 	lastUsed LastUsedReader
@@ -67,24 +66,8 @@ func NewHandler(w ModelLister, s KeyManager, logger *slog.Logger) *Handler {
 // groups, compared in form's normal form, the rule model access uses. With
 // none, every admin route answers 403. It returns h.
 func (h *Handler) WithAdminGroups(groups []string, form oidc.GroupForm) *Handler {
-	h.form = form
-	h.admins = make(map[string]struct{}, len(groups))
-	for _, g := range groups {
-		if n := form.Normalize(g); n != "" {
-			h.admins[n] = struct{}{}
-		}
-	}
+	h.admins = NewAdminGroups(groups, form)
 	return h
-}
-
-// isAdmin reports whether user is in one of the admin groups.
-func (h *Handler) isAdmin(user *UserInfo) bool {
-	for _, g := range user.Groups {
-		if _, ok := h.admins[h.form.Normalize(g)]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 // RegisterRoutes registers all API routes on the given mux.
@@ -98,9 +81,9 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/keys", h.createKey)
 	mux.HandleFunc("PATCH /api/keys/{namespace}/{model}/{clientID}", h.renameKey)
 	mux.HandleFunc("DELETE /api/keys/{namespace}/{model}/{clientID}", h.deleteKey)
-	mux.HandleFunc("GET /api/admin/models", h.admin(h.getAdminModels))
-	mux.HandleFunc("GET /api/admin/keys", h.admin(h.getAdminKeys))
-	mux.HandleFunc("DELETE /api/admin/keys/{namespace}/{model}/{clientID}", h.admin(h.adminRevokeKey))
+	mux.HandleFunc("GET /api/admin/models", h.admins.Require(h.getAdminModels))
+	mux.HandleFunc("GET /api/admin/keys", h.admins.Require(h.getAdminKeys))
+	mux.HandleFunc("DELETE /api/admin/keys/{namespace}/{model}/{clientID}", h.admins.Require(h.adminRevokeKey))
 }
 
 // healthz is an unauthenticated liveness/readiness probe. It reports only that
@@ -141,7 +124,7 @@ func (h *Handler) getMe(w http.ResponseWriter, r *http.Request) {
 		"groups":   groups,
 		// admin says whether the admin routes answer this person, so the
 		// app offers its admin pages; those routes still check for themselves.
-		"admin": h.isAdmin(user),
+		"admin": h.admins.Has(user),
 	})
 }
 
@@ -284,7 +267,13 @@ func (h *Handler) deleteKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.secrets.RevokeKey(r.Context(), modelName, clientID); err != nil {
+	err = h.secrets.RevokeKey(r.Context(), modelName, clientID)
+	if errors.Is(err, secrets.ErrKeyNotFound) {
+		// Revoked by someone else, or expired, since it was listed.
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
 		h.logger.Error("deleteKey: RevokeKey failed", "error", err, "user", user.Username, "model", modelName, "namespace", namespace, "clientID", clientID)
 		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return

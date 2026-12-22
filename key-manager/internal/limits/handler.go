@@ -44,7 +44,7 @@ type Handler struct {
 	store  Store
 	costs  spend.Costs
 	names  identity.Recorder
-	admins map[string]struct{} // admin groups, normalised with form
+	admins api.AdminGroups
 	form   oidc.GroupForm
 	now    func() time.Time
 	logger *slog.Logger
@@ -60,13 +60,7 @@ type Handler struct {
 // in GET /api/limits. adminGroups and every group a person writes are
 // compared and stored in form's normal form, the rule model access uses.
 func NewHandler(store Store, costs spend.Costs, names identity.Recorder, adminGroups []string, form oidc.GroupForm, now func() time.Time) *Handler {
-	admins := make(map[string]struct{}, len(adminGroups))
-	for _, g := range adminGroups {
-		if n := form.Normalize(g); n != "" {
-			admins[n] = struct{}{}
-		}
-	}
-	return &Handler{store: store, costs: costs, names: names, admins: admins, form: form, now: now, logger: slog.Default(), spendTimeout: spendTimeout}
+	return &Handler{store: store, costs: costs, names: names, admins: api.NewAdminGroups(adminGroups, form), form: form, now: now, logger: slog.Default(), spendTimeout: spendTimeout}
 }
 
 // RegisterRoutes registers the limits API on mux, each route in one span.
@@ -76,16 +70,16 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		fn      http.HandlerFunc
 	}{
 		{"GET /api/limits/me", h.me},
-		{"GET /api/limits", h.admin(h.list)},
-		{"PUT /api/limits/default", h.admin(h.putDefault)},
-		{"DELETE /api/limits/default", h.admin(h.deleteDefault)},
-		{"PUT /api/limits/groups", h.admin(h.putGroup)},
-		{"DELETE /api/limits/groups", h.admin(h.deleteGroup)},
-		{"PUT /api/limits/people", h.admin(h.putPerson)},
-		{"DELETE /api/limits/people", h.admin(h.deletePerson)},
-		{"GET /api/limits/spend", h.admin(h.people)},
-		{"GET /api/limits/spend/{subject}", h.admin(h.person)},
-		{"GET /api/limits/checkers", h.admin(h.checkerStatus)},
+		{"GET /api/limits", h.admins.Require(h.list)},
+		{"PUT /api/limits/default", h.admins.Require(h.putDefault)},
+		{"DELETE /api/limits/default", h.admins.Require(h.deleteDefault)},
+		{"PUT /api/limits/groups", h.admins.Require(h.putGroup)},
+		{"DELETE /api/limits/groups", h.admins.Require(h.deleteGroup)},
+		{"PUT /api/limits/people", h.admins.Require(h.putPerson)},
+		{"DELETE /api/limits/people", h.admins.Require(h.deletePerson)},
+		{"GET /api/limits/spend", h.admins.Require(h.people)},
+		{"GET /api/limits/spend/{subject}", h.admins.Require(h.person)},
+		{"GET /api/limits/checkers", h.admins.Require(h.checkerStatus)},
 	}
 	for _, rt := range routes {
 		mux.Handle(rt.pattern, traced(rt.pattern, rt.fn))
@@ -147,24 +141,6 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 		ans.Group = eff.Key
 	}
 	writeJSON(w, http.StatusOK, ans)
-}
-
-// admin lets next run only for a caller in one of the admin groups.
-func (h *Handler) admin(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := api.UserFromContext(r.Context())
-		if !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		for _, g := range user.Groups {
-			if _, ok := h.admins[h.form.Normalize(g)]; ok {
-				next(w, r)
-				return
-			}
-		}
-		http.Error(w, "forbidden: not a limits admin", http.StatusForbidden)
-	}
 }
 
 type defaultRow struct {

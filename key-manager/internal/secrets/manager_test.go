@@ -1198,6 +1198,28 @@ func TestRenameKey_RetriesOnAConflict(t *testing.T) {
 	}
 }
 
+// The first try removes the key from the Secret and then conflicts on the
+// ConfigMap. The retry has to finish the record, not answer "not found".
+func TestRevokeKey_RetriesOnAConflict(t *testing.T) {
+	tries := 0
+	c := fake.NewClientBuilder().WithScheme(buildScheme(t)).
+		WithObjects(makeSecret("m", testNamespace), makeConfigMap("m", testNamespace)).
+		WithInterceptorFuncs(conflictOnce(&tries)).Build()
+	m := secrets.NewManager(c, testNamespace)
+	ctx := context.Background()
+	k, err := m.CreateKey(ctx, "m", secrets.Creator{Username: "ada"}, "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tries = 0
+	if err := m.RevokeKey(ctx, "m", k.ClientID); err != nil || tries != 2 {
+		t.Fatalf("revoke after one conflict: %v, %d ConfigMap updates; want success on the second", err, tries)
+	}
+	if live, err := m.ListKeys(ctx, "m"); err != nil || len(live) != 0 {
+		t.Fatalf("live keys after the revoke: %+v, %v", live, err)
+	}
+}
+
 // A revoke that removed the key from the Secret and then failed to write the
 // ConfigMap leaves a record that reads as live. The next revoke finishes it.
 func TestRevokeKey_FinishesARevokeThatStoppedHalfway(t *testing.T) {

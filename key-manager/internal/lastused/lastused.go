@@ -5,7 +5,6 @@ package lastused
 
 import (
 	"context"
-	"net/url"
 	"sync"
 	"time"
 
@@ -22,11 +21,6 @@ const hourly = 48 * time.Hour
 // TTL is how long one read of OpenMeter answers every caller.
 const TTL = time.Minute
 
-// Getter is the OpenMeter call this package makes; *openmeterapi.Client is one.
-type Getter interface {
-	Get(ctx context.Context, path string, q url.Values, out any) error
-}
-
 // Snapshot is one read: each key's last use, and how far back it looked.
 type Snapshot struct {
 	// Since is the start of the read. A key with no entry was not used since.
@@ -38,7 +32,7 @@ type Snapshot struct {
 
 // Reader reads and caches Snapshots. A failed read is not cached.
 type Reader struct {
-	om  Getter
+	om  openmeterapi.Getter
 	now func() time.Time
 
 	mu      sync.Mutex
@@ -54,7 +48,7 @@ type call struct {
 }
 
 // NewReader returns a Reader over om. now is the clock (time.Now when nil).
-func NewReader(om Getter, now func() time.Time) *Reader {
+func NewReader(om openmeterapi.Getter, now func() time.Time) *Reader {
 	if now == nil {
 		now = time.Now
 	}
@@ -102,12 +96,6 @@ func (r *Reader) Get(ctx context.Context) (*Snapshot, error) {
 	return c.snap, c.err
 }
 
-type meterRow struct {
-	GroupBy     map[string]*string `json:"groupBy"`
-	Value       float64            `json:"value"`
-	WindowStart time.Time          `json:"windowStart"`
-}
-
 func (r *Reader) read(ctx context.Context) (*Snapshot, error) {
 	now := r.now().UTC()
 	// Whole UTC days for the long read, so its windows line up with the
@@ -121,27 +109,24 @@ func (r *Reader) read(ctx context.Context) (*Snapshot, error) {
 		{since, "DAY"},
 		{now.Truncate(time.Hour).Add(-hourly), "HOUR"},
 	} {
-		var resp struct {
-			Data []meterRow `json:"data"`
-		}
-		v := url.Values{
-			"from":       {q.from.Format(time.RFC3339)},
-			"to":         {now.Format(time.RFC3339)},
-			"windowSize": {q.window},
-			"groupBy":    {"api_key"},
-		}
-		if err := r.om.Get(ctx, "/api/v1/meters/llm_requests/query", v, &resp); err != nil {
+		rows, err := openmeterapi.QueryMeter(ctx, r.om, openmeterapi.RequestsMeter, openmeterapi.MeterQuery{
+			From:       q.from,
+			To:         now,
+			WindowSize: q.window,
+			GroupBy:    []string{"api_key"},
+		})
+		if err != nil {
 			return nil, err
 		}
-		for _, row := range resp.Data {
+		for _, row := range rows {
 			k := row.GroupBy["api_key"]
-			if k == nil || *k == "" || row.Value <= 0 {
+			if k == "" || row.Value <= 0 {
 				continue
 			}
 			// The hourly read comes second and is finer: within its span it
 			// replaces the day's start with the hour's.
-			if at := row.WindowStart.UTC(); at.After(out.At[*k]) {
-				out.At[*k] = at
+			if at := row.WindowStart.UTC(); at.After(out.At[k]) {
+				out.At[k] = at
 			}
 		}
 	}

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -545,6 +547,22 @@ func TestDeleteKey(t *testing.T) {
 			path:       "/api/keys/default/llama3/user-chuck-99",
 			keys:       testKeys,
 			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "returns 404 when the key is revoked after it was listed",
+			user:       testUser,
+			path:       "/api/keys/default/llama3/user-chuck-1",
+			keys:       testKeys,
+			revokeErr:  fmt.Errorf("key for model llama3: %w", secrets.ErrKeyNotFound),
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name:       "returns 500 when the revoke fails",
+			user:       testUser,
+			path:       "/api/keys/default/llama3/user-chuck-1",
+			keys:       testKeys,
+			revokeErr:  errors.New("the API server is away"),
+			wantStatus: http.StatusInternalServerError,
 		},
 		{
 			name:       "returns 401 when no user in context",

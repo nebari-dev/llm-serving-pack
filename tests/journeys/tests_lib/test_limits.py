@@ -95,7 +95,7 @@ class FakeLimits:
         if path == "/api/limits/me":
             return 200, {"subject": "s", "spent": "0.00", "limit": self.default, "source": "default", "over": False}
         if not self.admin:
-            return 403, "forbidden: not a limits admin"
+            return 403, "forbidden: not an admin"
         body = json.loads(request.body) if request.body else {}
         key = (request.method, path)
         if key == ("GET", "/api/limits"):
