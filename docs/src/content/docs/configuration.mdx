@@ -78,7 +78,7 @@ Pass these with `--set key=value` or in a `values.yaml` override file.
 | `keyManager.nebariApp.landingPage.displayName` | `"LLM Serving"` | Display name on the landing page tile. |
 | `keyManager.nebariApp.landingPage.description` | `"Models, API keys, usage and limits for LLM serving."` | Tile description. |
 | `keyManager.nebariApp.landingPage.category` | `"Platform"` | Tile category grouping. |
-| `keyManager.nebariApp.landingPage.icon` | `"keycloak"` | Tile icon. One of the built-in keys (`jupyter`, `grafana`, `prometheus`, `keycloak`, `argocd`, `kubernetes`) or a URL to a custom image. |
+| `keyManager.nebariApp.landingPage.icon` | `""` | Tile icon: an http(s) URL or a `data:` URI. Empty uses the pack's built-in icon. |
 | `keyManager.nebariApp.landingPage.priority` | `100` | Sort order on the landing page (lower = higher priority). |
 | `keyManager.nebariApp.landingPage.healthCheck.enabled` | `true` | Enable active health probing for the landing page tile. The landing page must also allow the pack's namespace, or the tile shows "Unknown": see [Landing page tile shows "Unknown"](/troubleshooting/#landing-page-tile-shows-unknown). |
 | `keyManager.nebariApp.landingPage.healthCheck.path` | `/` | Probe path. The frontend nginx serves the SPA at `/` (HTTP 200, unauthenticated). |
@@ -510,7 +510,7 @@ The fields below map directly to the chart values in the [Key Manager](#key-mana
 | `spec.landingPage.displayName` | `keyManager.nebariApp.landingPage.displayName` | Tile display name. Required when `enabled: true`. |
 | `spec.landingPage.description` | `keyManager.nebariApp.landingPage.description` | Tile description. |
 | `spec.landingPage.category` | `keyManager.nebariApp.landingPage.category` | Tile category grouping. |
-| `spec.landingPage.icon` | `keyManager.nebariApp.landingPage.icon` | Tile icon key or URL. |
+| `spec.landingPage.icon` | `keyManager.nebariApp.landingPage.icon` | Tile icon URL or `data:` URI. Empty renders the built-in icon as a `data:` URI. |
 | `spec.landingPage.priority` | `keyManager.nebariApp.landingPage.priority` | Sort order. |
 | `spec.landingPage.healthCheck.enabled` | `keyManager.nebariApp.landingPage.healthCheck.enabled` | Enable active health probing. |
 | `spec.landingPage.healthCheck.path` | `keyManager.nebariApp.landingPage.healthCheck.path` | Probe path. |

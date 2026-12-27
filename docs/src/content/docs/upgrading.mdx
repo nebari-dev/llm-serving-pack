@@ -154,13 +154,14 @@ Before the upgrade, do one of these:
 
 This applies to every install with the web app. Its browser-tab title was "LLM
 API Key Manager" and its Nebari landing page tile was "LLM API Keys". Both are
-now "LLM Serving", and the tile has a new description. Addresses, sign-in and
-resource names stay the same.
+now "LLM Serving", and the tile has a new description. The tile and the browser
+tab also have a new icon. Addresses, sign-in and resource names stay the same.
 
 - To keep another name, set `frontend.title` and
   `keyManager.nebariApp.landingPage.displayName`. Values you already set still
   win. If you copied the old tile text from `examples/argocd-application.yaml`,
-  update it to get the new name.
+  update it to get the new name, and remove `icon: "keycloak"` to get the new
+  icon.
 - If the tile's health shows "Unknown", see
   [Landing page tile shows "Unknown"](/troubleshooting/#landing-page-tile-shows-unknown).
 

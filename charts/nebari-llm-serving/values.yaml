@@ -221,9 +221,9 @@ keyManager:
       displayName: "LLM Serving"
       description: "Models, API keys, usage and limits for LLM serving."
       category: "Platform"
-      # icon - one of the built-in keys (jupyter, grafana, prometheus,
-      # keycloak, argocd, kubernetes) or a URL to a custom image.
-      icon: "keycloak"
+      # icon - an http(s) URL or a data: URI. Empty uses the pack's built-in
+      # icon (files/icon.svg).
+      icon: ""
       priority: 100
       # healthCheck - lets the Nebari landing page actively probe the UI so its
       # tile shows Healthy/Unhealthy instead of "Unknown". The landing webapi

@@ -555,6 +555,16 @@ for signin in "openmeter.nebariapp.enabled=true,openmeter.nebariapp.hostname=usa
   fi
 done
 
+# Landing-page tile: an empty icon renders the pack's own icon as a data URI. A
+# missing files/icon.svg would still render, as an empty image.
+tile_icon() { # tile_icon ARG...: the key manager tile's icon with those args
+  helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" \
+    --set keyManager.nebariApp.enabled=true --set keyManager.nebariApp.hostname=keys.example.test "$@" \
+    -s templates/key-manager-nebariapp.yaml | yq '.spec.landingPage.icon'
+}
+expect "tile: the built-in icon by default" "$(tile_icon)" "data:image/svg+xml;base64,$(base64 < "$CHART/files/icon.svg" | tr -d '\n')"
+expect "tile: a custom icon wins" "$(tile_icon --set keyManager.nebariApp.landingPage.icon=https://cdn.example.test/i.svg)" "https://cdn.example.test/i.svg"
+
 # Install notes (Q64): with limits on, the unpriced-model and catchAll
 # warnings; the empty-modelResources warning only when the list is empty.
 # helm template does not render NOTES.txt and helm install --dry-run needs a

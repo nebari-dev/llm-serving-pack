@@ -103,7 +103,6 @@ spec:
                 displayName: "LLM Serving"
                 description: "Models, API keys, usage and limits for LLM serving."
                 category: "Platform"
-                icon: "keycloak"
                 priority: 100
 
     # Source 2: LLMModel CRs from your cluster config repo
