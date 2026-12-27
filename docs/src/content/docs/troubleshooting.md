@@ -295,6 +295,47 @@ the controller pod is replaced.
 
 ---
 
+## Landing page tile shows "Unknown"
+
+The "LLM Serving" tile on the Nebari landing page shows "Unknown" while the app
+itself works.
+
+**Cause:** the landing page (v0.1.6 and later) does not probe namespaces whose
+name ends in `-system`, and the pack's default namespace,
+`nebari-llm-serving-system`, does. Its webapi log says so:
+
+```text
+Health check disabled; the card will show health as unknown
+```
+
+with a `reason` that names the pack's namespace as a system namespace.
+
+**Fix:** allow the pack's namespace in the landing page chart's values:
+
+```yaml
+webapi:
+  healthCheckAllowedSystemNamespaces:
+    - nebari-llm-serving-system
+```
+
+This needs a landing page release later than v0.1.6. Everyone who can create a
+`NebariApp` in that namespace can then have the landing page send GET requests
+to Services there.
+
+**New installs only:** you can instead install the pack in a namespace that
+doesn't end in `-system`, which needs no landing page setting:
+
+```yaml
+global:
+  namespace: nebari-llm-serving
+```
+
+Under Argo CD, the Application's `destination.namespace` must match it. Don't
+change the namespace of an existing install to get around this: Helm deletes
+the old one with everything in it.
+
+---
+
 ## LLMModel not reconciling - operator logs show errors
 
 **Symptom:** `kubectl get llmmodel -n nebari-llm-serving-system` shows the model stuck in `Pending` or `Degraded` phase after more than a few minutes, and no child resources (HTTPRoute, InferencePool, SecurityPolicy) appear.

@@ -74,13 +74,13 @@ Pass these with `--set key=value` or in a `values.yaml` override file.
 | `keyManager.nebariApp.routing.routes[0].pathType` | `PathPrefix` | Path match type. |
 | `keyManager.nebariApp.auth.spaClientId` | `""` | Optional override for the public PKCE Keycloak client id the operator provisions for the SPA. Empty derives a default. The chart always renders the Model B auth template (`enforceAtGateway: false` + `spaClient.enabled: true`); there is no gateway cookie login to configure. |
 | `keyManager.nebariApp.auth.scopes` | `[openid, profile, email, groups]` | OIDC scopes requested during login. |
-| `keyManager.nebariApp.landingPage.enabled` | `true` | Show the key-manager on the Nebari landing page. |
-| `keyManager.nebariApp.landingPage.displayName` | `"LLM API Keys"` | Display name on the landing page tile. |
-| `keyManager.nebariApp.landingPage.description` | `"Manage your personal API keys for LLM inference."` | Tile description. |
+| `keyManager.nebariApp.landingPage.enabled` | `true` | Show the web app on the Nebari landing page. It is the pack's only tile: the usage pages are part of the same app. |
+| `keyManager.nebariApp.landingPage.displayName` | `"LLM Serving"` | Display name on the landing page tile. |
+| `keyManager.nebariApp.landingPage.description` | `"Models, API keys, usage and limits for LLM serving."` | Tile description. |
 | `keyManager.nebariApp.landingPage.category` | `"Platform"` | Tile category grouping. |
 | `keyManager.nebariApp.landingPage.icon` | `"keycloak"` | Tile icon. One of the built-in keys (`jupyter`, `grafana`, `prometheus`, `keycloak`, `argocd`, `kubernetes`) or a URL to a custom image. |
 | `keyManager.nebariApp.landingPage.priority` | `100` | Sort order on the landing page (lower = higher priority). |
-| `keyManager.nebariApp.landingPage.healthCheck.enabled` | `true` | Enable active health probing for the landing page tile. |
+| `keyManager.nebariApp.landingPage.healthCheck.enabled` | `true` | Enable active health probing for the landing page tile. The landing page must also allow the pack's namespace, or the tile shows "Unknown": see [Landing page tile shows "Unknown"](/troubleshooting/#landing-page-tile-shows-unknown). |
 | `keyManager.nebariApp.landingPage.healthCheck.path` | `/` | Probe path. The frontend nginx serves the SPA at `/` (HTTP 200, unauthenticated). |
 | `keyManager.nebariApp.landingPage.healthCheck.intervalSeconds` | `30` | Probe interval in seconds. |
 | `keyManager.nebariApp.landingPage.healthCheck.timeoutSeconds` | `5` | Probe timeout in seconds. |
@@ -100,7 +100,7 @@ The React SPA served by nginx. It serves the SPA and a runtime `/config.json`, a
 | `frontend.image.pullPolicy` | `Always` | Image pull policy. |
 | `frontend.port` | `8080` | Container port nginx listens on. |
 | `frontend.service.port` | `8080` | Service port for the frontend. |
-| `frontend.title` | `""` | Browser-tab title rendered into `/config.json` and shown in the SPA. Empty uses the built-in default. |
+| `frontend.title` | `""` | Browser-tab title rendered into `/config.json` and shown in the SPA. Empty uses the built-in default, `LLM Serving`. |
 | `frontend.branding.logoUrl` | `""` | Header logo (light mode / default). Absolute `http(s)` URL or root-relative path. Empty uses the built-in Nebari logo. |
 | `frontend.branding.logoUrlDark` | `""` | Dark-mode header logo. Falls back to `logoUrl`, then the built-in dark logo. |
 | `frontend.branding.faviconUrl` | `""` | Favicon URL. Empty uses the built-in favicon. |
@@ -246,7 +246,7 @@ renders them into the `/config.json` ConfigMap mounted into the nginx pod:
 ```yaml
 frontend:
   enabled: true
-  title: "Acme LLM Keys"
+  title: "Acme LLM Serving"
   branding:
     logoUrl: "https://cdn.acme.example/logo.svg"
     logoUrlDark: "https://cdn.acme.example/logo-dark.svg"
@@ -286,7 +286,7 @@ branding resolves from, in order:
    ```bash
    docker run -p 8080:8080 \
      -e KEYCLOAK_URL=https://kc.acme.example \
-     -e BRANDING_TITLE="Acme LLM Keys" \
+     -e BRANDING_TITLE="Acme LLM Serving" \
      -e BRANDING_LOGO_URL=https://cdn.acme.example/logo.svg \
      ghcr.io/nebari-dev/llm-serving-pack/frontend
    ```

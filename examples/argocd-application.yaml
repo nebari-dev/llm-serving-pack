@@ -100,8 +100,8 @@ spec:
               gateway: public
               landingPage:
                 enabled: true
-                displayName: "LLM API Keys"
-                description: "Manage your personal API keys for LLM inference."
+                displayName: "LLM Serving"
+                description: "Models, API keys, usage and limits for LLM serving."
                 category: "Platform"
                 icon: "keycloak"
                 priority: 100

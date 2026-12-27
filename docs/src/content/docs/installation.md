@@ -1987,7 +1987,8 @@ Expected: `llm` in the groups list.
 ### 11.2 Mint an API key
 
 1. Open `https://<baseDomain>/` in a browser and log in as the test
-   user. You should see an "LLM API Keys" tile on the landing page.
+   user. You should see an "LLM Serving" tile on the landing page. The screenshot is from an
+   earlier release, where the tile was named "LLM API Keys".
 
    ![Landing page with LLM API Keys tile](../../assets/install-production-screenshots/landing-page.png)
 
