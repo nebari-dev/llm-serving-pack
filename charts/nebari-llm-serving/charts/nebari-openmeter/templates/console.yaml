@@ -112,18 +112,8 @@ spec:
     {{- end }}
   {{- end }}
   {{- end }}
-  {{- /* The tile opens the console's address, which serves pages only by
-         redirecting to the pack's web app. On its own the chart has no web
-         app to send people to, so it has no tile. */}}
-  {{- with .Values.nebariapp.landingPage }}
-  {{- if and .enabled $.Values.inPack }}
-  landingPage:
-    enabled: true
-    displayName: {{ .displayName | quote }}
-    description: {{ .description | quote }}
-    category: {{ .category }}
-  {{- end }}
-  {{- end }}
+  {{- /* No landingPage: the console serves no pages. In the pack, the web
+         app that shows them has the tile. */}}
   gateway: {{ .Values.nebariapp.gateway }}
 {{- end }}
 {{- end }}

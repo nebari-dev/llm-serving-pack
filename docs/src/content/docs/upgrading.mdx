@@ -150,6 +150,21 @@ Before the upgrade, do one of these:
 - Set `openmeter.console.enabled: false` to install OpenMeter without the
   usage API. The app then has no usage pages.
 
+### Upgrading from 0.2.0 or earlier: the web app is now called LLM Serving
+
+This applies to every install with the web app. Its browser-tab title was "LLM
+API Key Manager" and its Nebari landing page tile was "LLM API Keys". Both are
+now "LLM Serving", and the tile has a new description. The tile and the browser
+tab also have a new icon. Addresses, sign-in and resource names stay the same.
+
+- To keep another name, set `frontend.title` and
+  `keyManager.nebariApp.landingPage.displayName`. Values you already set still
+  win. If you copied the old tile text from `examples/argocd-application.yaml`,
+  update it to get the new name, and remove `icon: "keycloak"` to get the new
+  icon.
+- If the tile's health shows "Unknown", see
+  [Landing page tile shows "Unknown"](/troubleshooting/#landing-page-tile-shows-unknown).
+
 ### Upgrading from 0.2.0 or earlier: the usage console's pages move into the web app
 
 This applies to installs with `openmeter.enabled`. For the `nebari-openmeter`
@@ -166,9 +181,9 @@ After the upgrade:
   the redirect. Replace them with the key manager's address when you can.
   The pages keep their names; their paths are now under `/usage`
   (`/usage/traffic`, `/usage/spend`, `/usage/keys`).
-- The console's tile on the Nebari landing page ("LLM usage") now opens the
-  app's usage pages. To leave one tile for the app, set
-  `openmeter.nebariapp.landingPage.enabled: false`.
+- The chart no longer adds the "LLM usage" tile to the Nebari landing page.
+  The app's own tile opens the usage pages too. Remove
+  `openmeter.nebariapp.landingPage` from your values: nothing reads it now.
 - Nothing changes in who may see usage: the members of
   `openmeter.nebariapp.auth.groups` (default `llm-usage-admins`). The app
   shows the pages only to them.

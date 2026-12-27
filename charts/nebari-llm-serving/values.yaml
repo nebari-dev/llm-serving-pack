@@ -214,15 +214,16 @@ keyManager:
       # default also fall back to. Only set this to decouple the provisioned client
       # from frontend.keycloak.clientId (unusual).
       spaClientId: ""
-    # landingPage controls how the UI appears on the Nebari landing page.
+    # landingPage controls how the web app appears on the Nebari landing page.
+    # It is the pack's only tile: the usage pages are part of the same app.
     landingPage:
       enabled: true
-      displayName: "LLM API Keys"
-      description: "Manage your personal API keys for LLM inference."
+      displayName: "LLM Serving"
+      description: "Models, API keys, usage and limits for LLM serving."
       category: "Platform"
-      # icon - one of the built-in keys (jupyter, grafana, prometheus,
-      # keycloak, argocd, kubernetes) or a URL to a custom image.
-      icon: "keycloak"
+      # icon - an http(s) URL or a data: URI. Empty uses the pack's built-in
+      # icon (files/icon.svg).
+      icon: ""
       priority: 100
       # healthCheck - lets the Nebari landing page actively probe the UI so its
       # tile shows Healthy/Unhealthy instead of "Unknown". The landing webapi
@@ -230,6 +231,10 @@ keyManager:
       # targets the frontend nginx Service, which serves the SPA at "/" (HTTP
       # 200, unauthenticated), so "/" is the correct probe path. port defaults
       # to the service port (frontend.service.port) when omitted.
+      # The landing page skips namespaces ending in "-system", which the
+      # pack's default namespace does, and the tile then stays "Unknown". List
+      # the pack's namespace in the landing page chart's
+      # webapi.healthCheckAllowedSystemNamespaces.
       healthCheck:
         enabled: true
         path: /

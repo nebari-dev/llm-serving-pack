@@ -137,6 +137,23 @@ render set "$WORK/values-set.yaml"
 render tags "$WORK/values-tags.yaml"
 render limits-api "$WORK/values-limits-api.yaml"
 
+# One landing page tile for the pack: the usage pages are part of the web app, so
+# the usage console's NebariApp has none, even with values left over from when
+# it did.
+tiles() {
+  yq ea '[select(.kind == "NebariApp" and .spec.landingPage.enabled == true) | .metadata.name + "=" + .spec.landingPage.displayName] | .[]' "$1" \
+    | grep -v '^---$' || true
+}
+render old-tile <(printf 'openmeter:\n  nebariapp:\n    landingPage: {enabled: true, displayName: LLM usage}\n')
+for r in unset old-tile; do
+  got="$(tiles "$WORK/render-$r.yaml")"
+  if [ "$got" = "nebari-llm-serving-key-manager=LLM Serving" ]; then
+    echo "PASS: $r: the web app has the only landing page tile"
+  else
+    echo "FAIL: $r: landing page tiles are [$got], want only the web app's" >&2; fail=1
+  fi
+done
+
 check "unset: no LLM_OIDC_JWKS_URL on any Deployment" "$WORK/render-unset.yaml" LLM_OIDC_JWKS_URL ""
 check "unset: no OIDC_KEYS_URL on any Deployment" "$WORK/render-unset.yaml" OIDC_KEYS_URL ""
 # Limits are optional: off, the key manager carries none of the limits env.
@@ -537,6 +554,16 @@ for signin in "openmeter.nebariapp.enabled=true,openmeter.nebariapp.hostname=usa
     echo "FAIL: leftover devMode with console sign-in ($signin) failed to render, or turned dev mode on" >&2; fail=1
   fi
 done
+
+# Landing-page tile: an empty icon renders the pack's own icon as a data URI. A
+# missing files/icon.svg would still render, as an empty image.
+tile_icon() { # tile_icon ARG...: the key manager tile's icon with those args
+  helm template nebari-llm-serving "$CHART" --namespace "$NS" -f "$WORK/base.yaml" \
+    --set keyManager.nebariApp.enabled=true --set keyManager.nebariApp.hostname=keys.example.test "$@" \
+    -s templates/key-manager-nebariapp.yaml | yq '.spec.landingPage.icon'
+}
+expect "tile: the built-in icon by default" "$(tile_icon)" "data:image/svg+xml;base64,$(base64 < "$CHART/files/icon.svg" | tr -d '\n')"
+expect "tile: a custom icon wins" "$(tile_icon --set keyManager.nebariApp.landingPage.icon=https://cdn.example.test/i.svg)" "https://cdn.example.test/i.svg"
 
 # Install notes (Q64): with limits on, the unpriced-model and catchAll
 # warnings; the empty-modelResources warning only when the list is empty.
