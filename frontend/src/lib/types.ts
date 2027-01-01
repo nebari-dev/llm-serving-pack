@@ -37,13 +37,7 @@ export interface RawModelInfo {
  * operator has not reported a status yet.
  */
 export type ModelPhase =
-  | "Pending"
-  | "Downloading"
-  | "Starting"
-  | "Ready"
-  | "Degraded"
-  | "Error"
-  | "";
+  "Pending" | "Downloading" | "Starting" | "Ready" | "Degraded" | "Error" | "";
 
 /** Normalized model the UI works with. */
 export interface Model {
