@@ -1,0 +1,18 @@
+{{- if (.Values.grafanaDashboard).enabled }}
+# The lgtm pack's Grafana loads every ConfigMap with this label, from any
+# namespace, into the folder the annotation names.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "nebari-llm-serving.fullname" . }}-grafana-dashboard
+  namespace: {{ include "nebari-llm-serving.operatorNamespace" . }}
+  labels:
+    {{- include "nebari-llm-serving.labels" . | nindent 4 }}
+    app.kubernetes.io/component: grafana-dashboard
+    grafana_dashboard: "1"
+  annotations:
+    grafana_folder: Nebari
+data:
+  nebari-llm-traffic.json: |
+    {{- .Files.Get "files/dashboards/nebari-llm-traffic.json" | nindent 4 }}
+{{- end }}

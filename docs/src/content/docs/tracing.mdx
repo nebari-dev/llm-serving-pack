@@ -67,6 +67,28 @@ kubectl -n monitoring logs <collector-pod> | grep gen_ai.client.token.usage
 
 ---
 
+## Grafana dashboard
+
+The chart has a dashboard for these metrics, **Nebari LLM Traffic**. It shows calls, failed calls, tokens, time to first token and output speed for each model. It is off by default. To turn it on, set this in the pack's values:
+
+```yaml
+grafanaDashboard:
+  enabled: true
+```
+
+The chart then renders the ConfigMap `<fullname>-grafana-dashboard` in the pack's namespace. The lgtm pack's Grafana finds it by its label and puts the dashboard in the **Nebari** folder, usually within a minute. The dashboard stays empty until the AI Gateway exports metrics (see [Turn it on](#turn-it-on)) and someone calls a model.
+
+What to know about the numbers:
+
+- **Estimates.** Counts are worked out from samples taken once a minute, so they can be a few percent off.
+- **Refused calls.** The gateway counts a call when it sends it to a model. A call refused earlier, for example for a bad API key or an unknown model, is not counted.
+- **Calls that are not streamed.** Time to first token and output speed cover streamed calls only.
+- **More than one Envoy pod.** With AI Gateway %%pin:AI_GATEWAY_VERSION%%, the metrics do not say which Envoy pod they came from. With two or more pods, the pods overwrite each other's counters and the counts read far too high. The same happens for a short time while Envoy pods are replaced. For exact counts, use [Usage metering](/usage/).
+
+The dashboard has no cost and no use per person. Those are on the [usage pages](/usage/).
+
+---
+
 ## Privacy
 
 By default the spans and metrics hold no prompts or completions: only the model, token counts, timing and status. Capturing message content is an opt-in through the extproc environment variable `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT`. The example does not set it. Turning it on puts user prompts and model output into your trace storage and the collector log, makes spans much larger, and sends that data to everyone who can read traces. Enable it only if you accept that.
