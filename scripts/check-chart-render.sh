@@ -29,7 +29,10 @@
 # install notes carry the unpriced-model warnings. With limits off none of it
 # renders.
 #
-# Needs helm and yq (mikefarah v4), no cluster, no network. Exits 0 on
+# And guards the Grafana dashboard: grafanaDashboard.enabled renders one
+# ConfigMap with the label and folder the lgtm pack's Grafana looks for.
+#
+# Needs helm, jq and yq (mikefarah v4), no cluster, no network. Exits 0 on
 # success; exits 1 and says what is wrong on failure.
 set -euo pipefail
 
@@ -587,5 +590,17 @@ expect "notes: limits on names catchAll passthroughs" "$(has "$WORK/notes-limits
 expect "notes: limits on, modelResources set: no empty-list warning" "$(has "$WORK/notes-limits.txt" "openmeter.modelResources is empty")" "no"
 expect "notes: limits on, modelResources empty: the empty-list warning" "$(has "$WORK/notes-empty.txt" "openmeter.modelResources is empty")" "yes"
 expect "notes: limits off: no limits warning" "$(has "$WORK/notes-off.txt" "catchAll")" "no"
+
+# grafanaDashboard.enabled: one ConfigMap the lgtm pack's Grafana loads into
+# its Nebari folder, in the pack's namespace, with the dashboard file as is.
+render dashboard <(printf 'grafanaDashboard:\n  enabled: true\nglobal:\n  namespace: llm-pack\n')
+DASH="$(obj ConfigMap nebari-llm-serving-grafana-dashboard "$WORK/render-dashboard.yaml")"
+expect "dashboard: namespace, label and folder" \
+  "$(jq -r '[.metadata.namespace, .metadata.labels.grafana_dashboard, .metadata.annotations.grafana_folder] | join(" ")' <<<"$DASH")" "llm-pack 1 Nebari"
+expect "dashboard: the uid is the file's name" "$(jq -r '.data["nebari-llm-traffic.json"] | fromjson | .uid' <<<"$DASH")" "nebari-llm-traffic"
+expect "dashboard: the file renders unchanged" "$(jq -r '.data["nebari-llm-traffic.json"] | fromjson | tojson' <<<"$DASH")" \
+  "$(jq -r tojson "$CHART/files/dashboards/nebari-llm-traffic.json")"
+render dashboard-off
+expect "dashboard: off by default" "$(grep -c 'grafana_dashboard' "$WORK/render-dashboard-off.yaml" || true)" "0"
 
 exit $fail

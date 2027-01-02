@@ -501,6 +501,13 @@ operator:
     # templates/operator-webhook-cert.yaml.
     clusterIssuer: nebari-ca-issuer
 
+# grafanaDashboard - a Grafana dashboard of calls, failures, tokens and response
+# times for each model. It renders one ConfigMap that the lgtm pack's Grafana
+# loads into its Nebari folder. The dashboard is empty until the AI Gateway
+# exports its GenAI metrics (see Tracing in the docs).
+grafanaDashboard:
+  enabled: false
+
 # modelDownloader - the init/job image the operator uses to fetch model
 # weights before a serving Deployment starts. Rendered into the operator's
 # LLM_MODEL_DOWNLOADER_IMAGE env var (operator-deployment.yaml) rather than

@@ -1,0 +1,828 @@
+{
+  "uid": "nebari-llm-traffic",
+  "title": "Nebari LLM Traffic",
+  "description": "Calls, failures, tokens and response times for each model behind the AI gateway. Needs the gateway's GenAI metrics turned on. Counts read too high when the gateway runs more than one Envoy pod.",
+  "tags": [
+    "nebari",
+    "llm",
+    "gateway"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "timezone": "browser",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "title": "Nebari dashboards",
+      "type": "dashboards",
+      "tags": [
+        "nebari"
+      ],
+      "asDropdown": true,
+      "includeVars": false,
+      "keepTime": true,
+      "targetBlank": false,
+      "icon": "external link",
+      "tooltip": "",
+      "url": ""
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "model",
+        "label": "Model",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "mimir"
+        },
+        "query": {
+          "query": "label_values(gen_ai_server_request_duration_count, gen_ai_request_model)",
+          "refId": "model"
+        },
+        "definition": "label_values(gen_ai_server_request_duration_count, gen_ai_request_model)",
+        "regex": "",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "hide": 0,
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Calls",
+      "description": "Calls the gateway sent to a model over the selected time range. A call that the gateway retries can count more than once. Calls refused before they reach a model, such as for a bad API key or an unknown model, are not counted.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "locale",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "sum((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range])))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Failed calls",
+      "description": "Share of calls that ended in an error, either from the model or its provider or in the gateway.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 6,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 0
+              },
+              {
+                "color": "orange",
+                "value": 1
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "100 * (sum((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__range]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__range]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"} offset $__range) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__range]))) or 0 * sum((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range])))) / (sum((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]))) > 0)",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Tokens",
+      "description": "Input and output tokens over the selected time range. Tokens read from a cache are already part of the input. For cost and use per person, see the pack's usage pages.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "sum((increase(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=~\"input|output\"}[$__range]) + (min_over_time(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=~\"input|output\"}[$__range]) unless gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=~\"input|output\"} offset $__range) or increase(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=~\"input|output\"}[$__range])))",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Time to first token",
+      "description": "Half of streamed calls start answering faster than this. Calls that are not streamed are not measured.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 6,
+        "x": 18,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "textMode": "auto",
+        "wideLayout": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "histogram_quantile(0.5, sum by (le) ((increase(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__range])))) >= 0",
+          "refId": "A",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Models",
+      "description": "One row for each model called in the selected time range. Time to first token is the median. Output tokens per second is how fast one answer streams after it starts. Both cover streamed calls only.",
+      "type": "table",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No calls",
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Calls"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Failed"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 110
+              },
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "noValue",
+                "value": "-"
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "text",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 1
+                    },
+                    {
+                      "color": "red",
+                      "value": 5
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Input tokens"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Output tokens"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 140
+              },
+              {
+                "id": "unit",
+                "value": "short"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Time to first token"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 180
+              },
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "noValue",
+                "value": "-"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Output tokens per second"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 220
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "noValue",
+                "value": "-"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        },
+        "sortBy": [
+          {
+            "displayName": "Calls",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "sum by (gen_ai_request_model) ((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range])))",
+          "refId": "A",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "100 * (sum by (gen_ai_request_model) ((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__range]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__range]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"} offset $__range) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__range]))) or 0 * sum by (gen_ai_request_model) ((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range])))) / (sum by (gen_ai_request_model) ((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\"}[$__range]))) > 0)",
+          "refId": "B",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "sum by (gen_ai_request_model) ((increase(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=\"input\"}[$__range]) + (min_over_time(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=\"input\"}[$__range]) unless gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=\"input\"} offset $__range) or increase(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=\"input\"}[$__range])))",
+          "refId": "C",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "sum by (gen_ai_request_model) ((increase(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=\"output\"}[$__range]) + (min_over_time(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=\"output\"}[$__range]) unless gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=\"output\"} offset $__range) or increase(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=\"output\"}[$__range])))",
+          "refId": "D",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "histogram_quantile(0.5, sum by (gen_ai_request_model, le) ((increase(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__range])))) >= 0",
+          "refId": "E",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "sum by (gen_ai_request_model) ((increase(gen_ai_server_time_per_output_token_count{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_time_per_output_token_count{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_time_per_output_token_count{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_time_per_output_token_count{gen_ai_request_model=~\"$model\"}[$__range]))) / (sum by (gen_ai_request_model) ((increase(gen_ai_server_time_per_output_token_sum{gen_ai_request_model=~\"$model\"}[$__range]) + (min_over_time(gen_ai_server_time_per_output_token_sum{gen_ai_request_model=~\"$model\"}[$__range]) unless gen_ai_server_time_per_output_token_sum{gen_ai_request_model=~\"$model\"} offset $__range) or increase(gen_ai_server_time_per_output_token_sum{gen_ai_request_model=~\"$model\"}[$__range]))) > 0)",
+          "refId": "F",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "gen_ai_request_model": 0,
+              "Value #A": 1,
+              "Value #B": 2,
+              "Value #C": 3,
+              "Value #D": 4,
+              "Value #E": 5,
+              "Value #F": 6
+            },
+            "renameByName": {
+              "gen_ai_request_model": "Model",
+              "Value #A": "Calls",
+              "Value #B": "Failed",
+              "Value #C": "Input tokens",
+              "Value #D": "Output tokens",
+              "Value #E": "Time to first token",
+              "Value #F": "Output tokens per second"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Tokens by model",
+      "description": "Input and output tokens in each interval.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "width": 300,
+          "calcs": [
+            "max"
+          ],
+          "sortBy": "Max",
+          "sortDesc": true,
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "sum by (gen_ai_request_model) ((increase(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=~\"input|output\"}[$__interval]) + (min_over_time(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=~\"input|output\"}[$__interval]) unless gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=~\"input|output\"} offset $__interval) or increase(gen_ai_client_token_usage_sum{gen_ai_request_model=~\"$model\", gen_ai_token_type=~\"input|output\"}[$__interval])))",
+          "refId": "A",
+          "legendFormat": "{{gen_ai_request_model}}"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 7,
+      "title": "Failed calls by model",
+      "description": "Failed calls in each interval. A model appears here after its first failure.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "bars",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "axisSoftMax": 1,
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [],
+          "sortBy": "Max",
+          "sortDesc": true,
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "sum by (gen_ai_request_model) ((increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__interval]) + (min_over_time(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__interval]) unless gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"} offset $__interval) or increase(gen_ai_server_request_duration_count{gen_ai_request_model=~\"$model\", error_type!=\"\"}[$__interval])))",
+          "refId": "A",
+          "legendFormat": "{{gen_ai_request_model}}"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 8,
+      "title": "Time to first token by model",
+      "description": "The median for streamed calls in each interval. Gaps mean there were none.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": [],
+          "sortBy": "Max",
+          "sortDesc": true,
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "mimir"
+          },
+          "expr": "histogram_quantile(0.5, sum by (gen_ai_request_model, le) ((increase(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__interval]) + (min_over_time(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__interval]) unless gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"} offset $__interval) or increase(gen_ai_server_time_to_first_token_bucket{gen_ai_request_model=~\"$model\"}[$__interval])))) >= 0",
+          "refId": "A",
+          "legendFormat": "{{gen_ai_request_model}}"
+        }
+      ],
+      "interval": "5m"
+    }
+  ]
+}
